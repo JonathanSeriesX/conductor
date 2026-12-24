@@ -517,12 +517,9 @@ extension IssueTable {
                 heights = heights.mapValues { ($0.key, -1, $0.height) }
                 relaid = true
             }
-            // The same rows as last time (an arrow press, a hover): no pass building and comparing every row's id.
-            let same =
-                p.footer == lastRows?.footer && p.rows.count == lastRows?.rows.count
-                && zip(p.rows, lastRows?.rows ?? []).allSatisfy {
-                    $0.row === $1.row && $0.depth == $1.depth && $0.children.count == $1.children.count
-                }
+            // The cached display rows normally share their storage with the
+            // previous update. Array equality skips the per-row walk in that case.
+            let same = p.footer == lastRows?.footer && p.rows == lastRows?.rows
             lastRows = (p.rows, p.footer)
             let new = same ? [] : ids(p)
             applying = true

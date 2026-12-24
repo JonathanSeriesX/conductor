@@ -17,7 +17,11 @@ final class ListRow: Identifiable, Sendable {
 
 /// A row as the list draws it. A parent folds the subtasks that sit in the same list under itself;
 /// a subtask whose parent is elsewhere stays at the top level with a crumb naming the parent.
-struct DisplayRow: Identifiable {
+struct DisplayRow: Identifiable, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row === rhs.row && lhs.depth == rhs.depth && lhs.children.elementsEqual(rhs.children, by: { $0 === $1 })
+    }
+
     let row: ListRow
     var children: [ListRow] = []
     var depth = 0
