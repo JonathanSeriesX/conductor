@@ -36,9 +36,13 @@ enum DiskCache {
             ? hash(s) : s.map { $0.isLetter || $0.isNumber || "-_.@|".contains($0) ? String($0) : "_" }.joined()
     }
 
+    /// Hex from a table: `String(format:)` for each byte was most of what an image lookup cost.
     static func hash(_ s: String) -> String {
-        SHA256.hash(data: Data(s.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+        String(
+            decoding: SHA256.hash(data: Data(s.utf8)).prefix(10).flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] },
+            as: UTF8.self)
     }
+    private static let hex = Array("0123456789abcdef".utf8)
 
     static func load<T: Decodable>(_ type: T.Type = T.self, account: Account, name: String) -> T? {
         guard let data = try? Data(contentsOf: file(account, name)) else { return nil }
@@ -138,6 +142,9 @@ enum DiskCache {
                 done.resume()
             }
         }
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(Spotlight.wholeKey("")) {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         try? await CSSearchableIndex.default().deleteAllSearchableItems()
     }
 
@@ -181,7 +188,11 @@ enum DiskCache {
 
     static func saveImage(_ data: Data, for url: URL) {
         let file = imageRoot.appending(path: hash(url.absoluteString))
-        queue.async { try? data.write(to: file, options: .atomic) }
+        queue.async {
+            try? data.write(to: file, options: .atomic)
+            // After the write: a view drawn before it found nothing on disk and marked the image missing again.
+            ImageCache.missing.withLock { _ = $0.remove(url) }
+        }
     }
 
     /// Decodes off the main thread; big attachments are shrunk so scrolling a description stays smooth.
@@ -226,7 +237,12 @@ enum Spotlight {
         }
     }
 
+    /// Where the date is kept on which a site's whole warm scope last went to the index (see `AccountState.warm`):
+    /// gone with the site's items, so the pass after sends them all again.
+    static func wholeKey(_ host: String) -> String { "spotlightWhole|\(host)" }
+
     static func forget(host: String) {
+        UserDefaults.standard.removeObject(forKey: wholeKey(host))
         CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [host])
     }
 }

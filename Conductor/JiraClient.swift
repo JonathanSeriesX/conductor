@@ -217,7 +217,6 @@ struct JiraClient: Sendable {
         method == "GET" || (method == "POST" && path == "search/approximate-count")
     }
 
-
     private func request(
         _ path: String, query: [String: String] = [:], method: String = "GET", body: (any Encodable)? = nil,
         base: URL? = nil
@@ -274,7 +273,7 @@ struct JiraClient: Sendable {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { dec in
             let s = try dec.singleValueContainer().decode(String.self)
-            if let date = Self.jiraDate.date(from: s) ?? Self.isoDate.date(from: s) { return date }
+            if let date = Self.fastDate(s) ?? Self.jiraDate.date(from: s) ?? Self.isoDate.date(from: s) { return date }
             throw DecodingError.dataCorrupted(.init(codingPath: dec.codingPath, debugDescription: "Bad date \(s)"))
         }
         if let sprintField { d.userInfo[.sprintField] = sprintField }
@@ -285,6 +284,50 @@ struct JiraClient: Sendable {
             d.userInfo[.epicType] = epics.type
         }
         return d
+    }
+
+    /// "2026-10-05T09:56:55.551+0300" (or "+03:00", or "Z") read digit by digit, to the value the formatters below
+    /// give; nil for anything else, which they then read as before. A page of a hundred issues carries hundreds of
+    /// dates and a long thread two per comment: through `DateFormatter` they were a quarter of decoding either.
+    static func fastDate(_ s: String) -> Date? {
+        var s = s
+        return s.withUTF8 { b -> Date? in
+            let n = b.count
+            guard n >= 24, b[4] == 45, b[7] == 45, b[10] == 84, b[13] == 58, b[16] == 58, b[19] == 46 else {
+                return nil
+            }
+            func num(_ from: Int, _ count: Int) -> Int? {
+                var v = 0
+                for i in from..<from + count {
+                    let d = Int(b[i]) - 48
+                    guard d >= 0, d <= 9 else { return nil }
+                    v = v * 10 + d
+                }
+                return v
+            }
+            guard let y = num(0, 4), let mo = num(5, 2), let d = num(8, 2), let h = num(11, 2), let mi = num(14, 2),
+                let sec = num(17, 2), let ms = num(20, 3), y >= 1583, (1...12).contains(mo), h < 24, mi < 60, sec < 60
+            else { return nil }
+            let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+            guard d >= 1, d <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1] else { return nil }
+            var offset = 0
+            if b[23] == 90 {  // Z
+                guard n == 24 else { return nil }
+            } else {
+                guard b[23] == 43 || b[23] == 45, n == 28 || (n == 29 && b[26] == 58), let oh = num(24, 2),
+                    let om = num(n - 2, 2), oh < 24, om < 60
+                else { return nil }
+                offset = (b[23] == 43 ? 1 : -1) * (oh * 3600 + om * 60)
+            }
+            // Days since 1970 from the civil date (Howard Hinnant's days_from_civil).
+            let yy = mo <= 2 ? y - 1 : y
+            let (era, yoe) = (yy / 400, yy % 400)
+            let doy = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1
+            let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+            // As the formatter arrives at it: whole milliseconds since 1970, then seconds since 2001.
+            let millis = (days * 86400 + h * 3600 + mi * 60 + sec - offset) * 1000 + ms
+            return Date(timeIntervalSinceReferenceDate: Double(millis) / 1000 - 978_307_200)
+        }
     }
 
     // Jira emits "2026-10-05T09:56:55.551+0300"; sprints emit ISO with Z. DateFormatter is thread-safe to read.

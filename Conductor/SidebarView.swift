@@ -371,7 +371,6 @@ struct Preset: Identifiable, Hashable {
 struct SidebarView: View {
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.appearsActive) private var active
     @Environment(\.colorScheme) private var colorScheme
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
     @Binding var filters: ListFilters
@@ -707,7 +706,7 @@ struct SidebarView: View {
         Label {
             Text(title)
         } icon: {
-            SidebarIcon(symbol: symbol, color: active ? color ?? .accentColor : .secondary)
+            SidebarIcon(symbol: symbol, color: color ?? .accentColor)
         }
     }
 
@@ -760,9 +759,11 @@ private struct SidebarIcon: View {
     let symbol: String
     let color: Color
     @Environment(\.backgroundProminence) private var prominence
+    /// Read here, not by the sidebar: there, every switch to or from the app re-rendered the whole sidebar for it.
+    @Environment(\.appearsActive) private var active
 
     var body: some View {
-        Image(systemName: symbol).foregroundStyle(prominence == .increased ? .white : color)
+        Image(systemName: symbol).foregroundStyle(prominence == .increased ? .white : active ? color : .secondary)
     }
 }
 

@@ -22,7 +22,7 @@ struct JiraUser: Codable, Hashable, Sendable, Identifiable {
         accountId = try c.decodeIfPresent(String.self, forKey: .accountId) ?? c.decode(String.self, forKey: .name)
         displayName = try c.decode(String.self, forKey: .displayName)
         emailAddress = try c.decodeIfPresent(String.self, forKey: .emailAddress)
-        avatarUrls = try c.decodeIfPresent([String: URL].self, forKey: .avatarUrls)
+        avatarUrls = try c.avatars(forKey: .avatarUrls)
         active = try c.decodeIfPresent(Bool.self, forKey: .active)
         accountType = try c.decodeIfPresent(String.self, forKey: .accountType)
     }
@@ -46,6 +46,30 @@ struct Project: Codable, Hashable, Sendable, Identifiable {
     let avatarUrls: [String: URL]?
     let favourite: Bool?  // Jira's own star, read-only through the public API
     var avatar: URL? { avatarUrls?["48x48"] }
+}
+
+extension Project {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decode(String.self, forKey: .name)
+        projectTypeKey = try c.decodeIfPresent(String.self, forKey: .projectTypeKey)
+        avatarUrls = try c.avatars(forKey: .avatarUrls, any: false)
+        favourite = try c.decodeIfPresent(Bool.self, forKey: .favourite)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Jira's avatars with only the size the app draws made a URL: 48x48, else (`any`) whichever comes. An issue
+    /// names three people and a project and each comment one or two, all with four sizes; parsing every one was a
+    /// sixth of decoding a page of issues.
+    func avatars(forKey key: Key, any: Bool = true) throws -> [String: URL]? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        let c = try nestedContainer(keyedBy: AnyKey.self, forKey: key)
+        let size = c.contains(AnyKey("48x48")) ? AnyKey("48x48") : any ? c.allKeys.first : nil
+        return size.flatMap { s in (try? c.decode(URL.self, forKey: s)).map { [s.stringValue: $0] } } ?? [:]
+    }
 }
 
 struct ProjectPage: Codable, Sendable {

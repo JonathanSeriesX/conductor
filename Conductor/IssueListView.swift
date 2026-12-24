@@ -144,6 +144,12 @@ final class IssueListStore {
             saved = next
         }
 
+        /// The file holds `rows` as of `date`, just read: saved as they are again (the first sync of every launch),
+        /// only its date moves, where a list of five thousand was encoded and written whole, 8 MB of it.
+        mutating func onDisk(_ rows: [ListRow], asOf date: Date?) {
+            saved = date.map { DiskCache.ListSnapshot(rows: rows, date: $0) }
+        }
+
         init(state: AccountState, rows: [ListRow], more: Bool? = nil, full: Bool = false, since: Date? = nil) {
             (self.state, self.rows, self.more, self.full, self.since) =
                 (state, rows, more ?? (rows.count >= 50), full, since)
@@ -178,6 +184,10 @@ final class IssueListStore {
     var endPending = false
     /// Rows fetched behind the screen since it last showed them (see `fill`).
     @ObservationIgnored private var unshown = false
+    /// What the load under way was asked for (see `load`).
+    @ObservationIgnored private var asked: AnyHashable?
+    /// The list whose whole copy on disk has been taken in (see `restoreWhole`).
+    @ObservationIgnored private var restored: ListKey?
 
     /// Rows prefetched per account. Scrolling to them requests the next batch.
     static let cap = 5000
@@ -321,6 +331,7 @@ final class IssueListStore {
     /// A closed window cannot start another page from a response that was already in flight.
     func stopLoading() {
         generation += 1
+        asked = nil
         isLoading = false
         isLoadingMore = false
         endPending = false
@@ -356,9 +367,16 @@ final class IssueListStore {
     }
 
     /// Loads the filters: one account with pagination, or every account merged in the chosen order.
-    func load(_ f: ListFilters, accounts: [AccountState]) async {
+    /// `request`: what the caller's task runs for. SwiftUI starts the list's task again with the same one while it
+    /// puts the window together (75 ms into every launch): the load under way is that request's already, and started
+    /// again it asked every site for its first page twice and showed the fresh rows that much later.
+    func load(_ f: ListFilters, accounts: [AccountState], request: AnyHashable? = nil) async {
+        let request = request.map { AnyHashable([$0, AnyHashable(accounts.map(\.id))]) }
+        if let request, request == asked { return }
         generation += 1
         let gen = generation
+        asked = request
+        defer { if gen == generation { asked = nil } }
         // Every row of the list is here: the last page is in, or the rows reach the count.
         let complete = self.complete && !rows.isEmpty
         sort = f.sort
@@ -401,7 +419,8 @@ final class IssueListStore {
         if opening {
             endPending = false
             lastShown = nil
-            if let k = pagesOf, !k.typed, !pages.isEmpty, !pages.values.contains(where: { $0.state.writes.hasPending }) {
+            if let k = pagesOf, !k.typed, !pages.isEmpty, !pages.values.contains(where: { $0.state.writes.hasPending })
+            {
                 left.removeAll { $0.key == k }
                 left.append((k, pages))
                 if left.count > 4 { left.removeFirst() }
@@ -456,7 +475,9 @@ final class IssueListStore {
                     if let k = kept?[st.id] {
                         return (
                             st.id,
-                            Page(state: st, rows: Self.showingEdits(k.rows, state: st), more: k.more, full: k.full, since: k.full ? k.since : nil)
+                            Page(
+                                state: st, rows: Self.showingEdits(k.rows, state: st), more: k.more, full: k.full,
+                                since: k.full ? k.since : nil)
                         )
                     }
                     return (
@@ -484,12 +505,20 @@ final class IssueListStore {
             shownKey = queryKey
         }
         shown = f
-        let restore = opening || query == nil
+        // Not `opening` alone: a load superseded before the whole list was read (a second one right behind the first, at
+        // every launch) left the next one without it, and the list was downloaded whole, five thousand rows, though
+        // the disk had them.
+        let restore = opening || restored != queryKey
         query = (f.jql, f.jqlParts, cacheable)
         total = initialCount
         Task { await countIssues(queries, gen: gen, cache: cacheable) }
         let started = Date()
-        let whole = restore && cacheable && !sorted ? Task { await restoreWhole(queries, gen: gen) } : nil
+        let whole =
+            restore && cacheable && !sorted
+            ? Task {
+                await restoreWhole(queries, gen: gen)
+                if gen == generation { restored = queryKey }
+            } : nil
         let tasks = pages.filter { !sorted || !$0.value.syncs }.keys.map { id in
             Task { @MainActor in try await self.fetchPage(id, gen: gen, first: true) }
         }
@@ -578,10 +607,12 @@ final class IssueListStore {
         var changed = false
         func take(_ st: AccountState, _ issues: [Issue], _ date: Date?) {
             guard let p = pages[st.id], p.more, !p.full else { return }
-            pages[st.id]!.rows = Self.refreshed(
-                Self.showingEdits(issues.map { ListRow(issue: $0, state: st) }, state: st), fetched: p.rows, more: true)
+            let read = issues.map { ListRow(issue: $0, state: st) }
+            pages[st.id]!.rows = Self.refreshed(Self.showingEdits(read, state: st), fetched: p.rows, more: true)
             pages[st.id]!.full = true
             pages[st.id]!.since = date
+            pages[st.id]!.onDisk(read, asOf: date)
+            unshown = true  // until the `show` below, or the next load's if this one was superseded meanwhile
             changed = true
         }
         var reads: [(AccountState, Task<([Issue], Date?)?, Never>)] = []
@@ -710,7 +741,9 @@ final class IssueListStore {
     }
 
     /// The keys of a list made of parts, in order, up to `limit`, and whether it runs past it.
-    private static func keys(_ parts: [String], state: AccountState, limit: Int) async throws -> (keys: [String], more: Bool) {
+    private static func keys(_ parts: [String], state: AccountState, limit: Int) async throws -> (
+        keys: [String], more: Bool
+    ) {
         var keys: [String] = []
         for (n, part) in parts.enumerated() {
             let got = try await state.client.keys(jql: part, limit: limit - keys.count)
@@ -788,10 +821,7 @@ final class IssueListStore {
         let gone = stale.subtracting(self.stale)
         if stale != self.stale { self.stale = stale }  // unchanged, nothing reading it redraws
         if !gone.isEmpty { Task { await refetch(gone) } }
-        guard
-            new.count != rows.count
-                || zip(new, rows).contains(where: { $0 !== $1 && ($0.id != $1.id || $0.issue != $1.issue) })
-        else { return }
+        guard !Self.same(new, rows) else { return }
         if animated, !rows.isEmpty {
             withAnimation(.smooth(duration: 0.35)) { rows = new }
         } else {
@@ -845,7 +875,7 @@ final class IssueListStore {
 
     /// `merged` for accounts' rows in a fixed order, `bound` the last row of the account the merge waits on.
     static func merge(_ accounts: [[ListRow]], bound: ListRow?, sort: ListFilters.Sort) -> [ListRow] {
-        let rows = accounts.flatMap { own in
+        let parts = accounts.map { own in
             guard let bound, own.first?.state !== bound.state else { return own }
             return own.filter {
                 sort.compare($0.issue, bound.issue) != .orderedSame && sort.areInOrder($0.issue, bound.issue)
@@ -853,7 +883,37 @@ final class IssueListStore {
         }
         // Stable, on the field alone: ties stay in Jira's order within an account, and in account order across them.
         let first: ComparisonResult = sort.descending ? .orderedDescending : .orderedAscending
-        return rows.sorted { sort.compare($0.issue, $1.issue) == first }
+        func before(_ a: ListRow, _ b: ListRow) -> Bool { sort.compare(a.issue, b.issue) == first }
+        // Each account's rows come in that order already, as Jira sent them: merged in one pass, a tie going to the
+        // earlier account, they are what the stable sort of them all gave, at a sixth of its comparisons (five
+        // thousand rows were sorted whole on the main thread for every page and reload). An account out of order
+        // (an edit shown ahead of its reload) takes the sort.
+        guard parts.allSatisfy({ p in zip(p, p.dropFirst()).allSatisfy { !before($1, $0) } }) else {
+            return parts.flatMap { $0 }.sorted(by: before)
+        }
+        return parts.dropFirst().reduce(parts.first ?? []) { a, b in
+            guard !a.isEmpty, !b.isEmpty else { return a + b }
+            var out: [ListRow] = []
+            out.reserveCapacity(a.count + b.count)
+            var (i, j) = (0, 0)
+            while i < a.count, j < b.count {
+                if before(b[j], a[i]) {
+                    out.append(b[j])
+                    j += 1
+                } else {
+                    out.append(a[i])
+                    i += 1
+                }
+            }
+            out.append(contentsOf: a[i...])
+            out.append(contentsOf: b[j...])
+            return out
+        }
+    }
+
+    /// The same rows in the same order: the same objects, or equal issues of the same ids.
+    static func same(_ a: [ListRow], _ b: [ListRow]) -> Bool {
+        a.count == b.count && !zip(a, b).contains { $0 !== $1 && ($0.id != $1.id || $0.issue != $1.issue) }
     }
 
     /// The account the merge waits on: the one with more pages whose last row comes first. One whose rows already run
@@ -952,7 +1012,18 @@ final class IssueListStore {
             (pages[id]!.part, pages[id]!.token) = (page.part, page.token)
             pages[id]!.more = more
         }
-        if shows { show(merged(), animated: !isLoadingMore) } else { unshown = true }
+        if shows, !unshown, let after = pages[id], after.more == now.more, after.full == now.full,
+            Self.same(after.rows, now.rows)
+        {
+            // A reload that brings this account's rows back as they were (the app come forward, the timer, an edit
+            // elsewhere) changes nothing on screen: the rows it had stay, the same objects, and the list is not
+            // merged, nested and compared whole to find that out.
+            pages[id]!.rows = now.rows
+        } else if shows {
+            show(merged(), animated: !isLoadingMore)
+        } else {
+            unshown = true
+        }
         LaunchProbe.once("list.fresh")
     }
 
@@ -1054,7 +1125,8 @@ struct IssueListView: View {
         let preset = session.preset(matching: filters)
         let cleared = self.cleared(preset)
         let canSave = canSaveFilter(preset)
-        let title = store.shownKey != nil && store.shown != filters
+        let title =
+            store.shownKey != nil && store.shown != filters
             ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
         IssueRows(
             store: store, selection: $selection, expanded: $expanded,
@@ -1065,7 +1137,8 @@ struct IssueListView: View {
                 guard let state = rows.first?.state, rows.allSatisfy({ $0.state === state }) else { return nil }
                 return NSHostingMenu(
                     rootView: IssueMenu(
-                        issues: rows.map(\.issue), state: state, write: { act(rows.map(\.target), $0) })
+                        issues: rows.map(\.issue), state: state, write: { act(rows.map(\.target), $0) }
+                    )
                     // Titles alone, as the List's context menu had: a hosting menu draws the icons too.
                     .labelStyle(.titleOnly)
                     .environment(session))
@@ -1218,7 +1291,7 @@ struct IssueListView: View {
             }
             guard !Task.isCancelled else { return }
             debouncedText = filters.text
-            await store.load(filters, accounts: session.states)
+            await store.load(filters, accounts: session.states, request: loadKey)
         }
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
         .task(id: SuggestionsKey(text: filters.text, focused: searchFocused)) { await updateSuggestions() }
@@ -1422,7 +1495,8 @@ struct IssueListView: View {
             sv.reveal(
                 { [list = store.shownKey] in
                     let rows = displayRows
-                    guard store.shownKey == list, cursor == target, let j = rows.firstIndex(where: { $0.row.target == target }),
+                    guard store.shownKey == list, cursor == target,
+                        let j = rows.firstIndex(where: { $0.row.target == target }),
                         j < table.numberOfRows
                     else { return nil }
                     // The row it left too, while beside it: after an edit sent that row to the top, ↓ goes to the top.
@@ -1485,7 +1559,8 @@ struct IssueListView: View {
     /// the rows already show what the menu patched in, so the reload only confirms and re-sorts.
     private func act(_ targets: [IssueTarget], _ op: @escaping () async throws -> Void) {
         guard let id = targets.first?.accountID, targets.allSatisfy({ $0.accountID == id }),
-            let state = session.state(id) else { return }
+            let state = session.state(id)
+        else { return }
         store.begin(targets)
         _ = state.writes.enqueue(targets.map(\.key)) {
             do { try await op() } catch { store.error = error.localizedDescription }
@@ -2259,9 +2334,12 @@ struct IssueMenu: View {
     ) {
         let client = state.client
         let account = state.id
-        write(state.writes.batch(selected, field, to: value, publish: { [session] keys, patch in
-            session.announce(Set(keys.map { IssueTarget(accountID: account, key: $0) }), change: patch)
-        }, send: { key, previous in try await send(client, key, previous) }))
+        write(
+            state.writes.batch(
+                selected, field, to: value,
+                publish: { [session] keys, patch in
+                    session.announce(Set(keys.map { IssueTarget(accountID: account, key: $0) }), change: patch)
+                }, send: { key, previous in try await send(client, key, previous) }))
     }
 
     var body: some View {
@@ -2340,10 +2418,13 @@ struct IssueMenu: View {
         .disabled(assigned.isEmpty)
         Button(watching ? "Unwatch" : "Watch", systemImage: watching ? "eye.slash" : "eye") {
             let changed = issues.filter { ($0.fields.watches?.isWatching == true) == watching }
-            edit(changed, \.fields.watches, to: { issue in
-                let n = issue.fields.watches?.watchCount ?? 0
-                return Watches(watchCount: max(0, n + (watching ? -1 : 1)), isWatching: !watching)
-            }) { client, key, _ in try await client.watch(key, !watching, me: me) }
+            edit(
+                changed, \.fields.watches,
+                to: { issue in
+                    let n = issue.fields.watches?.watchCount ?? 0
+                    return Watches(watchCount: max(0, n + (watching ? -1 : 1)), isWatching: !watching)
+                }
+            ) { client, key, _ in try await client.watch(key, !watching, me: me) }
         }
     }
 }

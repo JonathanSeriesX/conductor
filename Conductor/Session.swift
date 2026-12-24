@@ -71,8 +71,10 @@ struct IssueTarget: Hashable, Codable, Sendable {
             return { $0[keyPath: field] = original }
         }
         let apply: Patch = { $0[keyPath: field] = value }
-        var edit = pending[key]?[field] ?? Edit(
-            baseline: baseline, confirmed: baseline(issue), latest: apply, count: 0)
+        var edit =
+            pending[key]?[field]
+            ?? Edit(
+                baseline: baseline, confirmed: baseline(issue), latest: apply, count: 0)
         edit.latest = apply
         edit.count += 1
         pending[key, default: [:]][field] = edit
@@ -249,6 +251,11 @@ final class AccountState: Identifiable {
     /// open issues assigned to or reported by you and every open issue of a starred project, with full
     /// details, their workflows, sprints, link types, children of epics, and every icon and avatar they use.
     /// Only issues updated since the last pass are downloaded again.
+    ///
+    /// Newest first, a pass ends at the rows the last one took in: those older than the newest issue it saw. Paged to
+    /// its end every launch, a scope of six thousand issues was 226 requests, and as many issues decoded, to find the
+    /// few that changed. The whole scope still when it changes and once a week: for an issue a failed pass left
+    /// behind, for Spotlight's index rebuilt since, and for the children and sprints of what did not change.
     func warm() async {
         guard warmProgress == nil else { return }
         warmProgress = 0
@@ -259,26 +266,53 @@ final class AccountState: Identifiable {
         var scopes = ["(assignee = currentUser() OR reporter = currentUser()) AND statusCategory != Done"]
         if !starred.isEmpty {
             scopes.append(
-                "project in (\(starred.map { "\"\($0)\"" }.joined(separator: ", "))) AND statusCategory != Done")
+                // Sorted: a set's order changes with every launch, and the pass knows its scope by this text.
+                "project in (\(starred.sorted().map { "\"\($0)\"" }.joined(separator: ", "))) AND statusCategory != Done"
+            )
         }
         let jql = "(" + scopes.joined(separator: ") OR (") + ") ORDER BY updated DESC"
         // ponytail: a count request for the bar; the page loop below does the work and tolerates the count being off.
         let total = max(1, (try? await client.approximateCount(jql: jql)) ?? 100)
+        let warmedFile = "warmed-" + Self.prefetchedFile
+        let last: Warmed? = await DiskCache.loadAsync(account: account, name: warmedFile)
+        // The week counts from when the whole scope last went to Spotlight, a date the index's removal takes along.
+        let stamp = Spotlight.wholeKey(host)
+        let recent = Date().timeIntervalSinceReferenceDate - UserDefaults.standard.double(forKey: stamp) < 7 * 86400
+        let until = last.flatMap { $0.jql == jql && recent ? $0.newest : nil }
         var seen = 0
         var token: String?
         var issues: [Issue] = []
+        var complete = true
         repeat {
-            guard let page = try? await client.search(jql: jql, nextPageToken: token) else { break }
+            guard let page = try? await client.search(jql: jql, nextPageToken: token) else {
+                complete = false
+                break
+            }
             // Rows unchanged since the last pass already have their details on disk.
             let stale = page.issues.filter { prefetched[$0.key] != $0.fields.updated }
-            issues += await fetchDetails(stale.map(\.key))
+            // Spotlight has the unchanged ones from the pass that fetched them: all of them sent again every launch,
+            // thousands of items, were a seventh of the processor time of the app's first minute.
+            let fresh = await fetchDetails(stale.map(\.key))
+            // One not fetched, or its thread not whole, is still to fetch: the next pass must reach it again.
+            if stale.contains(where: { prefetched[$0.key] != $0.fields.updated }) { complete = false }
+            Spotlight.index(fresh, host: host)
+            issues += fresh
             for i in page.issues where !stale.contains(where: { $0.key == i.key }) { issues.append(i) }
             seen += page.issues.count
             warmLabel = String(localized: "Downloading issues… \(min(seen, total)) of \(total)")
             warmProgress = min(0.7, 0.7 * Double(seen) / Double(total))
             token = page.isLast == true ? nil : page.nextPageToken
+            if let until, let oldest = page.issues.last?.fields.updated, oldest < until { break }
         } while token != nil
-        Spotlight.index(issues, host: host)
+        if complete {
+            if until == nil {
+                Spotlight.index(issues, host: host)
+                UserDefaults.standard.set(Date().timeIntervalSinceReferenceDate, forKey: stamp)
+            }
+            let newest = issues.compactMap(\.fields.updated).max() ?? .distantPast
+            DiskCache.saveAsync(
+                Warmed(jql: jql, newest: max(newest, until ?? newest)), account: account, name: warmedFile)
+        }
 
         // Workflows: one representative issue per project, type and status.
         var byWorkflow: [String: Issue] = [:]
@@ -1252,6 +1286,12 @@ final class Session {
         else { return nil }
         return (key, url.host() ?? "")
     }
+}
+
+/// The last warm pass that ran to its end: its scope and the newest issue it saw (by `updated`, the site's clock).
+struct Warmed: Codable, Sendable {
+    var jql: String
+    var newest: Date
 }
 
 /// What the last session left on disk for one account, read on any thread; `AccountState.apply` puts it in place.

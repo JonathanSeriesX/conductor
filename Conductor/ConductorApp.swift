@@ -332,13 +332,13 @@ struct RootView: View {
                         filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore
                     )
                     .id(ObjectIdentifier(listStore))
-                        // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window
-                        // on a 13" MacBook Air, after the sidebar. And never narrower than its toolbar: the
-                        // title never truncates, so a long "sorted by" (German) would otherwise push the
-                        // toolbar past the column and its divider off the split. Only here: the modifier is
-                        // ignored deeper down.
-                        // ponytail: 150 stands for the three buttons and the toolbar's insets; remeasure if they change.
-                        .navigationSplitViewColumnWidth(min: max(420, listTitleWidth + 150), ideal: 460)
+                    // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window
+                    // on a 13" MacBook Air, after the sidebar. And never narrower than its toolbar: the
+                    // title never truncates, so a long "sorted by" (German) would otherwise push the
+                    // toolbar past the column and its divider off the split. Only here: the modifier is
+                    // ignored deeper down.
+                    // ponytail: 150 stands for the three buttons and the toolbar's insets; remeasure if they change.
+                    .navigationSplitViewColumnWidth(min: max(420, listTitleWidth + 150), ideal: 460)
                 } detail: {
                     if let sel = previewed {
                         // Nil-safe: SwiftUI reads the binding once more after Escape emptied the selection.
@@ -460,7 +460,12 @@ struct RootView: View {
             openWindow(id: "login")
             dismissWindow(id: "main")
         }
-        .onOpenURL { session.open(url: $0) }
+        .onOpenURL {
+            #if DEBUG
+                FrameProbe.shared.input("url")
+            #endif
+            session.open(url: $0)
+        }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
                 session.open(spotlightID: id)
@@ -578,7 +583,7 @@ struct RootView: View {
 
 #if DEBUG
     /// With CONDUCTOR_FRAMES set: once a second, how many display-link ticks the main thread answered late (over
-    /// 12.5 ms apart, a dropped frame at 120 Hz) and the longest gap, on stderr. For scroll tests; the screen
+    /// one and a half refreshes apart, a dropped frame) and the longest gap, on stderr. For scroll tests; the screen
     /// recorder counts the window server's drops too.
     @MainActor final class FrameProbe: NSObject {
         static let shared = FrameProbe()
@@ -590,23 +595,31 @@ struct RootView: View {
             link?.add(to: .main, forMode: .common)
             // Each key and click with its time, so a STALL line can be laid to the action that caused it.
             NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .leftMouseUp]) { e in
-                let what = e.type == .keyDown ? "key \(e.keyCode)" : e.type == .leftMouseDown ? "down" : "up"
-                FileHandle.standardError.write(
-                    String(format: "INPUT %@ at %.3f\n", what, CACurrentMediaTime()).data(using: .utf8)!)
+                self.input(e.type == .keyDown ? "key \(e.keyCode)" : e.type == .leftMouseDown ? "down" : "up")
                 return e
             }
+        }
+        /// An action that is no key or click (a link opened), for the same INPUT line.
+        func input(_ what: String) {
+            guard link != nil else { return }
+            FileHandle.standardError.write(
+                String(format: "INPUT %@ at %.3f\n", what, CACurrentMediaTime()).data(using: .utf8)!)
         }
         @objc private func tick(_ l: CADisplayLink) {
             let now = CACurrentMediaTime()
             if last > 0 {
                 let dt = now - last
                 n += 1
-                if dt > 0.0125 { late += 1 }
+                // Late: a refresh missed, whatever the display's rate (12.5 ms at 120 Hz, 25 ms at 60 Hz).
+                let missed = dt > 1.5 * l.duration
+                if missed { late += 1 }
                 worst = max(worst, dt)
                 // A gap a person sees: when the main thread came back, and how long it was away.
-                if dt > 0.05 {
+                // LATE: a shorter one, for summing what an action cost.
+                if missed {
                     FileHandle.standardError.write(
-                        String(format: "STALL %dms at %.3f\n", Int(dt * 1000), now).data(using: .utf8)!)
+                        String(format: "%@ %dms at %.3f\n", dt > 0.05 ? "STALL" : "LATE", Int(dt * 1000), now)
+                            .data(using: .utf8)!)
                 }
             }
             last = now

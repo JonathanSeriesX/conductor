@@ -78,6 +78,8 @@ final class IssueDetailStore {
     /// The issue `issue` is, by the target it was loaded for. `key` moves on as soon as another issue is asked for,
     /// while this one stays on screen until the next page is in place: actions and writes check this, not `key`.
     private(set) var displayed: IssueTarget?
+    /// The issue a full load is asking Jira for now: its window coming on screen need not ask again.
+    @ObservationIgnored private(set) var asking: IssueTarget?
 
     /// A store already holding the seed's page: `load` then goes straight to the network, as for an issue it shows.
     init(seed: PageSeed? = nil) {
@@ -103,6 +105,13 @@ final class IssueDetailStore {
     /// after ↓) is on screen as it was in the pass that asks for it: read from the disk again, it came a few frames
     /// after its list, the last issue still in the preview meanwhile. Jira's copy follows either way.
     private static var recent: [PageSeed] = []
+
+    /// `target`'s page as it was shown last, under the edits still on their way.
+    static func recentSeed(_ target: IssueTarget, writes: IssueWrites) -> PageSeed? {
+        guard var seed = recent.last(where: { $0.target == target }) else { return nil }
+        writes.overlay(&seed.issue)
+        return seed
+    }
 
     /// A page left before Jira's answer must show the settled values on return, even offline.
     static func patchRecent(_ target: IssueTarget, _ change: (inout Issue) -> Void) {
@@ -209,6 +218,8 @@ final class IssueDetailStore {
         let read = revision
         let version = state.writes.version(key)
         func current() -> Bool { holds(state, key) && revision == read && state.writes.version(key) == version }
+        if full { asking = IssueTarget(accountID: state.id, key: key) }
+        defer { if revision == read { asking = nil } }
         let client = state.client
         var pending: Task<Issue, Error>?
         var gathers = false
@@ -216,8 +227,7 @@ final class IssueDetailStore {
             remember()  // the page this one leaves
             self.key = key
             account = state.id
-            if var seed = Self.recent.last(where: { $0.target == IssueTarget(accountID: state.id, key: key) }) {
-                state.writes.overlay(&seed.issue)
+            if let seed = Self.recentSeed(IssueTarget(accountID: state.id, key: key), writes: state.writes) {
                 show(seed)
                 (error, gone, allLabels) = (nil, false, [])
             } else {
@@ -481,7 +491,8 @@ final class IssueDetailStore {
                 ok = true
             } catch {
                 if !error.isCancelled {
-                    self.error = self.displayed == target ? error.localizedDescription : "\(key) — \(error.localizedDescription)"
+                    self.error =
+                        self.displayed == target ? error.localizedDescription : "\(key) — \(error.localizedDescription)"
                 }
                 ok = false
             }
@@ -523,8 +534,12 @@ struct IssueDetailView: View {
         self.back = back
         self.embedded = embedded
         self.forward = forward
-        // An issue restored at launch starts on the page built behind its account's decode, when it is ready.
-        _store = State(initialValue: IssueDetailStore(seed: IssueDetailStore.takeSeed(target, writes: writes)))
+        // An issue restored at launch starts on the page built behind its account's decode, when it is ready; one
+        // shown lately, on that page: left to `load`, the window was built and laid out empty first.
+        _store = State(
+            initialValue: IssueDetailStore(
+                seed: IssueDetailStore.takeSeed(target, writes: writes)
+                    ?? IssueDetailStore.recentSeed(target, writes: writes)))
     }
     /// Keys from subtasks, links and parents live in the same account as this issue.
     private func open(_ key: String) {
@@ -619,7 +634,6 @@ struct IssueDetailView: View {
     @State private var refreshing = false
     /// Skip the full reload when a write has already scheduled a lighter refresh.
     @State private var ownLoad = ""
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -647,14 +661,6 @@ struct IssueDetailView: View {
         .toolbar { toolbar }
         .focusedSceneValue(\.issueActions, actions)
         .onCopyCommand { keyItems([key]) }
-        // SwiftUI keeps a closed issue window with its state and shows that same one for the next open of the issue,
-        // with no appear or task; its scene comes back from .background, and the page refreshes itself as Refresh
-        // Issue does. (An AppKit observer on the window for this kept about 8 MB per closed window alive.)
-        .onChange(of: scenePhase) { old, new in
-            if old == .background, new != .background, store.issue != nil, let jira {
-                Task { await store.load(jira, key: key) }
-            }
-        }
         .background(PageLoader(target: target, store: store, ownLoad: $ownLoad))
         // The same view serves one issue after another (a fresh view would take the toolbar with it for a frame).
         .onChange(of: target) { old, _ in
@@ -1705,7 +1711,9 @@ struct IssueDetailView: View {
                     Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(.cancelAction)
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                        .disabled(replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sendingReplies.contains(target))
+                        .disabled(
+                            replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || sendingReplies.contains(target))
                 }), floatingSuggestions: false
         )
         .environment(session)
@@ -2011,13 +2019,15 @@ struct IssueDetailView: View {
     ) -> Task<Bool, Never> {
         guard let jira, live else { return Task { false } }
         let key = key
-        return store.perform(jira, key: key, ordered: ordered, finish: finish, refresh: {
-            ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
-            session.touched(key)
-            Task {
-                if store.holds(jira, key) { await store.load(jira, key: key, full: false) }
-            }
-        }, op)
+        return store.perform(
+            jira, key: key, ordered: ordered, finish: finish,
+            refresh: {
+                ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
+                session.touched(key)
+                Task {
+                    if store.holds(jira, key) { await store.load(jira, key: key, full: false) }
+                }
+            }, op)
     }
 
     @discardableResult
@@ -2038,14 +2048,15 @@ struct IssueDetailView: View {
         let finish = jira.writes.stage(issue, field, value)
         store.issue?[keyPath: field] = value
         session.announce([target], change: { $0[keyPath: field] = value })
-        return run(finish: { ok in
-            guard let rollback = finish(ok) else { return }
-            if store.displayed == target, var issue = store.issue {
-                rollback(&issue)
-                store.issue = issue
-            }
-            session.announce([target], change: rollback)
-        }, op)
+        return run(
+            finish: { ok in
+                guard let rollback = finish(ok) else { return }
+                if store.displayed == target, var issue = store.issue {
+                    rollback(&issue)
+                    store.issue = issue
+                }
+                session.announce([target], change: rollback)
+            }, op)
     }
 
     private func transition(_ id: String) {
@@ -2067,8 +2078,10 @@ struct IssueDetailView: View {
         let parent = new.map { key in
             let cached = jira?.peek[key]
             let fields = cached?.fields
-            return IssueRef(id: cached?.id ?? key, key: key, fields: .init(
-                summary: fields?.summary ?? "", status: fields?.status, issuetype: fields?.issuetype))
+            return IssueRef(
+                id: cached?.id ?? key, key: key,
+                fields: .init(
+                    summary: fields?.summary ?? "", status: fields?.status, issuetype: fields?.issuetype))
         }
         optimistic(\.parent, parent) {
             try await $0.editIssue(key, fields: $0.parentFields(new, subtask: subtask))
@@ -2146,7 +2159,8 @@ struct IssueDetailView: View {
             // Reopened only where it was written: the store knows which issue the page is on now, `self.key` (this
             // copy of the view's) only which it was on.
             if !(await write.value), store.key == key, store.account == target.accountID,
-                summaryDraft == nil, summarySession == session {
+                summaryDraft == nil, summarySession == session
+            {
                 summaryDraft = draft
             }
         }
@@ -2398,7 +2412,9 @@ struct CommentComposer: View {
                     .glassButton(prominent: true)
                     // Only while this box has focus: the description and comment editors share the shortcut.
                     .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled || sending.contains(target)))
+                    .disabled(
+                        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
+                            || sending.contains(target)))
         )
         .onChange(of: focusRequest) { focus.wrappedValue = true }
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
@@ -2475,13 +2491,15 @@ private struct ScrolledWatch: ViewModifier {
 
 /// Loads the page, and again for Refresh or a write to its issue in any window; takes a change announced from
 /// elsewhere. A view of its own, as `IssueKeyMonitor` is: read by the page's body, `writeTicks` and issue announcements
-/// re-rendered every open page on every write to any issue.
+/// re-rendered every open page on every write to any issue, and the scene's phase the whole page as its window
+/// opened, closed or came back.
 private struct PageLoader: View {
     let target: IssueTarget
     let store: IssueDetailStore
     @Binding var ownLoad: String
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
+    @Environment(\.scenePhase) private var scenePhase
     private var loadID: String {
         "\(target.accountID)|\(target.key)|\(session.reloadTick)|\(session.writeTicks[target.key] ?? 0)"
     }
@@ -2495,6 +2513,15 @@ private struct PageLoader: View {
             .task(id: loadID) {
                 if let jira, !store.holds(jira, target.key) || loadID != ownLoad {
                     await store.load(jira, key: target.key)
+                }
+            }
+            // SwiftUI keeps a closed issue window with its state and shows that same one for the next open of the
+            // issue, with no appear or task; its scene comes back from .background, and the page refreshes itself as
+            // Refresh Issue does. (An AppKit observer on the window for this kept about 8 MB per closed window alive.)
+            // A new window's scene comes up from .background too, its own load already asking: not a second time.
+            .onChange(of: scenePhase) { old, new in
+                if old == .background, new != .background, store.issue != nil, store.asking != target, let jira {
+                    Task { await store.load(jira, key: target.key) }
                 }
             }
     }

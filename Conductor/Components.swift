@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 
 // MARK: - Liquid Glass with a Sequoia fallback
 //
@@ -99,6 +100,9 @@ struct Backdrop: View {
 enum ImageCache {
     /// NSCache is thread-safe: launch fills it from other threads before the first layout.
     nonisolated(unsafe) static let shared = NSCache<NSURL, NSImage>()
+    /// The URLs the disk had no image for, until one is saved: asked on every pass of every view that draws one, each
+    /// cost a hash and a failed open (15% of measuring a list row whose avatar was never fetched).
+    static let missing = Mutex<Set<URL>>([])
 
     /// The colour space SwiftUI rasterizes a vector image in: the screen's (the main one's, as `NSScreen` has it).
     /// CoreGraphics answers on any thread; the first call pays for the window server connection.
@@ -178,10 +182,14 @@ struct RemoteImage: View {
         guard let url else { return nil }
         if let loaded, loaded.url == url { return loaded.image }
         if let hit = ImageCache.shared.object(forKey: url as NSURL) { return hit }
+        guard !ImageCache.missing.withLock({ $0.contains(url) }) else { return nil }
         // A thumbnail (`fit`) is drawn far larger than any icon size: it keeps its vector.
         guard let data = DiskCache.imageDataNow(for: url),
             let img = (fit ? nil : ImageCache.svg(data)) ?? NSImage(data: data)
-        else { return nil }
+        else {
+            ImageCache.missing.withLock { _ = $0.insert(url) }
+            return nil
+        }
         LaunchProbe.once(
             "img \(url.lastPathComponent) \(data.prefix(4).map { String(format: "%02x", $0) }.joined()) \(data.count)B")
         ImageCache.shared.setObject(img, forKey: url as NSURL)
@@ -273,8 +281,9 @@ private struct InactiveDim: ViewModifier {
     if let label = dayLabels.labels[day] { return label }
     let days = cal.dateComponents([.day], from: today, to: day).day ?? 0
     let label: String
-    if days == 0 { label = String(localized: "Today") }
-    else if abs(days) <= 13, abs(days) > 1 {
+    if days == 0 {
+        label = String(localized: "Today")
+    } else if abs(days) <= 13, abs(days) > 1 {
         label = relativeDayFormatter.localizedString(from: DateComponents(day: days))
     } else {
         label = relativeDayFormatter.localizedString(for: day, relativeTo: today)
@@ -650,6 +659,9 @@ struct ToolbarRelayout: NSViewRepresentable {
         /// Found once per window: the search walked the whole window tree on every run-loop pass, which kept a
         /// core a third busy while any other window turned the loop.
         private weak var cachedToolbar: NSView?
+        /// Whether a class is one of SwiftUI's hosting views, by its name, asked once a class: made and searched for
+        /// every item on every run-loop pass, the name was two thirds of what a pass cost.
+        private static var hosting: [ObjectIdentifier: Bool] = [:]
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -683,7 +695,12 @@ struct ToolbarRelayout: NSViewRepresentable {
                 let items = window.toolbar?.items
             else { return }
             var changed = toolbar.needsLayout
-            for v in items.compactMap(\.view) where String(describing: type(of: v)).contains("Hosting") {
+            for v in items.compactMap(\.view) {
+                let kind = ObjectIdentifier(type(of: v))
+                if Self.hosting[kind] == nil {
+                    Self.hosting[kind] = String(describing: type(of: v)).contains("Hosting")
+                }
+                guard Self.hosting[kind] == true else { continue }
                 // Measured only once SwiftUI has marked the item dirty, or the first time: a fitting size costs a
                 // constraint pass, and other windows turn the run loop all the time (a board, an animation).
                 let key = ObjectIdentifier(v)
@@ -1010,7 +1027,8 @@ struct PageKeys: NSViewRepresentable {
         spinner.isHidden = true
         sv.addSubview(spinner)
         sv.contentView.postsBoundsChangedNotifications = true
-        let watch = { [weak self] (name: Notification.Name, object: Any, then: @escaping @MainActor (PullToRefresh) -> Void) in
+        let watch = {
+            [weak self] (name: Notification.Name, object: Any, then: @escaping @MainActor (PullToRefresh) -> Void) in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { if let self { then(self) } }
             }
@@ -1135,11 +1153,13 @@ struct PageKeys: NSViewRepresentable {
         request += 1
         let id = request
         guard let page, Self.frame(of: targets, laidOut: frames, last: lastFrames) != nil else { return action() }
-        page.reveal({
-            [weak self] in
-            guard let self, request == id else { return nil }
-            return Self.frame(of: targets, laidOut: frames, last: lastFrames)
-        }, placement) { [weak self] in
+        page.reveal(
+            {
+                [weak self] in
+                guard let self, request == id else { return nil }
+                return Self.frame(of: targets, laidOut: frames, last: lastFrames)
+            }, placement
+        ) { [weak self] in
             if self?.request == id { action() }
         }
     }

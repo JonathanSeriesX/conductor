@@ -487,7 +487,8 @@ extension IssueTable {
         nonisolated static func key(_ d: DisplayRow) -> RowKey {
             RowKey(
                 summary: d.row.issue.fields.summary, updated: d.row.issue.fields.updated,
-                viewed: d.row.issue.fields.lastViewed, created: d.row.issue.fields.created, due: d.row.issue.fields.duedate,
+                viewed: d.row.issue.fields.lastViewed, created: d.row.issue.fields.created,
+                due: d.row.issue.fields.duedate,
                 crumb: d.depth == 0 && d.row.issue.fields.issuetype.isSubtask && d.row.issue.fields.parent != nil,
                 depth: d.depth, folds: !d.children.isEmpty, row: d.row)
         }
@@ -914,6 +915,8 @@ extension IssueTable {
         /// The idle pass goes from the row at the window's top down, then on from the top, `idleSeen` rows so far.
         private var idleStart = 0
         private var idleSeen = 0
+        /// When the sweep last told the table what it measured (see `idleTick`).
+        private var idleNoted: CFTimeInterval = 0
 
         /// What a row not measured yet stands at: the mean of the rows measured so far, in whole points (rows are 56 or
         /// 72 high); the List's estimate before any is.
@@ -972,6 +975,11 @@ extension IssueTable {
                 if !holds(i, items[i].id, width) { take(i, items[i].id, width, keep: false) }
             }
             measuring = false
+            // The table hears four times a second, and at the end: told after every frame's rows, it laid itself out
+            // and drew again each frame of the sweep, which cost as much as the measuring. A scroll meanwhile tells
+            // it of them all with its own rows.
+            guard idleSeen >= items.count || now - idleNoted >= 0.25 else { return }
+            idleNoted = now
             note()
             if idleSeen >= items.count { stopMeasuring() }
         }
