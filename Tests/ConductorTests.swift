@@ -1085,6 +1085,10 @@ final class FilterAndDurationTests: XCTestCase {
         XCTAssertNil(Session.issueKey(in: URL(string: "https://x.atlassian.net/")!))
         // Pasted into a search field (the list's, Link Issue's, Parent's).
         let link = Session.issueLink(" https://x.atlassian.net/browse/NOC-262726\n")
+        // A link with no key opens nothing: "conductor://issue/" gave "/" (CON-343).
+        XCTAssertFalse(Session.isKey(URL(string: "conductor://issue/")!.lastPathComponent.uppercased()))
+        XCTAssertFalse(Session.isKey(""))
+        XCTAssertTrue(Session.isKey(URL(string: "conductor://issue/qa-14")!.lastPathComponent.uppercased()))
         XCTAssertEqual(link?.key, "NOC-262726")
         XCTAssertEqual(link?.host, "x.atlassian.net")
         XCTAssertNil(Session.issueLink("NOC-262726"))

@@ -1233,7 +1233,10 @@ final class Session {
         if url.scheme == "conductor" {
             if url.host() == "issue" {
                 let key = url.lastPathComponent.uppercased()
-                if let st = state(forKey: key) { pendingOpens.append(IssueTarget(accountID: st.id, key: key)) }
+                // "conductor://issue/" has no key: its "/" opened a window on an HTTP 405 (CON-343).
+                if Self.isKey(key), let st = state(forKey: key) {
+                    pendingOpens.append(IssueTarget(accountID: st.id, key: key))
+                }
                 return
             }
             guard
@@ -1275,7 +1278,7 @@ final class Session {
         let raw =
             i.flatMap { $0 + 1 < parts.count ? parts[$0 + 1] : nil }
             ?? query?.first { $0.name == "selectedIssue" }?.value
-        guard let key = raw?.uppercased(), key.wholeMatch(of: /[A-Z][A-Z0-9_]+-\d+/) != nil else { return nil }
+        guard let key = raw?.uppercased(), isKey(key) else { return nil }
         return key
     }
 
@@ -1299,6 +1302,9 @@ struct CachedAccount: Sendable {
     var me: JiraUser?
     var baseURL: URL?
     var sprintField: String?
+    /// Whether the text is an issue key, in capitals: "ES-123".
+    nonisolated static func isKey(_ text: String) -> Bool { text.wholeMatch(of: /[A-Z][A-Z0-9_]+-\d+/) != nil }
+
     var pointsFields: [String]
     var epics: EpicFields?
     var projects: [Project]
