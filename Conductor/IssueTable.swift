@@ -266,7 +266,7 @@ final class IssueOutline: NSOutlineView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { coordinator?.attach() }
+        if window != nil { coordinator?.attach() } else { coordinator?.stopMeasuring() }
     }
 
     /// The room under the last row it last tiled with (see `Coordinator.reserve`): blank, below the spinner.
@@ -386,7 +386,8 @@ extension IssueTable {
         private var attached = false
 
         func attach() {
-            guard !attached, let outline else { return }
+            guard let outline else { return }
+            if attached { return measureRest() }
             attached = true
             applying = true
             outline.reloadData()
@@ -881,10 +882,19 @@ extension IssueTable {
             measuredCount += 1
         }
 
+        /// A display link retains its target. A table removed during the sweep
+        /// may never get another frame in which to release it (CON-334).
+        func stopMeasuring() {
+            idle?.invalidate()
+            idle = nil
+        }
+
         /// The rows not measured for their content at the column's width, between frames (after `delay`, for a fold, a
         /// glide or a resize).
         private func measureRest(after delay: TimeInterval? = nil) {
-            guard let outline, let clip = outline.enclosingScrollView?.contentView else { return }
+            guard let outline, outline.window != nil, let clip = outline.enclosingScrollView?.contentView else {
+                return
+            }
             idleFrom = CACurrentMediaTime() + (delay ?? 0)
             idleStart = max(0, outline.row(at: NSPoint(x: outline.bounds.midX, y: clip.bounds.minY)))
             idleSeen = 0
@@ -912,9 +922,7 @@ extension IssueTable {
             }
             measuring = false
             note()
-            guard idleSeen >= items.count else { return }
-            link.invalidate()
-            idle = nil
+            if idleSeen >= items.count { stopMeasuring() }
         }
 
         /// The last screenful measured now, from the bottom up, so the end of the list is where the rows end.

@@ -255,3 +255,27 @@ extension ListPatchTests {
         XCTAssertTrue(try back.save(to: url, replacing: back))
     }
 }
+
+extension ListPatchTests {
+    /// Closing a table before its first display-link tick must release the coordinator.
+    @MainActor func testClosingAnIssueListStopsItsBackgroundMeasurements() {
+        weak var owner: IssueTable.Coordinator?
+        autoreleasepool {
+            let frame = NSRect(x: 0, y: 0, width: 420, height: 600)
+            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+            let scroll = NSScrollView(frame: frame)
+            let table = IssueOutline(frame: frame)
+            table.addTableColumn(NSTableColumn(identifier: .init("Row")))
+            let coordinator = IssueTable.Coordinator()
+            owner = coordinator
+            coordinator.outline = table
+            table.coordinator = coordinator
+            scroll.documentView = table
+            window.contentView = scroll
+            XCTAssertNotNil(table.window)
+            window.contentView = nil
+            XCTAssertNil(table.window)
+        }
+        XCTAssertNil(owner)
+    }
+}
