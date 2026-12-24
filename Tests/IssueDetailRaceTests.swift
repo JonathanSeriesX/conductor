@@ -32,9 +32,9 @@ final class IssueDetailRaceTests: XCTestCase {
     @MainActor func testAChangeForTheSameKeyOnAnotherSiteLeavesThePageAlone() throws {
         let s = try store()
         XCTAssertEqual(s.displayed, target)
-        s.apply(Session.IssueChange(targets: [twin], change: { $0.fields.summary = "Twin" }, count: 1))
+        s.apply(Session.IssueChange(targets: [twin], change: { $0.fields.summary = "Twin" }))
         XCTAssertEqual(s.issue?.fields.summary, "Old")
-        s.apply(Session.IssueChange(targets: [target], change: { $0.fields.summary = "New" }, count: 2))
+        s.apply(Session.IssueChange(targets: [target], change: { $0.fields.summary = "New" }))
         XCTAssertEqual(s.issue?.fields.summary, "New")
     }
 
@@ -130,5 +130,20 @@ extension IssueDetailRaceTests {
         XCTAssertEqual(s.issue?.fields.comment?.comments.first?.body, .document(markdown: "Two"))
         s.edited(c.id, body: nil, on: target)
         XCTAssertEqual(s.issue?.fields.comment?.total, 0)
+    }
+}
+
+extension IssueDetailRaceTests {
+    @MainActor func testRollbackUsesLatestConfirmedNetworkFieldOnly() throws {
+        let writes = IssueWrites()
+        var issue = try XCTUnwrap(store().issue)
+        let finish = writes.stage(issue, \.fields.summary, "Pending")
+        issue.fields.summary = "Remote edit"
+        writes.rebase(issue)
+        issue.fields.summary = "Stale disk copy"
+        writes.overlay(&issue)
+        XCTAssertEqual(issue.fields.summary, "Pending")
+        finish(false)?(&issue)
+        XCTAssertEqual(issue.fields.summary, "Remote edit")
     }
 }

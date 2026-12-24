@@ -72,6 +72,192 @@ final class MetaRaceTests: XCTestCase {
     }
 }
 
+/// Answers every request to writes.atlassian.net as a Mac with no network would: a page that moves to another issue
+/// shows what memory holds and nothing Jira says.
+final class OfflineWriteStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "writes.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+}
+
+/// Holds a write's request until the test lets it answer.
+actor WriteGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+actor WriteLog {
+    private(set) var entries: [String] = []
+    func add(_ entry: String) { entries.append(entry) }
+}
+
+/// The optimistic write queue (CON-330) under rapid presses, ↓ and ↑ between issues, failures and two windows on one
+/// issue. Writes go through `IssueDetailStore.perform` as the page's `set` sends them; Jira is `OfflineWriteStub`.
+final class WriteQueueRaceTests: XCTestCase {
+    override func setUp() { URLProtocol.registerClass(OfflineWriteStub.self) }
+    override func tearDown() { URLProtocol.unregisterClass(OfflineWriteStub.self) }
+
+    private let me = try! JSONDecoder().decode(JiraUser.self, from: Data(#"{"accountId":"me","displayName":"Me"}"#.utf8))
+
+    @MainActor private func account() -> AccountState {
+        AccountState(account: Account(site: URL(string: "https://writes.atlassian.net")!, email: "e", token: "t"))
+    }
+
+    /// A whole page (its thread loaded), so leaving it keeps it among the recent pages as `load` does.
+    @MainActor private func page(_ target: IssueTarget, assignee: JiraUser? = nil) throws -> IssueDetailStore {
+        let json =
+            #"{"id":"1","key":"\#(target.key)","fields":{"summary":"S","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}"#
+        var issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+        issue.fields.assignee = assignee
+        return IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+    }
+
+    /// As `IssueDetailView.set` for the assignee: staged, shown at once, announced to `others` (the same issue in other
+    /// windows), and taken back on failure where it still shows.
+    @MainActor private func assign(
+        _ store: IssueDetailStore, _ state: AccountState, _ user: JiraUser?, others: [IssueDetailStore] = [],
+        _ op: @escaping @Sendable () async throws -> Void
+    ) throws -> Task<Bool, Never> {
+        let target = try XCTUnwrap(store.displayed)
+        let finish = state.writes.stage(try XCTUnwrap(store.issue), \.fields.assignee, user)
+        store.issue?.fields.assignee = user
+        for o in others { o.apply(Session.IssueChange(targets: [target], change: { $0.fields.assignee = user })) }
+        return store.perform(
+            state, key: target.key,
+            finish: { ok in
+                guard let rollback = finish(ok) else { return }
+                if store.displayed == target, var issue = store.issue {
+                    rollback(&issue)
+                    store.issue = issue
+                }
+                for o in others { o.apply(Session.IssueChange(targets: [target], change: rollback)) }
+            }, refresh: {}, { _ in try await op() })
+    }
+
+    /// I, then ↓ before Jira answers; the assignment fails; ↑ back. The page came back from the recent pages as it was
+    /// left, assigned to me, and with no network it stayed so: Jira never had the assignment.
+    @MainActor func testAnAssignmentThatFailedWhileThePageWasAwayIsNotShownOnReturn() async throws {
+        let state = account()
+        let a = IssueTarget(accountID: state.id, key: "WQ-11")
+        let b = IssueTarget(accountID: state.id, key: "WQ-12")
+        let store = try page(a)
+        let gate = WriteGate()
+        let write = try assign(store, state, me) {
+            await gate.wait()
+            throw URLError(.notConnectedToInternet)
+        }
+        await store.load(state, key: b.key, full: false)
+        XCTAssertEqual(store.displayed, b)
+        await gate.open()
+        let ok = await write.value
+        XCTAssertFalse(ok)
+        XCTAssertFalse(state.writes.hasEdits(a.key))
+        await store.load(state, key: a.key, full: false)
+        XCTAssertEqual(store.displayed, a)
+        XCTAssertNil(store.issue?.fields.assignee, "the failed assignment came back with the page")
+    }
+
+    /// I to unassign, ↓ and ↑ while Jira is still answering: the page comes back unassigned, and stays so once Jira
+    /// accepts. A nil value staged must win over the assignee the page was left with.
+    @MainActor func testAnUnassignmentStillOutWhenThePageComesBackShowsUnassigned() async throws {
+        let state = account()
+        let a = IssueTarget(accountID: state.id, key: "WQ-31")
+        let b = IssueTarget(accountID: state.id, key: "WQ-32")
+        let store = try page(a, assignee: me)
+        let gate = WriteGate()
+        let write = try assign(store, state, nil) { await gate.wait() }
+        await store.load(state, key: b.key, full: false)
+        await store.load(state, key: a.key, full: false)
+        XCTAssertEqual(store.displayed, a)
+        XCTAssertNil(store.issue?.fields.assignee, "the page came back assigned while the unassignment was out")
+        await gate.open()
+        let ok = await write.value
+        XCTAssertTrue(ok)
+        XCTAssertNil(store.issue?.fields.assignee)
+        XCTAssertFalse(state.writes.hasEdits(a.key))
+    }
+
+    /// I in one window, then I in a second window on the same issue, which reads the first's change and unassigns.
+    /// The unassignment goes out only after the assignment has answered, whatever order Jira answers in, and both
+    /// windows end on the last write Jira accepted.
+    @MainActor func testAssignInOneWindowAndUnassignInAnotherSettleOnTheLastSuccess() async throws {
+        for (firstOK, secondOK) in [(true, true), (true, false), (false, true), (false, false)] {
+            let label = "assign \(firstOK ? "ok" : "fails"), unassign \(secondOK ? "ok" : "fails")"
+            let state = account()
+            let t = IssueTarget(accountID: state.id, key: "WQ-21")
+            let (w1, w2) = (try page(t), try page(t))
+            let (g1, g2) = (WriteGate(), WriteGate())
+            let log = WriteLog()
+            let first = try assign(w1, state, me, others: [w2]) {
+                await log.add("assign")
+                await g1.wait()
+                if !firstOK { throw URLError(.timedOut) }
+            }
+            XCTAssertEqual(w2.issue?.fields.assignee, me, label)
+            let to = IssueActions.isMine(assignee: w2.issue?.fields.assignee?.accountId, me: me.accountId) ? nil : me
+            XCTAssertNil(to, "window 2's I read the issue from before window 1's press: \(label)")
+            let second = try assign(w2, state, to, others: [w1]) {
+                await log.add("unassign")
+                await g2.wait()
+                if !secondOK { throw URLError(.timedOut) }
+            }
+            XCTAssertNil(w1.issue?.fields.assignee, label)
+            await g2.open()  // the unassignment's answer is ready first; it must still wait its turn
+            while await log.entries.isEmpty { await Task.yield() }
+            for _ in 0..<50 { await Task.yield() }
+            let started = await log.entries
+            XCTAssertEqual(started, ["assign"], "both writes were out at once: \(label)")
+            await g1.open()
+            _ = await (first.value, second.value)
+            let ended = await log.entries
+            XCTAssertEqual(ended, ["assign", "unassign"], label)
+            let expected: JiraUser? = secondOK ? nil : firstOK ? me : nil
+            XCTAssertEqual(w1.issue?.fields.assignee, expected, "window 1: \(label)")
+            XCTAssertEqual(w2.issue?.fields.assignee, expected, "window 2: \(label)")
+            XCTAssertFalse(state.writes.hasEdits(t.key), label)
+        }
+    }
+
+    /// A comment sent, then ↓ before Jira's receipt; ↑ back. The receipt (CON-330) is on the thread at once, as it is
+    /// when the page stayed: it was dropped while the page showed another issue, so the thread came back without it
+    /// until the page's own fetch, and here, with no network, never.
+    @MainActor func testACommentReceiptThatLandedWhileThePageWasAwayIsThereOnReturn() async throws {
+        let state = account()
+        let a = IssueTarget(accountID: state.id, key: "WQ-41")
+        let b = IssueTarget(accountID: state.id, key: "WQ-42")
+        let store = try page(a)
+        let gate = WriteGate()
+        let c = Comment(
+            id: "9", author: nil, body: .document(markdown: "Sent"), created: .now, updated: .now, parentId: nil)
+        // As `postComment`: the receipt goes to the store inside the write.
+        let post = store.perform(state, key: a.key, refresh: {}) { _ in
+            await gate.wait()
+            await store.receive(c, on: a)
+        }
+        await store.load(state, key: b.key, full: false)
+        await gate.open()
+        let ok = await post.value
+        XCTAssertTrue(ok)
+        XCTAssertNil(store.issue?.fields.comment, "the receipt landed on another issue's page")
+        await store.load(state, key: a.key, full: false)
+        XCTAssertEqual(store.displayed, a)
+        XCTAssertEqual(store.issue?.fields.comment?.comments, [c], "the sent comment was missing on return")
+        XCTAssertEqual(store.issue?.fields.comment?.total, 1)
+    }
+}
+
 /// CON-306 on the testers' 1512×982 screen: menu bar to y 949, Dock up to y 54 (AppKit's y, up).
 final class WindowFitTests: XCTestCase {
     private let visible = CGRect(x: 0, y: 54, width: 1512, height: 895)

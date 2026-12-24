@@ -1066,6 +1066,7 @@ struct PageKeys: NSViewRepresentable {
     /// Where each target was laid out last, kept when it leaves the screen: far down a long page (a thread of 250
     /// comments) the comment box had no frame, M focused it where it was and the page stood still (CON-300).
     fileprivate var lastFrames: [AnyHashable: CGRect] = [:]
+    private var request = 0
     fileprivate weak var page: PageKeyView? {
         didSet {
             guard let page, let y = opening else { return }
@@ -1117,15 +1118,23 @@ struct PageKeys: NSViewRepresentable {
     /// in view with room around it already, or none was ever on the page. Where the scroll lands the target is looked
     /// for again (see `PageKeyView.reveal`).
     func reveal(_ targets: [AnyHashable], _ placement: Placement, then action: @escaping @MainActor () -> Void) {
+        request += 1
+        let id = request
         guard let page, Self.frame(of: targets, laidOut: frames, last: lastFrames) != nil else { return action() }
-        page.reveal(
-            { [weak self] in self.flatMap { Self.frame(of: targets, laidOut: $0.frames, last: $0.lastFrames) } },
-            placement, then: action)
+        page.reveal({
+            [weak self] in
+            guard let self, request == id else { return nil }
+            return Self.frame(of: targets, laidOut: frames, last: lastFrames)
+        }, placement) { [weak self] in
+            if self?.request == id { action() }
+        }
     }
 
     /// The page on the issue it now shows: at its top, in the same frame (see `PageKeyView.toTop`), or `y` down it,
     /// where the reader left it (see `Returning`).
     func open(at y: CGFloat?) {
+        request += 1
+        lastFrames.removeAll()
         if let page { page.open(at: y) } else { opening = y }
     }
 

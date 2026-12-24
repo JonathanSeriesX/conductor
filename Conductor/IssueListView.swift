@@ -1996,7 +1996,7 @@ private struct FollowsOtherWindows: ViewModifier {
                 selection = []
             }
             // A change made elsewhere (a card moved on a board) shows in its row at once.
-            .onChange(of: session.lastChange?.count) { if let c = session.lastChange { store.apply(c) } }
+            .onReceive(session.issueChanges) { store.apply($0) }
     }
 }
 

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Synchronization
 
@@ -36,7 +37,13 @@ struct IssueTarget: Hashable, Codable, Sendable {
     /// The last acknowledged value per field, including nil. A → B → A can fail twice, or
     /// the first A can fail while a newer A is still pending. Value equality alone can't tell.
     typealias Patch = (inout Issue) -> Void
+    private let settled: (String, Patch) -> Void
+    init(settled: @escaping (String, Patch) -> Void = { _, _ in }) {
+        self.settled = settled
+    }
+
     private struct Edit {
+        let baseline: (Issue) -> Patch
         var confirmed: Patch
         var latest: Patch
         var count: Int
@@ -45,10 +52,13 @@ struct IssueTarget: Hashable, Codable, Sendable {
 
     func stage<T>(_ issue: Issue, _ field: WritableKeyPath<Issue, T>, _ value: T) -> (Bool) -> Patch? {
         let key = issue.key
-        let old = issue[keyPath: field]
+        let baseline: (Issue) -> Patch = { source in
+            let original = source[keyPath: field]
+            return { $0[keyPath: field] = original }
+        }
         let apply: Patch = { $0[keyPath: field] = value }
         var edit = pending[key]?[field] ?? Edit(
-            confirmed: { $0[keyPath: field] = old }, latest: apply, count: 0)
+            baseline: baseline, confirmed: baseline(issue), latest: apply, count: 0)
         edit.latest = apply
         edit.count += 1
         pending[key, default: [:]][field] = edit
@@ -62,8 +72,17 @@ struct IssueTarget: Hashable, Codable, Sendable {
             }
             self.pending[key]?[field] = nil
             if self.pending[key]?.isEmpty == true { self.pending[key] = nil }
+            self.settled(key, current.confirmed)
             return success ? nil : current.confirmed
         }
+    }
+
+    /// Only a current network response may replace a rollback value. Cached copies pass
+    /// through overlay too and may be older than a successful write.
+    func rebase(_ fresh: Issue) {
+        guard var edits = pending[fresh.key] else { return }
+        for (field, edit) in edits { edits[field]?.confirmed = edit.baseline(fresh) }
+        pending[fresh.key] = edits
     }
 
     func overlay(_ issue: inout Issue) {
@@ -76,7 +95,7 @@ struct IssueTarget: Hashable, Codable, Sendable {
 @MainActor @Observable
 final class AccountState: Identifiable {
     nonisolated let id: UUID
-    let writes = IssueWrites()
+    let writes: IssueWrites
     var client: JiraClient
     /// As its client signs in, so a new token (`Session.add`) reaches every window holding this state at once.
     var account: Account { client.account }
@@ -326,6 +345,9 @@ final class AccountState: Identifiable {
 
     init(account: Account) {
         id = account.id
+        writes = IssueWrites { [id = account.id] key, confirmed in
+            IssueDetailStore.patchRecent(IssueTarget(accountID: id, key: key), confirmed)
+        }
         client = JiraClient(account: account)
         customTitle = UserDefaults.standard.string(forKey: "accountTitle.\(account.id)") ?? ""
         colorName = UserDefaults.standard.string(forKey: "accountColor.\(account.id)") ?? ""
@@ -615,20 +637,16 @@ final class Session {
     /// counts: a main window previewing it lets it go, as a double-click does.
     private(set) var windowOpened: (target: IssueTarget, count: Int)?
     func announceWindow(_ target: IssueTarget) { windowOpened = (target, (windowOpened?.count ?? 0) + 1) }
-    /// A change to one issue made on a board, for every page and list row showing it to take at once: the board's
-    /// own edit to its card ahead of Jira's answer, then the issue as Jira has it. Without it they waited for their
-    /// own reload.
-    /// Several issues in one announcement: a menu acts on every selected card, and announcements made in one turn
-    /// reach the views as the last one only.
+    /// Deliver every edit in the event handler. Watching a single last change through SwiftUI
+    /// dropped all but the last patch when two fields changed before the next frame.
     struct IssueChange {
         let targets: Set<IssueTarget>
         var change: ((inout Issue) -> Void)?
         var issue: Issue?
-        let count: Int
     }
-    private(set) var lastChange: IssueChange?
+    let issueChanges = PassthroughSubject<IssueChange, Never>()
     func announce(_ targets: Set<IssueTarget>, change: ((inout Issue) -> Void)? = nil, issue: Issue? = nil) {
-        lastChange = IssueChange(targets: targets, change: change, issue: issue, count: (lastChange?.count ?? 0) + 1)
+        issueChanges.send(IssueChange(targets: targets, change: change, issue: issue))
     }
     var focusSearchRequested = false
     var reloadTick = 0

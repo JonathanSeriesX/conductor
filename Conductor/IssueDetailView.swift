@@ -105,6 +105,12 @@ final class IssueDetailStore {
     /// after its list, the last issue still in the preview meanwhile. Jira's copy follows either way.
     private static var recent: [PageSeed] = []
 
+    /// A page left before Jira's answer must show the settled values on return, even offline.
+    static func patchRecent(_ target: IssueTarget, _ change: (inout Issue) -> Void) {
+        guard let i = recent.firstIndex(where: { $0.target == target }) else { return }
+        change(&recent[i].issue)
+    }
+
     /// Keeps the page on screen for `recent`, once it is whole.
     private func remember() {
         guard let displayed, let issue, !isPartial else { return }
@@ -190,10 +196,11 @@ final class IssueDetailStore {
         revision += 1
         let read = revision
         let version = state.writes.version(key)
+        func current() -> Bool { holds(state, key) && revision == read && state.writes.version(key) == version }
         let client = state.client
         var pending: Task<Issue, Error>?
         var gathers = false
-        if !holds(state, key) {
+        if !holds(state, key) || displayed != IssueTarget(accountID: state.id, key: key) {
             remember()  // the page this one leaves
             self.key = key
             account = state.id
@@ -215,7 +222,7 @@ final class IssueDetailStore {
             async let diskChildren: [Issue]? =
                 full ? DiskCache.loadAsync(account: account, name: "children-\(key)") : nil
             let (cached, kids) = await (diskIssue, diskChildren)
-            guard holds(state, key) else { return }
+            guard current() else { return }
             var next = Self.pick(cached, state.peek[key])
             if next == nil {
                 // Never opened on this Mac: wait for the whole issue rather than show the row's copy and grow it
@@ -223,18 +230,18 @@ final class IssueDetailStore {
                 let fetch = Task { try await client.issue(key) }
                 pending = fetch
                 next = await Self.first(of: fetch, within: .milliseconds(1500))
-                guard holds(state, key) else { return }
+                guard current() else { return }
             } else if let n = next, !n.isComplete {
                 // A prefetched copy carries Jira's first 20 comments: the rest first, so the thread shows whole
                 // rather than growing under the reader. Offline or slow, the copy as it is after three seconds.
                 let complete = Task { try await client.completing(n) }
                 next = await Self.first(of: complete, within: .seconds(3)) ?? n
-                guard holds(state, key) else { return }
+                guard current() else { return }
             }
             let shown = next ?? state.peek[key]
             // Assignees of subtasks, children and links from memory and disk, before any request.
             let seeds = await Self.known(Self.relatedKeys(of: shown, children: kids ?? []), state: state)
-            guard holds(state, key) else { return }
+            guard current() else { return }
             // Its workflow's edit screen and transitions, not a copy per issue: edit screens run to hundreds of KB.
             let meta = shown.flatMap { state.editMetaByWorkflow[AccountState.workflowKey($0)] }
             var list: [Sprint] = []
@@ -242,7 +249,7 @@ final class IssueDetailStore {
                 meta.map({ m in client.sprintField.map { m.fields[$0] != nil } ?? false }) ?? false
             {
                 list = await state.cachedSprints(project: project)  // never Jira: the fresh list comes after
-                guard holds(state, key) else { return }
+                guard current() else { return }
             }
             issue = shown.map { value in
                 var value = value
@@ -276,7 +283,8 @@ final class IssueDetailStore {
             let (sameIssue, sameMeta) = await Task.detached(priority: .userInitiated) {
                 (old == fresh, meta == nil || meta == oldMeta)
             }.value
-            guard holds(state, key), read == revision, version == state.writes.version(key) else { return }
+            guard current() else { return }
+            state.writes.rebase(fresh)
             if !sameIssue {
                 var next = fresh
                 state.writes.overlay(&next)
@@ -292,17 +300,19 @@ final class IssueDetailStore {
             }
             if let meta, !sameMeta { editMeta = meta }
             if full {
-                if let page = try? await kids, holds(state, key) {
+                if let page = try? await kids, current() {
                     update(\.children, page.issues.filter { !$0.fields.issuetype.isSubtask })
                     DiskCache.saveAsync(children, account: state.account, name: "children-\(key)")
                 }
-                if let list = await types { update(\.linkTypes, list) }
+                let list = await types
+                guard current() else { return }
+                if let list { update(\.linkTypes, list) }
                 prefetchRelated(state)
             }
-            if holds(state, key), !state.writes.hasEdits(key) { remember() }  // as Jira has it now, for a preview that goes before its next issue
+            if current(), !state.writes.hasEdits(key) { remember() }  // as Jira has it now, for a preview that goes before its next issue
             if let meta { await state.learnEditMeta(meta, of: fresh) }
         } catch {
-            guard holds(state, key), read == revision, version == state.writes.version(key) else { return }
+            guard current() else { return }
             if (error as? JiraError)?.status == 404 {
                 gone = true
                 issue = nil
@@ -311,35 +321,49 @@ final class IssueDetailStore {
             if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
             return
         }
+        guard current() else { return }
         if full, canEdit(client.sprintField), let project = issue?.fields.project?.key {
             let list = await state.sprints(project: project)
-            if holds(state, key) { update(\.sprints, list) }
+            guard current() else { return }
+            update(\.sprints, list)
         }
         if full, let project = issue?.fields.project?.key {
             state.warm("assignable-\(project)") { try await client.assignableUsers(project: project, query: "") }
         }
         if full, allLabels.isEmpty, canEdit("labels") {
             let (now, fresh) = await state.memoOnce("labels") { try await client.labels() }
-            if let now, holds(state, key) { update(\.allLabels, now) }
-            if let list = await fresh.value, holds(state, key) { update(\.allLabels, list) }
+            if let now, current() { update(\.allLabels, now) }
+            if let list = await fresh.value, current() { update(\.allLabels, list) }
+        }
+    }
+
+    /// Keep confirmed thread changes in the open page and in the copy a back step will take.
+    private func patchThread(_ target: IssueTarget, _ change: (inout Issue) -> Void) {
+        Self.patchRecent(target, change)
+        if displayed == target, var copy = issue {
+            change(&copy)
+            issue = copy
         }
     }
 
     /// Use the POST receipt immediately, even when a long thread will take several requests to reload.
     func receive(_ comment: Comment, on target: IssueTarget) {
-        guard displayed == target, let page = issue?.fields.comment, page.total == page.comments.count,
-            !page.comments.contains(where: { $0.id == comment.id })
-        else { return }
-        issue?.fields.comment = CommentPage(comments: page.comments + [comment], total: page.total + 1)
+        patchThread(target) { issue in
+            guard let page = issue.fields.comment, page.total == page.comments.count,
+                !page.comments.contains(where: { $0.id == comment.id })
+            else { return }
+            issue.fields.comment = CommentPage(comments: page.comments + [comment], total: page.total + 1)
+        }
     }
 
     func edited(_ id: String, body: ADFNode?, on target: IssueTarget) {
-        guard displayed == target, let page = issue?.fields.comment,
-            let i = page.comments.firstIndex(where: { $0.id == id })
-        else { return }
-        var comments = page.comments
-        if let body { comments[i].body = body } else { comments.remove(at: i) }
-        issue?.fields.comment = CommentPage(comments: comments, total: max(0, page.total - (body == nil ? 1 : 0)))
+        patchThread(target) { issue in
+            guard let page = issue.fields.comment, let i = page.comments.firstIndex(where: { $0.id == id })
+            else { return }
+            var comments = page.comments
+            if let body { comments[i].body = body } else { comments.remove(at: i) }
+            issue.fields.comment = CommentPage(comments: comments, total: max(0, page.total - (body == nil ? 1 : 0)))
+        }
     }
 
     /// Takes a change announced from elsewhere (a card moved on a board) before this page's own reload.
@@ -444,7 +468,9 @@ final class IssueDetailStore {
                 self.changed.insert(target)
                 ok = true
             } catch {
-                if !error.isCancelled { self.error = error.localizedDescription }
+                if !error.isCancelled {
+                    self.error = self.displayed == target ? error.localizedDescription : "\(key) — \(error.localizedDescription)"
+                }
                 ok = false
             }
             finish(ok)
@@ -750,7 +776,7 @@ struct IssueDetailView: View {
             // When the next issue is on screen, not when it was asked for: the previous one stays until then. By
             // its id too: the same key on another site is another issue.
             // From the first issue on: a preview that was empty meanwhile comes back on a new page.
-            .onChange(of: store.issue.map { "\($0.id)|\($0.key)" }, initial: true) {
+            .onChange(of: store.displayed, initial: true) {
                 pageReveal.open(at: embedded ? Returning.take(store.displayed) : nil)
             }
             #if DEBUG
@@ -2092,12 +2118,14 @@ struct IssueDetailView: View {
         if !blurred { returnKeyboard() }
         guard draft != store.issue?.fields.summary else { return }
         let key = key
+        let write = optimistic(\.summary, draft) {
+            try await $0.editIssue(key, fields: ["summary": .string(draft)])
+        }
         Task {
             // Reopened only where it was written: the store knows which issue the page is on now, `self.key` (this
             // copy of the view's) only which it was on.
-            if !(await optimistic(\.summary, draft) {
-                try await $0.editIssue(key, fields: ["summary": .string(draft)])
-            }.value), store.key == key, store.account == target.accountID {
+            if !(await write.value), store.key == key, store.account == target.accountID,
+                summaryDraft == nil, !store.isWorking {
                 summaryDraft = draft
             }
         }
@@ -2422,7 +2450,7 @@ private struct ScrolledWatch: ViewModifier {
 }
 
 /// Loads the page, and again for Refresh or a write to its issue in any window; takes a change announced from
-/// elsewhere. A view of its own, as `IssueKeyMonitor` is: read by the page's body, `writeTicks` and `lastChange`
+/// elsewhere. A view of its own, as `IssueKeyMonitor` is: read by the page's body, `writeTicks` and issue announcements
 /// re-rendered every open page on every write to any issue.
 private struct PageLoader: View {
     let target: IssueTarget
@@ -2436,8 +2464,8 @@ private struct PageLoader: View {
 
     var body: some View {
         Color.clear
-            .onChange(of: session.lastChange?.count) {
-                if let c = session.lastChange, c.targets.contains(target) { store.apply(c) }
+            .onReceive(session.issueChanges) { c in
+                if c.targets.contains(target) { store.apply(c) }
             }
             // A write to this issue in another window bumps its tick, so this page follows it.
             .task(id: loadID) {
