@@ -2141,6 +2141,9 @@ private struct FollowsOtherWindows: ViewModifier {
                 opened = t
                 selection = []
             }
+            .onChange(of: selection, initial: true) {
+                IssueWindows.prepare(selection.count == 1 ? selection.first : nil)
+            }
             // A change made elsewhere (a card moved on a board) shows in its row at once.
             .onReceive(session.issueChanges) { store.apply($0) }
     }

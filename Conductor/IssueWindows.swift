@@ -77,6 +77,28 @@ import SwiftUI
         }
     }
 
+    private static var preparing: Task<Void, Never>?
+
+    /// The issue the main window previews: its page is laid out in the spare window once the user has left the Mac
+    /// alone for a second, so that opened from the list (↩, a double-click) it only has to come forward, 100 ms
+    /// sooner. Laying it out takes the main thread 60 ms, hence the wait.
+    static func prepare(_ target: IssueTarget?) {
+        preparing?.cancel()
+        guard let target else { return }
+        preparing = Task {
+            let any = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
+            // For 20 s: its page is whole a moment after it is picked, and a draft typed meanwhile goes in too.
+            for _ in 0..<80 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, controller(for: target) == nil else { return }
+                if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) >= 1 {
+                    _ = (all.first { !$0.isOpen && $0.page.target == target } ?? all.first { !$0.isOpen })?
+                        .prepare(target)
+                }
+            }
+        }
+    }
+
     /// The window's issue moves to another (a step along its trail). One that has a window already comes forward there
     /// instead, and this window closes.
     fileprivate static func move(_ c: IssueWindowController, to target: IssueTarget) {
@@ -126,6 +148,18 @@ import SwiftUI
     let window: NSWindow
     private(set) var isOpen = false
     private let session: Session
+
+    /// All that a page's first frame is made from, other than what it follows live.
+    private struct Made: Equatable {
+        let seed: PageSeed
+        let draft: IssueDraft
+        let folds: Set<String>
+    }
+    private func made(_ seed: PageSeed) -> Made {
+        Made(seed: seed, draft: Drafts.shared[seed.target], folds: Folds.load())
+    }
+    /// What the closed window's page was laid out from ahead of its opening (see `IssueWindows.prepare`).
+    private var prepared: Made?
 
     /// On no issue yet.
     fileprivate init(_ session: Session, number: Int) {
@@ -178,6 +212,24 @@ import SwiftUI
         window.layoutIfNeeded()
     }
 
+    /// Lays `target`'s page out in the closed window from what is in memory, asking Jira for nothing, unless it is
+    /// there as it would be made now. False when there is no such page yet, or no window with a toolbar for it.
+    @discardableResult fileprivate func prepare(_ target: IssueTarget) -> Bool {
+        guard !isOpen, window.contentViewController != nil, let state = session.state(target.accountID),
+            let seed = IssueDetailStore.recentSeed(target, writes: state.writes)
+        else { return false }
+        let made = made(seed)
+        if page.target == target, prepared == made { return true }
+        let store = IssueDetailStore(seed: seed)
+        store.paused = true
+        page.store = store
+        page.target = target
+        prepared = made
+        layOut()
+        LaunchProbe.mark("issue.prepared")
+        return true
+    }
+
     /// Puts `target` in the window, still out of sight.
     fileprivate func show(_ target: IssueTarget) {
         isOpen = true
@@ -185,10 +237,17 @@ import SwiftUI
             IssueDetailStore.takeSeed(target, writes: $0.writes)
                 ?? IssueDetailStore.recentSeed(target, writes: $0.writes)
         }
-        let store = IssueDetailStore(seed: seed)
-        if page.target == target { store.content = page.store.content }
-        page.store = store
-        page.target = target
+        // Laid out ahead, and nothing it was made from has changed since (the page, a draft, a folded card): as it is.
+        if let prepared, page.target == target, prepared == seed.map(made) {
+            page.store.paused = false
+            LaunchProbe.mark("issue.asPrepared")
+        } else {
+            let store = IssueDetailStore(seed: seed)
+            if page.target == target { store.content = page.store.content }
+            page.store = store
+            page.target = target
+        }
+        prepared = nil
         window.isRestorable = true
         window.invalidateRestorableState()
         layOut()

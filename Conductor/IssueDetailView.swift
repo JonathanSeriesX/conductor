@@ -5,7 +5,7 @@ import Synchronization
 import UniformTypeIdentifiers
 
 /// What the cached branch of `IssueDetailStore.load` puts in place for one issue.
-struct PageSeed: Sendable {
+struct PageSeed: Sendable, Equatable {
     let target: IssueTarget
     var issue: Issue
     let children: [Issue]
