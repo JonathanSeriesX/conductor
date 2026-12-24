@@ -71,32 +71,30 @@ final class BoardStore {
         }
     }
 
-    /// Each column's cards from `list`, as `issues(in:from:fold:)` gives them, in one pass over the list: with lanes
-    /// it ran once per lane and column for the headers, again for the lane counts, the columns and the subtitle.
-    func columnIssues(from list: [Issue]? = nil, fold: Bool = false) -> [[Issue]] {
+    /// Index the statuses once per board, shared by every lane. A status may appear in several
+    /// columns, but twice in the same column still draws just one card.
+    func lanes(_ swimlanes: Swimlanes) -> [Swimlanes.Lane] {
         let columns = columns
         var at: [String: [Int]] = [:]
         for (n, c) in columns.enumerated() {
             for s in Set(c.statuses.map(\.id)) { at[s, default: []].append(n) }
         }
-        var out = Array(repeating: [Issue](), count: columns.count)
-        for i in list ?? issues {
-            guard let ns = at[moving[i.key] ?? i.fields.status.id] else { continue }
-            if fold, i.fields.issuetype.isSubtask, let p = i.fields.parent, keys.contains(p.key) { continue }
-            for n in ns { out[n].append(i) }
+        let fold = swimlanes != .parent
+        func columnIssues(_ list: [Issue]) -> [[Issue]] {
+            var out = Array(repeating: [Issue](), count: columns.count)
+            for i in list {
+                guard let ns = at[moving[i.key] ?? i.fields.status.id] else { continue }
+                if fold, i.fields.issuetype.isSubtask, let p = i.fields.parent, keys.contains(p.key) { continue }
+                for n in ns { out[n].append(i) }
+            }
+            return out
         }
-        return out
-    }
-
-    /// The board as drawn, each lane with its cards per column: one lane of every card without swimlanes, where
-    /// subtasks fold into their parents as they do in Assignee lanes; Parent lanes draw them on their own.
-    func lanes(_ swimlanes: Swimlanes) -> [Swimlanes.Lane] {
         guard swimlanes != .none else {
-            return [Swimlanes.Lane(id: "all", title: "", issues: issues, columns: columnIssues(fold: true))]
+            return [Swimlanes.Lane(id: "all", title: "", issues: issues, columns: columnIssues(issues))]
         }
         return swimlanes.lanes(issues).map { lane in
             var lane = lane
-            lane.columns = columnIssues(from: lane.issues, fold: swimlanes != .parent)
+            lane.columns = columnIssues(lane.issues)
             return lane
         }
     }
@@ -121,6 +119,14 @@ final class BoardStore {
         quickFilters = snap.quickFilters
         issues = state.map { $0.writes.reconcile(snap.issues, since: $0.writes.versions, current: []) } ?? snap.issues
         cardsBoard = snap.board?.id
+        warmImages(issues)
+    }
+
+    /// Keep disk reads and SVG rasterization out of the first scroll into a lane.
+    private func warmImages(_ cards: [Issue]) {
+        Task.detached(priority: .userInitiated) {
+            ImageCache.warm(AccountState.imageURLs(cards, projects: [], me: nil))
+        }
     }
 
     func load(_ state: AccountState, project: String) async {
@@ -197,6 +203,7 @@ final class BoardStore {
             let first = try await client.boardIssues(id, sprint: sprintID, jql: filter, startAt: 0)
             guard gen == generation else { return }
             all = first.issues
+            warmImages(all)
             // The first page lands at once only while the board is empty; a refresh behind cards already on screen
             // would otherwise shrink the board to its first page and grow it back. Another board's cards go at once.
             if issues.isEmpty || cardsBoard != id {
@@ -223,7 +230,9 @@ final class BoardStore {
                     return got.sorted { $0.0 < $1.0 }
                 }
                 guard gen == generation else { return }
-                all += pages.flatMap(\.1)
+                let more = pages.flatMap(\.1)
+                warmImages(more)
+                all += more
             }
             truncated = all.count >= 2000 && all.count < first.total
         } catch {
@@ -476,9 +485,9 @@ struct BoardView: View {
         .background(Backdrop())
         // The arrows walk the cards as laid out: ↑↓ along a column, ←→ across at the same height; ↩ opens.
         .focusable().focusEffectDisabled().focused($focused)
-        .onCopyCommand { keyItems(selected.map(\.key)) }
+        .onCopyCommand { keyItems(picked.map(\.key)) }
         .focusedSceneValue(
-            \.selectedLinks, selected.isEmpty ? nil : selected.compactMap { state?.client.browseURL($0.key) }
+            \.selectedLinks, picked.isEmpty ? nil : picked.compactMap { state?.client.browseURL($0.key) }
         )
         .onChange(of: selection) { if !selection.isEmpty { focused = true } }
         .onKeyPress(.downArrow) { move(rows: 1) }
@@ -647,7 +656,7 @@ struct BoardView: View {
     }
 
     /// The selected cards, for a menu opened over one of them.
-    private var selected: [Issue] { store.issues.filter { selection.contains($0.key) } }
+    private var selected: [Issue] { selection.isEmpty ? [] : store.issues.filter { selection.contains($0.key) } }
 
     /// A click on a card: ⌘ toggles it, ⇧ selects from the anchor down its column to it, a plain click picks it
     /// alone; the second click of a double-click opens it. One handler, read from the event: a separate
@@ -779,9 +788,13 @@ struct BoardColumn: View {
         VStack(alignment: .leading, spacing: 8) {
             if showsHeader {
                 BoardColumnHeader(column: column, count: issues.count)
-                ScrollView { cards }
+                ScrollView { LazyVStack(spacing: 8) { cards }.padding(2) }
+            } else if issues.count > 12 {
+                LazyVStack(spacing: 8) { cards }.padding(2)
             } else {
-                cards
+                // A typical lane holds one or two cards per column. A lazy stack inside
+                // the lazy lanes re-estimated all their heights on the way back up.
+                VStack(spacing: 8) { cards }.padding(2).drawingGroup()
             }
         }
         .padding(10)
@@ -802,22 +815,19 @@ struct BoardColumn: View {
     }
 
     private var cards: some View {
-        LazyVStack(spacing: 8) {
-            ForEach(issues) { issue in
-                if issue.id != issues.first?.id { Divider().padding(.horizontal, 6) }
-                BoardCard(issue: issue, selected: selection.contains(issue.key))
-                    .draggable(issue.key)
-                    .onTapGesture { select(issue.key) }
-                    .contextMenu {
-                        if let jira {
-                            let issues = selection.contains(issue.key) ? selected : [issue]
-                            IssueMenu(
-                                issues: issues, state: jira, write: { write(issues.map(\.key), $0) })
-                        }
+        ForEach(issues) { issue in
+            if issue.id != issues.first?.id { Divider().padding(.horizontal, 6) }
+            BoardCard(issue: issue, selected: selection.contains(issue.key))
+                .draggable(issue.key)
+                .onTapGesture { select(issue.key) }
+                .contextMenu {
+                    if let jira {
+                        let issues = selection.contains(issue.key) ? selected : [issue]
+                        IssueMenu(
+                            issues: issues, state: jira, write: { write(issues.map(\.key), $0) })
                     }
-            }
+                }
         }
-        .padding(2)
     }
 
 }
@@ -837,6 +847,7 @@ struct BoardCard: View {
     var body: some View {
         // Painted like a Finder icon: the accent colour behind white text while the window is active, grey behind
         // another window; the greys go white and the icons get a light backing, as on a selected list row.
+        let staleDays = self.staleDays
         let emphasized = selected && active
         let dim: Color = emphasized ? .white.opacity(0.85) : .secondary
         VStack(alignment: .leading, spacing: 6) {
