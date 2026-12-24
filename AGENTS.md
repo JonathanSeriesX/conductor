@@ -1,6 +1,7 @@
 # AGENTS.md
 
 - Commit straight to `main` and push: no branches, PRs or MRs.
+- CI runs on tags only; run the full unit suite locally before every push.
 - During testing, pls never trigger Keychain or admin-password prompts.
 - Test only on the Personal account, in Jira project QA (QA Scratch). CON tracks Conductor's real work (open and close this repo's issues there) and ST (Sample Tasks) holds showcase data: don't test there. The Work account stays read-only.
 - Never modify anything in corporate work Jira accounts: no edits, comments, transitions or assignments, from the API or the app. Reading is fine. Keys sent to the app land in whatever it shows, and a relaunch can restore a work list: drive only windows of QA issues opened by link (`open -g conductor://issue/QA-14`, then `drive.swift raise QA-14`).
