@@ -488,6 +488,7 @@ extension IssueTable {
         private var pull: PullToRefresh?
         /// The list the rows are of (see `IssueTable.list`).
         private var rowsOf: ListKey?
+        private var listTurn = 0
         /// The list's first rows are still to come: they open on its place (see `open`).
         private var opening = true
         /// The rows and footer the last update had.
@@ -501,6 +502,9 @@ extension IssueTable {
             if p.list != rowsOf {
                 // Another list: the place in this one is kept for its return, before its rows go.
                 keep()
+                listTurn += 1
+                gliding = false
+                lastInWindow = nil
                 (rowsOf, settled, pinnedToEnd, offEnd, opening) = (p.list, false, false, false, true)
             }
             parent = p
@@ -595,6 +599,11 @@ extension IssueTable {
             restore(place)
             // Again once the rows in the window are measured: near the end, their stand-ins cut the place short.
             restore(place)
+            // A plain clip scroll does not cancel the old list's animated bounds change. Replace
+            // that animation at the restored position, even when both lists have the same rows.
+            if let sv = outline.enclosingScrollView {
+                sv.glide(to: sv.contentView.bounds.minY, animated: false)
+            }
             // A list come back to is as it was left, its selected row in the window or out of it.
             if !Returning.list { revealSelection() }
             Returning.list = false
@@ -613,8 +622,9 @@ extension IssueTable {
             guard row.minY < clip.minY + sv.contentInsets.top || row.maxY > clip.maxY else { return }
             pinnedToEnd = false
             sv.reveal(
-                { [weak self] in
-                    guard let self, let outline = self.outline, let j = self.rowOf[id] else { return nil }
+                { [weak self, listTurn] in
+                    guard let self, self.listTurn == listTurn, let outline = self.outline, let j = self.rowOf[id]
+                    else { return nil }
                     return sv.contentView.convert(outline.rect(ofRow: j), from: outline)
                 }, room: 12, animated: true)
         }
@@ -934,8 +944,8 @@ extension IssueTable {
             outline?.tile()  // the room for rows to come goes: the end is the spinner's
             measureEnd()
             gliding = true
-            sv.glide(to: .greatestFiniteMagnitude) { [weak self] in
-                guard let self, let sv = self.outline?.enclosingScrollView else { return }
+            sv.glide(to: .greatestFiniteMagnitude) { [weak self, listTurn] in
+                guard let self, self.listTurn == listTurn, let sv = self.outline?.enclosingScrollView else { return }
                 self.gliding = false
                 guard self.pinnedToEnd else { return }
                 self.measureEnd()

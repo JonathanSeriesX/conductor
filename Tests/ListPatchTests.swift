@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 
 @testable import Conductor
@@ -170,5 +171,57 @@ extension ListPatchTests {
         try tiff.write(to: url)
         let file = try await PastedImage(source: .file(url), name: "original.tiff").bytes()
         XCTAssertEqual(file, tiff)
+    }
+}
+
+extension ListPatchTests {
+    /// CON-302. A new query can contain exactly the same rows, so a table diff will not
+    /// interrupt an arrow-key glide. The previous animation must not carry the new list away.
+    @MainActor func testSwitchWhileScrollingOpensAtTheTop() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipIf(env.keys.contains { $0.hasPrefix("CONDUCTOR_SITE") || $0.hasPrefix("CONDUCTOR_TOKEN") })
+        let session = Session()
+        try XCTSkipUnless(session.accounts.isEmpty)
+        let state = AccountState(account: Account(site: URL(string: "https://scroll.invalid")!, email: "e", token: "t"))
+        let rows = try (1...80).map { n in
+            let json = #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"row","status":{"id":"1","name":"Open","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            let issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+            return DisplayRow(row: ListRow(issue: issue, state: state))
+        }
+        var table = IssueTable(
+            rows: rows, footer: nil, selection: .constant([]), chips: 0,
+            content: { i in
+                ListRowView(
+                    d: rows[i], site: false, sort: .init(), selected: false, emphasized: false, above: false,
+                    below: false, expanded: false, pending: false, stale: false, tips: false, toggle: nil)
+            }, session: session, menu: { _ in nil }, open: { _ in }, key: { _ in false }, lastShown: { _ in })
+        table.list = ListKey(accounts: [state.id], jql: "project = QA", typed: true)
+        let host = NSHostingView(rootView: table)
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 750, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func settle(_ delay: TimeInterval) {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: delay))
+        }
+        func find(_ v: NSView) -> NSScrollView? {
+            if let sv = v as? NSScrollView, sv.documentView is IssueOutline { return sv }
+            return v.subviews.lazy.compactMap(find).first
+        }
+        settle(0.2)
+        let sv = try XCTUnwrap(find(host))
+        sv.glide(to: 1800)
+        settle(0.05)
+        XCTAssertGreaterThan(sv.contentView.bounds.minY, 500)
+        table.list = ListKey(accounts: [state.id], jql: "project = QA order by key", typed: true)
+        host.rootView = table
+        settle(0.4)
+        XCTAssertTrue(find(host) === sv)
+        XCTAssertEqual(sv.contentView.bounds.minY, -sv.contentInsets.top, accuracy: 1)
     }
 }

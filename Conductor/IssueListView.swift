@@ -1366,9 +1366,9 @@ struct IssueListView: View {
         // each time. A held key moves at once: a glide begun again on every repeat lagged rows behind the selection.
         if let table = NSApp.keyWindow?.contentView.flatMap(firstTable), let sv = table.enclosingScrollView {
             sv.reveal(
-                {
+                { [list = store.shownKey] in
                     let rows = displayRows
-                    guard cursor == target, let j = rows.firstIndex(where: { $0.row.target == target }),
+                    guard store.shownKey == list, cursor == target, let j = rows.firstIndex(where: { $0.row.target == target }),
                         j < table.numberOfRows
                     else { return nil }
                     // The row it left too, while beside it: after an edit sent that row to the top, ↓ goes to the top.
