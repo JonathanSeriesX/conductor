@@ -30,12 +30,19 @@ extension ADFNode {
                     code.append(lines[i])
                     i += 1
                 }
+                // Text typed on the closing fence's line starts the next paragraph: it went with the fence (CON-341).
+                let after =
+                    i < lines.count
+                    ? lines[i].trimmingCharacters(in: .whitespaces).drop { $0 == "`" }.trimmingCharacters(
+                        in: .whitespaces)
+                    : ""
                 i += 1
                 blocks.append(
                     ADFNode(
                         type: "codeBlock",
                         attrs: lang.isEmpty ? nil : ["language": .string(lang)],
                         content: code.isEmpty ? [] : [ADFNode(type: "text", text: code.joined(separator: "\n"))]))
+                if !after.isEmpty { paragraph = [after] }
                 continue
             }
             if t.isEmpty {

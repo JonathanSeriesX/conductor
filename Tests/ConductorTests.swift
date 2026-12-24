@@ -722,6 +722,15 @@ final class LiveWriteTests: XCTestCase {
 final class MarkdownTests: XCTestCase {
     func testPipeTablesRoundTrip() {
         let md = "| Name | Size |\n| --- | --- |\n| **a** | 1 |\n| b | 2 |"
+    /// Text typed on a closing fence's line is the next paragraph: it was dropped on save (CON-341).
+    func testTextAfterAClosingFenceIsKept() {
+        let doc = ADFNode.document(markdown: "```\nlet a = 1\n```xx\n\nafter")
+        XCTAssertEqual(doc.content?.map(\.type), ["codeBlock", "paragraph", "paragraph"])
+        XCTAssertEqual(doc.content?.first?.content?.first?.text, "let a = 1")
+        XCTAssertEqual(doc.content?[1].content?.first?.text, "xx")
+        XCTAssertEqual(ADFNode.document(markdown: "```\na\n```").content?.map(\.type), ["codeBlock"])
+    }
+
         let doc = ADFNode.document(markdown: md)
         XCTAssertEqual(doc.content?.first?.type, "table")
         XCTAssertEqual(doc.content?.first?.content?.count, 3)
