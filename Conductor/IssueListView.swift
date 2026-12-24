@@ -1145,13 +1145,7 @@ struct IssueListView: View {
                     .labelStyle(.titleOnly)
                     .environment(session))
             },
-            open: { targets in
-                // Double-click, ↩ or Space moves the issue to a window of its own, like a message in Mail: the preview
-                // lets it go, so the same page is never open twice.
-                for t in targets { IssueWindows.open(t) }
-                opened = targets.first
-                selection = []
-            },
+            open: { openWindows($0) },
             key: listKey
         )
         .modifier(FollowsOtherWindows(store: store, selection: $selection, opened: $opened))
@@ -1473,11 +1467,24 @@ struct IssueListView: View {
         case 123: return sideways(towardPreview: layoutDirection == .rightToLeft)
         case 49:
             guard !selection.isEmpty else { return false }
-            for t in selection { IssueWindows.open(t) }
-            opened = selection.first
-            selection = []
+            openWindows(selection)
             return true
         default: return false
+        }
+    }
+
+    /// Double-click, ↩ or Space moves the issue to a window of its own, like a message in Mail: the preview lets it go,
+    /// so the same page is never open twice. Once the window is up: letting go redraws this window, and done first
+    /// that held the new one back 100 ms.
+    private func openWindows(_ targets: some Sequence<IssueTarget>) {
+        let targets = Array(targets)
+        let picked = selection
+        for t in targets { IssueWindows.open(t) }
+        Task {
+            await IssueWindows.opening?.value
+            guard selection == picked else { return }  // let go already, or the user moved on
+            opened = targets.first
+            selection = []
         }
     }
 

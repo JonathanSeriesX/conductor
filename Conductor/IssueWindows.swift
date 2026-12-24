@@ -30,7 +30,7 @@ import SwiftUI
     static func window(for target: IssueTarget) -> NSWindow? { controller(for: target)?.window }
 
     /// The windows on their way up: each waits for the one before it, so that the last one asked for ends in front.
-    private static var opening: Task<Void, Never>?
+    private(set) static var opening: Task<Void, Never>?
 
     /// Shows `target` in its window, or in a new one. `activate`: asked for from outside the app.
     static func open(_ target: IssueTarget, activate: Bool = false) {
@@ -94,6 +94,20 @@ import SwiftUI
     }
 
     fileprivate static func drop(_ c: IssueWindowController) { all.removeAll { $0 === c } }
+
+    /// ⌘W goes through the menu bar first, 40 ms before the window hears of it: its window is out of sight at the key.
+    fileprivate static let closeKey: Any? = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+        if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+            e.characters == "w" || e.charactersIgnoringModifiers == "w",
+            let c = e.window?.delegate as? IssueWindowController, c.isOpen, e.window?.attachedSheet == nil
+        {
+            c.hide()
+            CATransaction.flush()  // now, not with the frame after the menu bar's work
+            // Still open a turn later: the key closed nothing.
+            DispatchQueue.main.async { if c.isOpen { c.window.alphaValue = 1 } }
+        }
+        return e
+    }
 }
 
 /// One issue window, for one issue after another.
@@ -138,6 +152,7 @@ import SwiftUI
         window.setFrameUsingName("issue-AppWindow-\(number)")
         window.setFrameAutosaveName("issue-AppWindow-\(number)")
         window.delegate = self
+        _ = IssueWindows.closeKey
     }
 
     /// Lays out the page and the toolbar, made on the first call: a window restored at launch goes to AppKit without,
@@ -190,9 +205,11 @@ import SwiftUI
         if placing {
             place()
             commit()
+            window.alphaValue = 1  // see `hide`
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        LaunchProbe.mark("issue.shown")
     }
 
     /// The new page to the window server before the window: shown first, it had the last page for a frame.
@@ -230,7 +247,16 @@ import SwiftUI
 
     func windowDidResize(_ notification: Notification) { if isOpen { fit() } }
 
+    /// Out of sight at once, for a window on its way out: closed, it left the screen only with the main window's next
+    /// frame, 120 ms after ⌘W. Not one in tabs or full screen, whose place another window takes.
+    fileprivate func hide() {
+        guard !window.styleMask.contains(.fullScreen), (window.tabbedWindows?.count ?? 0) <= 1 else { return }
+        window.alphaValue = 0
+    }
+
     func windowWillClose(_ notification: Notification) {
+        LaunchProbe.mark("issue.closing")
+        hide()
         isOpen = false
         page.store.paused = true
         // A turn later, which a quit never reaches: AppKit closes the windows on the way out, and the next launch is to
