@@ -4,12 +4,26 @@ on:
     branches: [main]
   pull_request:
 
+# Keep the latest revision of each branch or pull request in the hosted Mac queue.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       - name: Build and test
+        shell: bash
         run: |
-          xcodebuild -project Conductor.xcodeproj -scheme Conductor -destination 'platform=macOS' \
-            CODE_SIGNING_ALLOWED=NO build test | xcbeautify --renderer github-actions || xcodebuild -project Conductor.xcodeproj -scheme Conductor -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build test
+          set -o pipefail
+          build() {
+            xcodebuild -project Conductor.xcodeproj -scheme Conductor -destination 'platform=macOS' \
+              CODE_SIGNING_ALLOWED=NO build test
+          }
+          if command -v xcbeautify >/dev/null; then
+            build | xcbeautify --renderer github-actions
+          else
+            build
+          fi
