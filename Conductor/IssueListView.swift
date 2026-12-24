@@ -1356,7 +1356,7 @@ struct IssueListView: View {
         }
         // A click on a row selects it but leaves the keyboard where it was (the search field, or nowhere);
         // as in Mail, the list takes it. A row picked with the arrows already has it.
-        .onChange(of: selection) { _, new in
+        .onChange(of: selection, initial: true) { _, new in
             cursor = new.count == 1 ? new.first : nil
             store.keep(new)
             let returned = Returning.selection

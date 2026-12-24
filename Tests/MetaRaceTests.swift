@@ -71,6 +71,27 @@ final class MetaRaceTests: XCTestCase {
         await a.value
         XCTAssertEqual(store.config?.columnConfig.columns.first?.name, "Board 1", "board 5's late configuration landed")
         XCTAssertNil(store.error)
+    /// The list in a window's first frame: the system's own for that window, else the last one shown, else "Open at
+    /// launch"; never one of an account that is gone.
+    @MainActor func testAWindowOpensOnItsListThenTheLastOneThenTheLaunchList() throws {
+        let session = Session()
+        let state = AccountState(account: client.account)
+        session.attach(state)
+        let gone = ListFilters(account: UUID(), project: "GONE")
+        let last = ListFilters(account: state.id, project: "QA")
+        let own = ListFilters(account: state.id, project: "CON")
+        func json(_ f: ListFilters) throws -> String { String(decoding: try JSONEncoder().encode(f), as: UTF8.self) }
+        session.lastFilters = nil
+        let launch = RootView.opening(session)
+        XCTAssertNotNil(launch)
+        session.lastFilters = last
+        XCTAssertEqual(RootView.opening(session), last)
+        XCTAssertEqual(RootView.opening(session, stored: try json(own)), own)
+        XCTAssertEqual(RootView.opening(session, stored: try json(gone)), last)
+        session.lastFilters = gone
+        XCTAssertEqual(RootView.opening(session), launch)
+    }
+
     }
 
     @MainActor func testAnEarlierPickAnsweringFirstLeavesTheSpinnerToTheNewerOne() async {

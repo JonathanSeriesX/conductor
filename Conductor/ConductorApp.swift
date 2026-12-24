@@ -261,14 +261,16 @@ struct RootView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.openSettings) private var openSettings
-    @AppStorage("defaultSource") private var defaultSource = "assigned"
     @SceneStorage("filters") private var storedFilters = ""
     /// The previewed issue, so it comes back with the window after ⌘Q.
     @SceneStorage("selection") private var storedSelection = ""
-    @State private var filters = ListFilters()
-    @State private var listStore = IssueListStore()
+    /// The window's first pass has its list, its rows and its issue: what the system stored for the window comes only
+    /// once that pass is laid out, and stood behind a frame of the default list. In the defaults, which run once a
+    /// window: from an `init`, every pass of the scene made this view a new one and ran the whole window again.
+    @State private var filters = opening(IssueWindows.session) ?? ListFilters()
+    @State private var listStore = openingStore()
     /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
-    @State private var selection: Set<IssueTarget> = []
+    @State private var selection = openingSelection()
     private var previewed: IssueTarget? { selection.count == 1 ? selection.first : nil }
     /// Each list's selection as the window left it, by the list (see `list`): back on a list, the window is as it
     /// was there (see `Returning`).
@@ -403,9 +405,10 @@ struct RootView: View {
                 Returning.selection = !back.isEmpty && back != selection
                 selection = back
             }
-            storedFilters = (try? JSONEncoder().encode(new)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            session.lastFilters = new
+            remember(new)
         }
+        // A turn later, which a quit never reaches: the next launch opens on this list only with the window still up.
+        .onDisappear { DispatchQueue.main.async { Session.storedList = nil } }
         // The window's stored list can arrive after its first appearance, behind the launch default; the writes
         // above always match `filters`, so a value that differs is the system's and wins.
         .onChange(of: previewed) { _, new in
@@ -508,23 +511,45 @@ struct RootView: View {
         DispatchQueue.main.async { selection = [t] }
     }
 
+    private func remember(_ f: ListFilters) {
+        let data = try? JSONEncoder().encode(f)
+        storedFilters = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        Session.storedList = data
+        session.lastFilters = f
+    }
+
+    /// The list a window opens on, `stored` being the system's for it: one it restored keeps its list; one opened with
+    /// ⌘0 continues the last list, as a launch does the window's at quit; else the "Open at launch" list.
+    static func opening(_ session: Session?, stored: String = "") -> ListFilters? {
+        guard let session else { return nil }
+        let kept = try? JSONDecoder().decode(ListFilters.self, from: Data(stored.utf8))
+        let smart = UserDefaults.standard.string(forKey: "defaultSource").flatMap(Smart.init) ?? .assigned
+        return [kept, session.lastFilters].compactMap { $0 }
+            .first { $0.account.map { session.state($0) != nil } ?? true } ?? session.filters(for: smart)
+    }
+
+    private static func openingStore() -> IssueListStore {
+        let store = IssueListStore()
+        if let session = IssueWindows.session, session.navigationRequest == nil, let f = opening(session) {
+            store.reopen(f, accounts: session.states)
+        }
+        return store
+    }
+
+    private static func openingSelection() -> Set<IssueTarget> {
+        guard let session = IssueWindows.session, let t = session.launchPreview, session.state(t.accountID) != nil
+        else { return [] }
+        return [t]
+    }
+
     /// Puts the window back on the list it showed, once the accounts are known.
     private func restoreOnce() {
         guard !session.isRestoring, session.isSignedIn else { return }
         if !restored {
             restored = true
-            // A window the system restored keeps its list; one opened with ⌘0 continues the last list; a launch
-            // starts on the "Open at launch" list.
-            if let data = storedFilters.data(using: .utf8),
-                let f = try? JSONDecoder().decode(ListFilters.self, from: data),
-                f.account.map({ session.state($0) != nil }) ?? true
-            {
-                filters = f
-            } else if let f = session.lastFilters, f.account.map({ session.state($0) != nil }) ?? true {
-                filters = f
-            } else if let f = session.filters(for: Smart(rawValue: defaultSource) ?? .assigned) {
-                filters = f
-            }
+            session.launchPreview = nil
+            if let f = Self.opening(session, stored: storedFilters), f != filters { filters = f }
+            remember(filters)
             if session.navigationRequest == nil { listStore.reopen(filters, accounts: session.states) }
             restoreSelection()
         }

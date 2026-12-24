@@ -150,27 +150,40 @@ final class IssueDetailStore {
 
     /// One handoff per restored window. A late read cannot replace a page already opened, and
     /// cached pages for windows the system did not reopen are released after launch.
-    private nonisolated static let seeded = Mutex((waiting: Set<IssueTarget>(), pages: [IssueTarget: PageSeed]()))
+    private nonisolated static let seeded = Mutex(
+        (waiting: [IssueTarget: DispatchGroup](), pages: [IssueTarget: PageSeed]()))
+    private nonisolated static func landed(_ target: IssueTarget, _ page: PageSeed?) {
+        seeded.withLock {
+            guard let group = $0.waiting.removeValue(forKey: target) else { return }
+            $0.pages[target] = page
+            group.leave()
+        }
+    }
 
     static func prepare(_ targets: Set<IssueTarget>) {
         guard !targets.isEmpty else { return }
-        seeded.withLock { $0.waiting.formUnion(targets) }
+        for target in targets {
+            let group = DispatchGroup()
+            group.enter()
+            seeded.withLock { $0.waiting[target] = group }
+        }
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            seeded.withLock { state in
-                state.waiting.subtract(targets)
-                for target in targets { state.pages[target] = nil }
+            for target in targets {
+                landed(target, nil)
+                seeded.withLock { $0.pages[target] = nil }
             }
         }
     }
 
-    /// `target`'s page is still being read; one that is not on the disk stays so until `prepare` gives up.
-    static func isSeeding(_ target: IssueTarget) -> Bool { seeded.withLock { $0.waiting.contains(target) } }
+    /// `target`'s page is still being read.
+    static func isSeeding(_ target: IssueTarget) -> Bool { seeded.withLock { $0.waiting[target] != nil } }
 
+    /// Waits for a page still being read: the window's first pass asks a few ms ahead of it at times, and drawn without,
+    /// its first frame had none.
     static func takeSeed(_ target: IssueTarget, writes: IssueWrites) -> PageSeed? {
-        let page = seeded.withLock {
-            $0.waiting.remove(target)
-            return $0.pages.removeValue(forKey: target)
-        }
+        _ = seeded.withLock { $0.waiting[target] }?.wait(timeout: .now() + 0.2)
+        landed(target, nil)
+        let page = seeded.withLock { $0.pages.removeValue(forKey: target) }
         guard var page, writes.version(target.key) == 0 else { return nil }
         writes.overlay(&page.issue)
         return page
@@ -183,10 +196,13 @@ final class IssueDetailStore {
         let workflows = DiskCache.load([String: EditMeta].self, account: account, name: "workflows-editmeta")
         var icons = Set<URL>()
         for target in targets where target.accountID == account.id {
-            guard seeded.withLock({ $0.waiting.contains(target) }) else { continue }
+            guard seeded.withLock({ $0.waiting[target] != nil }) else { continue }
             let key = target.key
             guard let issue = pick(DiskCache.load(account: account, name: "issue-\(key)"), peek[key]), issue.isComplete
-            else { continue }
+            else {
+                landed(target, nil)
+                continue
+            }
             let children: [Issue] = DiskCache.load(account: account, name: "children-\(key)") ?? []
             // As `known`: memory first, then each issue's own file.
             let keys = relatedKeys(of: issue, children: children)
@@ -204,7 +220,7 @@ final class IssueDetailStore {
             let page = PageSeed(
                 target: target, issue: issue, children: children, related: related, editMeta: meta,
                 transitions: c.transitions[workflow] ?? [], sprints: sprints)
-            seeded.withLock { if $0.waiting.remove(target) != nil { $0.pages[target] = page } }
+            landed(target, page)
             icons.formUnion(AccountState.imageURLs([issue] + children + Array(related.values), projects: [], me: nil))
         }
         ImageCache.warm(icons)

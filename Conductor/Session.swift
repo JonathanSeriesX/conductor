@@ -767,9 +767,16 @@ final class Session {
         writeTicks[key, default: 0] += 1
         listTick += 1
     }
-    /// What the list window showed last, so one opened afresh (⌘0) continues there. In memory only: a fresh
-    /// launch follows the "Open at launch" setting instead.
-    var lastFilters: ListFilters?
+    /// What the list window showed last, so one opened afresh (⌘0) continues there. A launch starts from the window's
+    /// at quit, if one was open; with none the "Open at launch" setting decides.
+    @ObservationIgnored var lastFilters = storedList.flatMap { try? JSONDecoder().decode(ListFilters.self, from: $0) }
+    /// The list of the main window while it is open, known before the system hands the window's own state back.
+    static var storedList: Data? {
+        get { UserDefaults.standard.data(forKey: "lastList") }
+        set { UserDefaults.standard.set(newValue, forKey: "lastList") }
+    }
+    /// The issue the main window had in its preview at quit, until the window has taken it.
+    @ObservationIgnored var launchPreview = storedList == nil ? nil : IssueDetailStore.lastPreviewed
 
     var isSignedIn: Bool { !states.isEmpty }
     var accounts: [Account] { stored }
