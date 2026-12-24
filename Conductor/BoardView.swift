@@ -41,7 +41,7 @@ final class BoardStore {
     }
 
     private func saveSnapshot() {
-        guard let state, !projectKey.isEmpty else { return }
+        guard let state, !projectKey.isEmpty, moving.isEmpty, !state.writes.hasPending else { return }
         let snap = Snapshot(
             boards: boards, board: board, config: config, sprints: sprints, sprint: sprint, quickFilters: quickFilters,
             issues: issues)
@@ -104,6 +104,7 @@ final class BoardStore {
     /// Last run's board, read on the spot rather than after a hop to another thread: a board window calls this
     /// as it appears, so its first frame has the columns and cards instead of a blank window.
     func restore(_ state: AccountState, project: String) {
+        self.state = state
         guard issues.isEmpty,
             let snap = state.boardSnapshots[project]
                 ?? DiskCache.load(Snapshot.self, account: state.account, name: "board-\(project)")
@@ -118,7 +119,7 @@ final class BoardStore {
         sprints = snap.sprints
         sprint = snap.sprint
         quickFilters = snap.quickFilters
-        issues = snap.issues
+        issues = state.map { $0.writes.reconcile(snap.issues, since: $0.writes.versions, current: []) } ?? snap.issues
         cardsBoard = snap.board?.id
     }
 
@@ -187,6 +188,7 @@ final class BoardStore {
         guard let board else { return }
         generation += 1
         let gen = generation
+        let versions = state?.writes.versions ?? [:]
         let jql = quickFilters.filter { activeFilters.contains($0.id) }.map { "(\($0.jql))" }.joined(separator: " AND ")
         var all: [Issue] = []
         truncated = false
@@ -197,7 +199,10 @@ final class BoardStore {
             all = first.issues
             // The first page lands at once only while the board is empty; a refresh behind cards already on screen
             // would otherwise shrink the board to its first page and grow it back. Another board's cards go at once.
-            if issues.isEmpty || cardsBoard != id { (issues, cardsBoard) = (all, id) }
+            if issues.isEmpty || cardsBoard != id {
+                issues = state?.writes.reconcile(all, since: versions, current: issues) ?? all
+                cardsBoard = id
+            }
             // The first page says how many there are, so the rest go out four at a time rather than one after
             // another: a sprint or quick filter picked on a 1,000-card board waited ten round trips for its cards.
             // ponytail: 2,000 cards at most; past that a board wants server-side filtering
@@ -230,7 +235,8 @@ final class BoardStore {
             return
         }
         if gen == generation {
-            (issues, cardsBoard) = (all, id)
+            issues = state?.writes.reconcile(all, since: versions, current: issues) ?? all
+            cardsBoard = id
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
         }

@@ -14,10 +14,24 @@ struct IssueTarget: Hashable, Codable, Sendable {
     private var tails: [String: (id: Int, task: Task<Void, Never>)] = [:]
     private var sequence = 0
     /// Loads on any page of this account can recognise an answer from before a successful write.
-    private var versions: [String: Int] = [:]
+    private(set) var versions: [String: Int] = [:]
     func version(_ key: String) -> Int { versions[key, default: 0] }
     func committed(_ key: String) { versions[key, default: 0] += 1 }
     func hasEdits(_ key: String) -> Bool { pending[key] != nil }
+    var hasPending: Bool { !pending.isEmpty }
+
+    /// Keep confirmed edits made since a read started. An answer may be older than a
+    /// subsequent single-card refresh, even though both still refer to the current board.
+    func reconcile(_ downloaded: [Issue], since start: [String: Int], current: [Issue]) -> [Issue] {
+        let changed = start != versions
+        guard hasPending || changed else { return downloaded }
+        let newest = changed ? Dictionary(current.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
+        return downloaded.map { issue in
+            var value = start[issue.key] != versions[issue.key] ? newest[issue.key] ?? issue : issue
+            overlay(&value)
+            return value
+        }
+    }
 
     func enqueue<T: Sendable>(_ keys: [String], _ op: @escaping @MainActor () async -> T) -> Task<T, Never> {
         let before = keys.compactMap { tails[$0]?.task }

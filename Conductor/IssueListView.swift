@@ -361,7 +361,7 @@ final class IssueListStore {
         if opening {
             endPending = false
             lastShown = nil
-            if let k = pagesOf, !k.typed, !pages.isEmpty {
+            if let k = pagesOf, !k.typed, !pages.isEmpty, !pages.values.contains(where: { $0.state.writes.hasPending }) {
                 left.removeAll { $0.key == k }
                 left.append((k, pages))
                 if left.count > 4 { left.removeFirst() }
@@ -416,13 +416,13 @@ final class IssueListStore {
                     if let k = kept?[st.id] {
                         return (
                             st.id,
-                            Page(state: st, rows: k.rows, more: k.more, full: k.full, since: k.full ? k.since : nil)
+                            Page(state: st, rows: Self.showingEdits(k.rows, state: st), more: k.more, full: k.full, since: k.full ? k.since : nil)
                         )
                     }
                     return (
                         st.id,
                         Page(
-                            state: st, rows: byAccount[st.id] ?? [], full: sorted,
+                            state: st, rows: Self.showingEdits(byAccount[st.id] ?? [], state: st), full: sorted,
                             since: sorted ? since[st.id] ?? nil : nil)
                     )
                 })
@@ -538,7 +538,7 @@ final class IssueListStore {
         func take(_ st: AccountState, _ issues: [Issue], _ date: Date?) {
             guard let p = pages[st.id], p.more, !p.full else { return }
             pages[st.id]!.rows = Self.refreshed(
-                issues.map { ListRow(issue: $0, state: st) }, fetched: p.rows, more: true)
+                Self.showingEdits(issues.map { ListRow(issue: $0, state: st) }, state: st), fetched: p.rows, more: true)
             pages[st.id]!.full = true
             pages[st.id]!.since = date
             changed = true
@@ -597,7 +597,7 @@ final class IssueListStore {
         p.full = true
         pages[id] = p
         show(merged())
-        if q.cache, p.fetched > 50 {
+        if q.cache, p.fetched > 50, !p.state.writes.hasPending {
             DiskCache.saveAsync(
                 p.rows.map(\.issue), account: p.state.account, name: Self.wholeName(q.jql), asOf: p.since)
         }
@@ -611,6 +611,7 @@ final class IssueListStore {
     private func sync(_ id: UUID, gen: Int, started: Date, extending: Bool = false) async {
         guard gen == generation, let q = query, let p = pages[id], let since = p.since else { return }
         let st = p.state
+        let versions = st.writes.versions
         let minutes = Int(started.timeIntervalSince(since) / 60) + 5
         // A refresh keeps the reach of a list already read past the prefetch limit. After a restore
         // there is no paging token, so extend the key sweep and ask only for the rows we lack.
@@ -634,11 +635,8 @@ final class IssueListStore {
         }
         guard gen == generation, let now = pages[id] else { return }
         // Off the main thread: thousands of rows, keyed and compared, held a frame of a sort change.
-        let fresh = (changed + found).map { issue in
-            var value = issue
-            st.writes.overlay(&value)
-            return ListRow(issue: value, state: st)
-        }
+        let fresh = (changed + found).filter { versions[$0.key] == st.writes.versions[$0.key] }
+            .map { ListRow(issue: $0, state: st) }
         let sort = sort
         var rows = await Task.detached(priority: .userInitiated) {
             Self.synced(keys, rows: now.rows, changed: fresh, sort: sort)
@@ -646,17 +644,31 @@ final class IssueListStore {
         guard gen == generation, let after = pages[id] else { return }
         // An edit landed meanwhile: the rows it changed are taken again, here.
         if after.rows.count != now.rows.count || zip(after.rows, now.rows).contains(where: { $0 !== $1 }) {
-            rows = Self.synced(keys, rows: after.rows, changed: fresh, sort: sort)
+            let recent = fresh.filter { versions[$0.issue.key] == st.writes.versions[$0.issue.key] }
+            rows = Self.synced(keys, rows: after.rows, changed: recent, sort: sort)
         }
+        rows = Self.showingEdits(rows, state: st)
         pages[id]!.rows = rows
         pages[id]!.fetched = rows.count
         pages[id]!.more = more
         pages[id]!.token = nil  // the first page's token does not follow a key sweep
         pages[id]!.since = started
         show(merged(), animated: true)
-        guard q.cache else { return }
+        guard q.cache, !st.writes.hasPending, versions == st.writes.versions else { return }
         DiskCache.saveAsync(rows.map(\.issue), account: st.account, name: Self.wholeName(q.jql), asOf: started)
         Self.remember(rows.prefix(50).map(\.issue), jql: q.jql, state: st)
+    }
+
+    /// Reapply the provisional values after an asynchronous restore or merge, never before
+    /// a suspension where a newer edit or its rollback could land.
+    private static func showingEdits(_ rows: [ListRow], state: AccountState) -> [ListRow] {
+        guard state.writes.hasPending else { return rows }
+        return rows.map { row in
+            guard state.writes.hasEdits(row.issue.key) else { return row }
+            var value = row.issue
+            state.writes.overlay(&value)
+            return ListRow(issue: value, state: state)
+        }
     }
 
     /// The keys of a list made of parts, in order, up to `limit`, and whether it runs past it.

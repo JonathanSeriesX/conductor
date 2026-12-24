@@ -213,3 +213,22 @@ extension IssueDetailRaceTests {
         }
     }
 }
+
+extension IssueDetailRaceTests {
+    @MainActor func testLateBoardPagesCannotRevertAStagedOrAcceptedChange() throws {
+        let writes = IssueWrites()
+        let old = try XCTUnwrap(store().issue)
+        let start = writes.versions
+        let finish = writes.stage(old, \.fields.summary, "Pending")
+        let visible = writes.reconcile([old], since: start, current: [old])
+        XCTAssertEqual(visible.first?.fields.summary, "Pending")
+        writes.committed(old.key)
+        XCTAssertNil(finish(true))
+        var confirmed = old
+        confirmed.fields.summary = "Confirmed"
+        let late = writes.reconcile([old], since: start, current: [confirmed])
+        XCTAssertEqual(late.first?.fields.summary, "Confirmed")
+        let newRead = writes.reconcile([old], since: writes.versions, current: [confirmed])
+        XCTAssertEqual(newRead.first?.fields.summary, "Old")
+    }
+}

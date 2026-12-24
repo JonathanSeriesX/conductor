@@ -525,6 +525,8 @@ struct IssueDetailView: View {
 
     // Editing state
     @State private var summaryDraft: String?
+    /// A failed summary save can reopen its draft while a different field or upload is busy.
+    @State private var summarySession = 0
     @State private var descriptionDraft: String?
     @State private var descriptionMentions: [String: String] = [:]
     /// What the editors opened with, so an untouched draft is never written back (the Markdown trip loses panels and media).
@@ -542,6 +544,7 @@ struct IssueDetailView: View {
     @State private var editMentions: [String: String] = [:]
     /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
     @State private var replyingTo: String?
+    @State private var sendingReplies: Set<IssueTarget> = []
     // ponytail: the reply draft lives in memory only, unlike the comment box's (`Drafts`); a relaunch or another
     // issue drops it. Move it into `Drafts` if replies get lost that way.
     @State private var replyDraft = ""
@@ -644,6 +647,7 @@ struct IssueDetailView: View {
         .onChange(of: target) { old, _ in
             pageReveal.keep()  // the page still shows the issue it leaves, where the reader has it
             commitSummary(of: old)
+            summarySession += 1
             summaryDraft = nil
             caretPending = false
             replyingTo = nil
@@ -907,6 +911,7 @@ struct IssueDetailView: View {
                             guard summaryDraft == nil, store.canEdit("summary"), live else { return }
                             editClick = NSEvent.mouseLocation
                             caretPending = true
+                            summarySession += 1
                             summaryDraft = issue.fields.summary
                         }
                     )
@@ -1686,7 +1691,7 @@ struct IssueDetailView: View {
                     Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(.cancelAction)
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                        .disabled(replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isWorking)
+                        .disabled(replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sendingReplies.contains(target))
                 }), floatingSuggestions: false
         )
         .environment(session)
@@ -1941,6 +1946,7 @@ struct IssueDetailView: View {
             reveal(.summary, .start) {
                 guard summaryDraft == nil else { return refocus($summaryFocused) }
                 caretPending = true
+                summarySession += 1
                 summaryDraft = summary
             }
         case .editDescription:
@@ -2118,6 +2124,7 @@ struct IssueDetailView: View {
         if !blurred { returnKeyboard() }
         guard draft != store.issue?.fields.summary else { return }
         let key = key
+        let session = summarySession
         let write = optimistic(\.summary, draft) {
             try await $0.editIssue(key, fields: ["summary": .string(draft)])
         }
@@ -2125,7 +2132,7 @@ struct IssueDetailView: View {
             // Reopened only where it was written: the store knows which issue the page is on now, `self.key` (this
             // copy of the view's) only which it was on.
             if !(await write.value), store.key == key, store.account == target.accountID,
-                summaryDraft == nil, !store.isWorking {
+                summaryDraft == nil, summarySession == session {
                 summaryDraft = draft
             }
         }
@@ -2257,10 +2264,11 @@ struct IssueDetailView: View {
     /// Closes once Jira has the reply; a failed post keeps the text.
     private func postReply(_ root: String) {
         let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
+        guard live, !body.isEmpty, sendingReplies.insert(target).inserted else { return }
         let doc = ADFNode.document(markdown: body, mentions: replyMentions)
         let sent = replyDraft
         Task {
+            defer { sendingReplies.remove(target) }
             guard await postComment(doc, parent: root), live, replyingTo == root, replyDraft == sent else { return }
             (replyDraft, replyMentions) = ("", [:])
             cancelReply()
@@ -2408,8 +2416,10 @@ struct CommentComposer: View {
             if loaded == t, text == sent {
                 text = ""
                 mentions = [:]
-                focus.wrappedValue = false
-                NSApp.keyWindow?.focusList()
+                if focus.wrappedValue {
+                    focus.wrappedValue = false
+                    NSApp.keyWindow?.focusList()
+                }
             } else if Drafts.shared[t].comment == sent {
                 Drafts.shared.update(t) { ($0.comment, $0.commentMentions) = ("", [:]) }
             }
