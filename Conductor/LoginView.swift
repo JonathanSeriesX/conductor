@@ -44,6 +44,7 @@ struct LoginView: View {
                     : "Sign in to Jira Cloud with an API token."
             )
             .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 10) {
                 TextField("Site", text: $site, prompt: Text("yourteam.atlassian.net")).focused($editingSite)

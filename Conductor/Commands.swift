@@ -10,7 +10,7 @@ struct IssueActions {
         case editSummary, editDescription, comment, attach, link, logWork, subtask, clone, refresh, history
         case changeStatus, changePriority, editLabels
     }
-    let key: String
+    let target: IssueTarget
     let watching: Bool
     /// I unassigns the issue then, rather than assigning me.
     let assignedToMe: Bool
@@ -39,7 +39,7 @@ extension IssueActions: Equatable {
     /// Compared by what the menus show. Without this, every evaluation of the page published a "new" value (the
     /// closures), its window re-rendered on the focused value, which re-evaluated the page: 16 passes per load.
     static func == (a: Self, b: Self) -> Bool {
-        a.key == b.key && a.watching == b.watching && a.assignedToMe == b.assignedToMe
+        a.target == b.target && a.watching == b.watching && a.assignedToMe == b.assignedToMe
             && a.transitions == b.transitions && a.canEditSummary == b.canEditSummary
             && a.canEditDescription == b.canEditDescription && a.isEpic == b.isEpic
             && a.isSubtask == b.isSubtask && a.isEditing == b.isEditing

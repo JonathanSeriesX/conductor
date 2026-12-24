@@ -158,7 +158,12 @@ struct ListFilters: Hashable, Codable {
         /// Client-side counterpart of `clause`, for merging pages from several sites into one list.
         func areInOrder(_ a: Issue, _ b: Issue) -> Bool {
             let r = compare(a, b)
-            if r == .orderedSame { return a.key < b.key }
+            if r == .orderedSame {
+                // A local re-sort must agree with Jira when priority, type or date ties, in either direction.
+                // Due dates have an explicit secondary sort in compare(_:_:).
+                if let x = Int(a.id), let y = Int(b.id), x != y { return x > y }
+                return a.key.localizedStandardCompare(b.key) == .orderedDescending
+            }
             return descending ? r == .orderedDescending : r == .orderedAscending
         }
 
@@ -561,7 +566,8 @@ struct SidebarView: View {
                                 ? warming[0].warmLabel
                                 : String(localized: "Downloading issues for \(warming.count) accounts…")
                         )
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Button {

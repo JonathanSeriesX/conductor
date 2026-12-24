@@ -822,11 +822,11 @@ struct IssueDetailView: View {
                             // again; an app switch keeps the focus and saves nothing.
                             .onChange(of: summaryFocused) { _, focused in
                                 guard !focused else { return }
-                                let shown = store.issue?.key
+                                let shown = store.displayed
                                 DispatchQueue.main.async {
                                     let fr = NSApp.keyWindow?.firstResponder as? NSTextView
                                     let stillHere = fr?.isFieldEditor == true && !(fr?.delegate is NSSearchField)
-                                    guard summaryDraft != nil, !summaryFocused, !stillHere, store.issue?.key == shown,
+                                    guard summaryDraft != nil, !summaryFocused, !stillHere, store.displayed == shown,
                                         NSApp.isActive
                                     else { return }
                                     saveSummary(blurred: true)
@@ -848,6 +848,11 @@ struct IssueDetailView: View {
                         placeCaret(in: $0.object as? NSTextView)
                         alignSummaryEditor($0.object as? NSTextView)
                     }
+                let length = summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count ?? 0
+                if length > 255 {
+                    Text("A summary can be 255 characters at most; this one is \(length).")
+                        .font(.callout).foregroundStyle(.red)
+                }
             } else {
                 // A press edits, as a click does on the web, the caret under it; held and dragged, it goes on in the
                 // editor as a selection (see `placeCaret`), so a part of the title can be selected and copied. A
@@ -1833,7 +1838,7 @@ struct IssueDetailView: View {
         // Nothing read off the previous issue is offered while it is on screen (`perform` refuses it too), but Back
         // and Escape keep working.
         return IssueActions(
-            key: key,
+            target: target,
             watching: live && issue.fields.watches?.isWatching == true,
             assignedToMe: live
                 && IssueActions.isMine(assignee: issue.fields.assignee?.accountId, me: jira?.me?.accountId),
@@ -2038,11 +2043,7 @@ struct IssueDetailView: View {
             if blurred { summaryDraft = nil }
             return
         }
-        guard draft.utf16.count <= 255 else {
-            store.error = String(
-                localized: "A summary can be 255 characters at most; this one is \(draft.utf16.count).")
-            return
-        }
+        guard draft.utf16.count <= 255 else { return }
         summaryDraft = nil
         if !blurred { returnKeyboard() }
         guard draft != store.issue?.fields.summary else { return }
@@ -2095,10 +2096,10 @@ struct IssueDetailView: View {
     private func reveal(
         _ target: PageTarget, _ placement: PageReveal.Placement, then action: @escaping @MainActor () -> Void
     ) {
-        let shown = store.issue?.key
+        let shown = store.displayed
         // The preview's status, assignee and priority sit in a lazy grid: off screen they have no frame, their card has.
         let card: [PageTarget] = [.status, .assignee, .priority].contains(target) ? [.fields] : []
-        pageReveal.reveal([target] + card, placement) { if store.issue?.key == shown { action() } }
+        pageReveal.reveal([target] + card, placement) { if store.displayed == shown { action() } }
     }
 
     private func beginDescriptionEdit(_ issue: Issue) {

@@ -170,6 +170,13 @@ struct JiraClient: Sendable {
 
     // MARK: Requests
 
+    /// A proxy can return 503 after Jira has already posted a comment or created an issue.
+    /// Only replay reads, including the count endpoint which accepts JQL in a POST body.
+    static func canRetry(_ method: String, path: String) -> Bool {
+        method == "GET" || (method == "POST" && path == "search/approximate-count")
+    }
+
+
     private func request(
         _ path: String, query: [String: String] = [:], method: String = "GET", body: (any Encodable)? = nil,
         base: URL? = nil
@@ -177,6 +184,7 @@ struct JiraClient: Sendable {
         var comps = URLComponents(url: (base ?? api).appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
         var req = URLRequest(url: comps.url!)
+        req.httpShouldHandleCookies = false
         req.httpMethod = method
         req.timeoutInterval = 30
         req.setValue(authHeader, forHTTPHeaderField: "Authorization")
@@ -204,7 +212,7 @@ struct JiraClient: Sendable {
             }
             if (200..<300).contains(status) { return data }
             // Rate limited or busy: wait as long as Jira asks (2 s when it doesn't say, 30 s at most), then once more.
-            guard !retried, status == 429 || status == 503 else {
+            guard !retried, Self.canRetry(method, path: path), status == 429 || status == 503 else {
                 throw JiraError(status: status, data: data, server: server)
             }
             retried = true
@@ -254,6 +262,7 @@ struct JiraClient: Sendable {
     /// Raw bytes for images hosted on the site (avatars, thumbnails). Adds auth only for our own host.
     func data(for url: URL) async throws -> Data {
         var req = URLRequest(url: url)
+        req.httpShouldHandleCookies = false
         if url.host == account.site.host { req.setValue(authHeader, forHTTPHeaderField: "Authorization") }
         let (data, resp) = try await URLSession.shared.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -570,6 +579,7 @@ struct JiraClient: Sendable {
     private func mediaID(of a: Attachment) async -> String? {
         if let hit = Self.mediaIDs.withLock({ $0[a.content] }) { return hit }
         var req = URLRequest(url: a.content)
+        req.httpShouldHandleCookies = false
         req.httpMethod = "HEAD"
         req.setValue(authHeader, forHTTPHeaderField: "Authorization")
         guard let got = try? await URLSession.shared.data(for: req, delegate: StopAtRedirect()),
@@ -819,6 +829,7 @@ struct JiraClient: Sendable {
     func uploadAttachment(_ key: String, data: Data, filename: String) async throws -> [Attachment] {
         let boundary = "conductor-\(UUID().uuidString)"
         var req = URLRequest(url: api.appending(path: "issue/\(key)/attachments"))
+        req.httpShouldHandleCookies = false
         req.httpMethod = "POST"
         req.setValue(authHeader, forHTTPHeaderField: "Authorization")
         req.setValue("no-check", forHTTPHeaderField: "X-Atlassian-Token")
@@ -1026,6 +1037,8 @@ struct EpicFields: Codable, Hashable, Sendable {
     }
 
     static func load() -> [Account] {
+        // A hosted unit test must never restore real accounts or start their background sync.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return [] }
         var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -1042,6 +1055,7 @@ struct EpicFields: Codable, Hashable, Sendable {
     }
 
     static func save(_ accounts: [Account]) {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         guard !isUnavailable, let data = try? JSONEncoder().encode(accounts) else { return }
         if accounts.isEmpty {
             SecItemDelete(query as CFDictionary)

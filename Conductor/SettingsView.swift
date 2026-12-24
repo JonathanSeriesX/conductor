@@ -174,8 +174,10 @@ private struct AdvancedSettings: View {
                 Button("Clear Recent Searches") { session.clearRecentSearches() }
                 HStack {
                     Button("Clear Cache and Spotlight Index") {
-                        DiskCache.clear()
-                        cacheSize = 0
+                        Task {
+                            await DiskCache.clear()
+                            cacheSize = await DiskCache.size()
+                        }
                     }
                     Spacer()
                     Text(ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file)).foregroundStyle(

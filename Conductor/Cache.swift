@@ -97,10 +97,18 @@ enum DiskCache {
     /// Every background write in order, so a quick second save of a file never lands before the first.
     private static let queue = DispatchQueue(label: "org.evgenii.conductor.cache", qos: .utility)
 
-    static func clear() {
-        try? FileManager.default.removeItem(at: root)
-        try? FileManager.default.removeItem(at: imageRoot)
-        CSSearchableIndex.default().deleteAllSearchableItems()
+    static func clear() async {
+        // Drain earlier saves first. imageRoot is a static URL and its initializer runs only once.
+        await withCheckedContinuation { done in
+            queue.async {
+                let fm = FileManager.default
+                try? fm.removeItem(at: root)
+                try? fm.removeItem(at: imageRoot)
+                try? fm.createDirectory(at: imageRoot, withIntermediateDirectories: true)
+                done.resume()
+            }
+        }
+        try? await CSSearchableIndex.default().deleteAllSearchableItems()
     }
 
     // MARK: Images

@@ -9,6 +9,17 @@ final class IssueDetailRaceTests: XCTestCase {
     /// The same key on another site.
     let twin = IssueTarget(accountID: UUID(), key: "QA-1")
 
+    func testFocusedActionsFollowTheAccountEvenWhenTheKeyMatches() {
+        func actions(_ issue: IssueTarget) -> IssueActions {
+            IssueActions(
+                target: issue, watching: false, assignedToMe: false, transitions: [], canEditSummary: true,
+                canEditDescription: true, isEpic: false, isSubtask: false, isEditing: false, back: nil,
+                embedded: true, perform: { _ in })
+        }
+        XCTAssertEqual(actions(target), actions(target))
+        XCTAssertNotEqual(actions(target), actions(twin))
+    }
+
     @MainActor private func store() throws -> IssueDetailStore {
         let json =
             #"{"id":"1","key":"QA-1","fields":{"summary":"Old","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#

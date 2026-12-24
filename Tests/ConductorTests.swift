@@ -134,6 +134,10 @@ final class JQLTests: XCTestCase {
         let c = try issue("ES-11", priority: "3", updated: "2026-10-05T09:00:00.000Z")
         XCTAssertEqual(ListFilters.Sort(field: .updated, descending: true).compare(a, c), .orderedSame)
         XCTAssertTrue(ListFilters.Sort(field: .updated, descending: true).areInOrder(c, a))
+        let d = try issue("ES-88", priority: "3", updated: "2026-10-05T09:00:00.000Z")
+        for descending in [false, true] {
+            XCTAssertTrue(ListFilters.Sort(field: .priority, descending: descending).areInOrder(d, c))
+        }
         XCTAssertTrue(
             ListFilters.Sort(field: .priority, descending: true).areInOrder(b, a),
             "DESC is the highest priority (lowest id) first, as in JQL")
@@ -1203,6 +1207,15 @@ final class RowDateTests: XCTestCase {
 }
 
 final class ServerTests: XCTestCase {
+    func testBusyProxyMayRetryReadsButNeverRepeatWrites() {
+        XCTAssertTrue(JiraClient.canRetry("GET", path: "issue/QA-14"))
+        XCTAssertTrue(JiraClient.canRetry("POST", path: "search/approximate-count"))
+        for path in ["issue", "issue/QA-14/comment", "issue/QA-14/transitions", "issue/QA-14/worklog"] {
+            XCTAssertFalse(JiraClient.canRetry("POST", path: path))
+        }
+        XCTAssertFalse(JiraClient.canRetry("PUT", path: "issue/QA-14"))
+    }
+
     private let server = JiraClient(
         account: Account(site: URL(string: "http://localhost:8080")!, email: "admin", token: "t"))
 
@@ -1999,7 +2012,7 @@ final class SortWordsAndSignInTests: XCTestCase {
         let desc = ListFilters.Sort(field: .status, descending: true)
         XCTAssertEqual(asc.ordered(rows, by: asc.compare).map(\.key), ["A-3", "A-2", "A-1"])
         XCTAssertEqual(desc.ordered(rows, by: desc.compare).map(\.key), ["A-1", "A-3", "A-2"])
-        XCTAssertEqual(rows.sorted(by: asc.areInOrder).map(\.key), ["A-2", "A-3", "A-1"])
+        XCTAssertEqual(rows.sorted(by: asc.areInOrder).map(\.key), ["A-3", "A-2", "A-1"])
     }
 
     func testChildSortsSurviveTheTripThroughDefaultsAndShrugOffGarbage() throws {
