@@ -1115,6 +1115,44 @@ struct JiraClient: Sendable {
         return page
     }
 
+    /// Whether a board draws its cards by Rank. A filter may sort them by anything else: a rank then moves nothing on
+    /// the board, only the issue in everyone's backlog. Told from the cards, as the field's name in JQL is translated.
+    func isRanked(board: Int) async throws -> Bool {
+        struct Config: Decodable {
+            struct Ranking: Decodable { let rankCustomFieldId: Int }
+            let ranking: Ranking?
+        }
+        struct Page: Decodable {
+            struct Card: Decodable { let fields: [String: JSONValue] }
+            let issues: [Card]
+        }
+        let config: Config = try await get("board/\(board)/configuration", base: agile)
+        guard let field = config.ranking.map({ "customfield_\($0.rankCustomFieldId)" }) else { return false }
+        let page: Page = try await get(
+            "board/\(board)/issue", query: ["maxResults": "100", "fields": field], base: agile)
+        let ranks = page.issues.compactMap { $0.fields[field]?.string }
+        return ranks == ranks.sorted()
+    }
+
+    /// Puts an issue right before or after another in Rank.
+    func rank(_ key: String, before: Bool, _ other: String) async throws {
+        let body: [String: JSONValue] = [
+            "issues": .array([.string(key)]), before ? "rankBeforeIssue" : "rankAfterIssue": .string(other),
+        ]
+        let data = try await request("issue/rank", method: "PUT", body: body, base: agile)
+        // A 207 is a success that names, per issue, what Jira refused.
+        struct Answer: Decodable {
+            struct Entry: Decodable {
+                let status: Int
+                let errors: [String]?
+            }
+            let entries: [Entry]
+        }
+        if let e = (try? JSONDecoder().decode(Answer.self, from: data))?.entries.first(where: { $0.status >= 300 }) {
+            throw JiraError(status: e.status, data: try JSONEncoder().encode(["errorMessages": e.errors ?? []]))
+        }
+    }
+
     func quickFilters(board: Int) async throws -> [QuickFilter] {
         if server {
             // Server's Agile API has no quick filters; the board's configuration page reads them from here.

@@ -1,11 +1,16 @@
 import SwiftUI
+import Synchronization
 import XCTest
 
 @testable import Conductor
 
 /// Answers the Agile board endpoints of race.atlassian.net from memory, board N's configuration after N tenths of a
-/// second, so a test decides which of two picks answers first.
+/// second, so a test decides which of two picks answers first. A board's issues are R-1, R-2 and R-3 of status 1; a
+/// rank is kept as sent, and a rank of R-3 refused. Board 2 draws them against their rank.
 final class BoardStub: URLProtocol {
+    /// Each rank asked for: its method, path and body.
+    static let ranks = Mutex<[String]>([])
+
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "race.atlassian.net" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -14,14 +19,31 @@ final class BoardStub: URLProtocol {
         let url = request.url!
         let parts = url.pathComponents
         let id = parts.firstIndex(of: "board").flatMap { Int(parts[$0 + 1]) } ?? 0
-        let body =
-            switch parts.last {
-            case "configuration":
-                #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]}}"#
-            case "quickfilter": #"{"values":[]}"#
-            default: #"{"issues":[],"total":0,"startAt":0,"maxResults":100}"#
+        var status = 200
+        let body: String
+        switch parts.last {
+        case "rank":
+            // The loading system hands the body over as a stream.
+            let stream = request.httpBodyStream!
+            stream.open()
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            let sent = try! JSONDecoder().decode(
+                [String: JSONValue].self, from: Data(bytes[..<stream.read(&bytes, maxLength: 4096)]))
+            Self.ranks.withLock { $0.append("\(request.httpMethod!) \(url.path()) \(sent.sorted { $0.key < $1.key })") }
+            let refused = sent["issues"] == .array([.string("R-3")])
+            status = refused ? 207 : 204
+            body = refused ? #"{"entries":[{"issueId":3,"status":403,"errors":["No ranking for you."]}]}"# : ""
+        case "configuration":
+            body =
+                #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]},"ranking":{"rankCustomFieldId":7}}"#
+        case "quickfilter": body = #"{"values":[]}"#
+        default:
+            let cards = (1...3).map {
+                #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : $0):"}}"#
             }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            body = #"{"issues":[\#(cards.joined(separator: ","))],"total":3,"startAt":0,"maxResults":100}"#
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         nonisolated(unsafe) let me = self
         DispatchQueue.global().asyncAfter(deadline: .now() + (parts.last == "configuration" ? Double(id) / 10 : 0)) {
             me.client?.urlProtocol(me, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -49,6 +71,27 @@ final class MetaRaceTests: XCTestCase {
         XCTAssertFalse(session.accounts.contains { $0.id == removed.id })
     }
 
+    /// The list in a window's first frame: the system's own for that window, else the last one shown, else "Open at
+    /// launch"; never one of an account that is gone.
+    @MainActor func testAWindowOpensOnItsListThenTheLastOneThenTheLaunchList() throws {
+        let session = Session()
+        let state = AccountState(account: client.account)
+        session.attach(state)
+        let gone = ListFilters(account: UUID(), project: "GONE")
+        let last = ListFilters(account: state.id, project: "QA")
+        let own = ListFilters(account: state.id, project: "CON")
+        func json(_ f: ListFilters) throws -> String { String(decoding: try JSONEncoder().encode(f), as: UTF8.self) }
+        session.lastFilters = nil
+        let launch = RootView.opening(session)
+        XCTAssertNotNil(launch)
+        session.lastFilters = last
+        XCTAssertEqual(RootView.opening(session), last)
+        XCTAssertEqual(RootView.opening(session, stored: try json(own)), own)
+        XCTAssertEqual(RootView.opening(session, stored: try json(gone)), last)
+        session.lastFilters = gone
+        XCTAssertEqual(RootView.opening(session), launch)
+    }
+
     /// Picks board `first`, then `second` while the first's configuration is still out, as the toolbar menu does.
     @MainActor private func pick(_ first: Int, then second: Int) async -> (
         BoardStore, Task<Void, Never>, Task<Void, Never>
@@ -71,27 +114,6 @@ final class MetaRaceTests: XCTestCase {
         await a.value
         XCTAssertEqual(store.config?.columnConfig.columns.first?.name, "Board 1", "board 5's late configuration landed")
         XCTAssertNil(store.error)
-    /// The list in a window's first frame: the system's own for that window, else the last one shown, else "Open at
-    /// launch"; never one of an account that is gone.
-    @MainActor func testAWindowOpensOnItsListThenTheLastOneThenTheLaunchList() throws {
-        let session = Session()
-        let state = AccountState(account: client.account)
-        session.attach(state)
-        let gone = ListFilters(account: UUID(), project: "GONE")
-        let last = ListFilters(account: state.id, project: "QA")
-        let own = ListFilters(account: state.id, project: "CON")
-        func json(_ f: ListFilters) throws -> String { String(decoding: try JSONEncoder().encode(f), as: UTF8.self) }
-        session.lastFilters = nil
-        let launch = RootView.opening(session)
-        XCTAssertNotNil(launch)
-        session.lastFilters = last
-        XCTAssertEqual(RootView.opening(session), last)
-        XCTAssertEqual(RootView.opening(session, stored: try json(own)), own)
-        XCTAssertEqual(RootView.opening(session, stored: try json(gone)), last)
-        session.lastFilters = gone
-        XCTAssertEqual(RootView.opening(session), launch)
-    }
-
     }
 
     @MainActor func testAnEarlierPickAnsweringFirstLeavesTheSpinnerToTheNewerOne() async {
@@ -102,6 +124,66 @@ final class MetaRaceTests: XCTestCase {
         await b.value
         XCTAssertEqual(store.config?.columnConfig.columns.first?.name, "Board 5")
         XCTAssertFalse(store.isLoading)
+    }
+
+    /// CON-298: a card dropped between two others is there at once, is ranked there in Jira and stays there over a
+    /// reload from before Jira's board index followed (the stub's order never does); a refused one goes back.
+    @MainActor func testACardDroppedInItsColumnIsRankedThereAndStays() async throws {
+        let state = AccountState(account: client.account)
+        let store = BoardStore()
+        store.board = Board(id: 0, name: "0", type: "kanban")
+        await store.loadBoard(client)
+        let column = try XCTUnwrap(store.columns.first)
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-2", "R-3"])
+        BoardStub.ranks.withLock { $0 = [] }
+
+        let up = store.rank("R-2", before: true, "R-1", in: column, state: state)
+        XCTAssertEqual(store.issues.map(\.key), ["R-2", "R-1", "R-3"])
+        await store.loadIssues(client)  // while the rank is on its way
+        await up?.value
+        await store.loadIssues(client)
+        XCTAssertEqual(store.issues.map(\.key), ["R-2", "R-1", "R-3"])
+        await store.rank("R-2", before: false, "R-3", in: column, state: state)?.value
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-3", "R-2"])
+        XCTAssertNil(store.error)
+
+        let refused = store.rank("R-3", before: true, "R-1", in: column, state: state)
+        XCTAssertEqual(store.issues.map(\.key), ["R-3", "R-1", "R-2"])
+        await refused?.value
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-3", "R-2"])
+        XCTAssertEqual(store.error, "No ranking for you.")
+
+        func sent(_ key: String, _ side: String, _ other: String) -> String {
+            let body: [String: JSONValue] = ["issues": .array([.string(key)]), side: .string(other)]
+            return "PUT /rest/agile/1.0/issue/rank \(body.sorted { $0.key < $1.key })"
+        }
+        XCTAssertEqual(
+            BoardStub.ranks.withLock { $0 },
+            [
+                sent("R-2", "rankBeforeIssue", "R-1"), sent("R-2", "rankAfterIssue", "R-3"),
+                sent("R-3", "rankBeforeIssue", "R-1"),
+            ])
+    }
+
+    /// A card whose move Jira refused is not in the column it was dropped on, and a board sorted by something else
+    /// than Rank has no place for it: nothing is ranked, the order returns.
+    @MainActor func testNothingIsRankedAfterARefusedMoveOrOnABoardInAnotherOrder() async throws {
+        for (board, status) in [(0, "3"), (2, "1")] {
+            try await dropWithoutARank(board: board, status: status)
+        }
+    }
+
+    @MainActor private func dropWithoutARank(board: Int, status: String) async throws {
+        let store = BoardStore()
+        store.board = Board(id: board, name: "\(board)", type: "kanban")
+        await store.loadIssues(client)
+        BoardStub.ranks.withLock { $0 = [] }
+        let other = BoardConfiguration.Column(name: "Drop", statuses: [.init(id: status)], min: nil, max: nil)
+        await store.rank(
+            "R-3", before: true, "R-1", in: other, state: AccountState(account: client.account))?.value
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-2", "R-3"])
+        XCTAssertEqual(BoardStub.ranks.withLock { $0 }, [])
+        XCTAssertNil(store.error)
     }
 }
 

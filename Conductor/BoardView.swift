@@ -17,6 +17,9 @@ final class BoardStore {
     private var moving: [String: String] = [:]
     /// Per card, which of its moves is the latest: only that one places the card and lets it go.
     @ObservationIgnored private var turns: [String: Int] = [:]
+    /// Ranks on their way to Jira, and when it took the last one: a load that may predate it keeps the order on screen.
+    @ObservationIgnored private var ranking = 0
+    @ObservationIgnored private var ranked = Date.distantPast
     /// True from the start, so a window with no saved board shows a spinner rather than "No boards" first.
     var isLoading = true
     var error: String?
@@ -195,6 +198,7 @@ final class BoardStore {
         generation += 1
         let gen = generation
         let versions = state?.writes.versions ?? [:]
+        let asked = Date.now
         let jql = quickFilters.filter { activeFilters.contains($0.id) }.map { "(\($0.jql))" }.joined(separator: " AND ")
         var all: [Issue] = []
         truncated = false
@@ -244,7 +248,10 @@ final class BoardStore {
             return
         }
         if gen == generation {
-            issues = state?.writes.reconcile(all, since: versions, current: issues) ?? all
+            let fresh = state?.writes.reconcile(all, since: versions, current: issues) ?? all
+            // ponytail: ten seconds for Jira's board index to follow a rank (0.7 s measured); what a colleague ranks
+            // within them shows with the next load.
+            issues = ranking > 0 || ranked > asked - 10 ? Self.order(fresh, as: issues.map(\.key)) : fresh
             cardsBoard = id
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
@@ -365,6 +372,49 @@ final class BoardStore {
         }
     }
 
+    /// Shows a card dropped between two others of `column` there at once, and ranks it there in Jira once its move, if
+    /// the drop made one, has landed. With either refused, or on a board in another order than Rank, the cards go back
+    /// to the order they had.
+    @discardableResult
+    func rank(
+        _ key: String, before: Bool, _ other: String, in column: BoardConfiguration.Column, state: AccountState
+    ) -> Task<Void, Never>? {
+        var cards = issues
+        guard let from = cards.firstIndex(where: { $0.key == key }) else { return nil }
+        let card = cards.remove(at: from)
+        guard let at = cards.firstIndex(where: { $0.key == other }) else { return nil }
+        cards.insert(card, at: before ? at : at + 1)
+        let old = issues.map(\.key)
+        issues = cards
+        let id = board?.id
+        ranking += 1
+        return state.writes.enqueue([key, other]) { [self] in
+            do {
+                guard let now = issues.first(where: { $0.key == key })?.fields.status,
+                    column.statuses.contains(where: { $0.id == now.id })
+                else { throw CancellationError() }
+                // Right after a rank the board's order may still trail it, and that one was allowed.
+                if let id, ranked < .now - 10, try await !state.client.isRanked(board: id) {
+                    throw CancellationError()
+                }
+                try await state.client.rank(key, before: before, other)
+                ranked = .now
+            } catch {
+                issues = Self.order(issues, as: old)
+                if !error.isCancelled { self.error = error.localizedDescription }
+            }
+            ranking -= 1
+            saveSnapshot()
+        }
+    }
+
+    /// `cards` in the order of `keys`; one that is not among them keeps its place.
+    private static func order(_ cards: [Issue], as keys: [String]) -> [Issue] {
+        let at = Dictionary(zip(keys, 0...), uniquingKeysWith: { a, _ in a })
+        var known = cards.filter { at[$0.key] != nil }.sorted { at[$0.key]! < at[$1.key]! }.makeIterator()
+        return cards.map { at[$0.key] == nil ? $0 : known.next()! }
+    }
+
     /// The transition must be looked up after the previous move has landed. Its id depends on
     /// the starting status, which may have changed since the drag began.
     func transfer(_ key: String, from old: Status, to column: BoardConfiguration.Column, client: JiraClient)
@@ -463,7 +513,7 @@ struct BoardView: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(Array(zip(store.columns, laid.first?.columns ?? [])), id: \.0.id) { column, issues in
                         BoardColumn(
-                            column: column, issues: issues, selection: selection,
+                            column: column, issues: issues, lane: store.issues, selection: selection,
                             selected: picked, select: select, onDrop: drop(column), write: write)
                     }
                 }
@@ -620,7 +670,8 @@ struct BoardView: View {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(Array(zip(store.columns, lane.columns)), id: \.0.id) { column, issues in
                             BoardColumn(
-                                column: column, issues: issues, showsHeader: false, selection: selection,
+                                column: column, issues: issues, lane: lane.issues, showsHeader: false,
+                                selection: selection,
                                 selected: selected, select: select, onDrop: drop(column), write: write)
                         }
                     }
@@ -724,8 +775,8 @@ struct BoardView: View {
         return .handled
     }
 
-    private func drop(_ column: BoardConfiguration.Column) -> (String) -> Void {
-        { key in
+    private func drop(_ column: BoardConfiguration.Column) -> (String, BoardColumn.Slot?) -> Void {
+        { key, slot in
             guard let st = state, let issue = store.issues.first(where: { $0.key == key }) else { return }
             let target = IssueTarget(accountID: st.id, key: key)
             let client = st.client
@@ -737,6 +788,7 @@ struct BoardView: View {
             } transfer: { old in
                 try await store.transfer(key, from: old, to: column, client: client)
             }
+            if let slot { store.rank(key, before: slot.before, slot.other, in: column, state: st) }
         }
     }
 
@@ -777,18 +829,31 @@ struct BoardColumnHeader: View {
 struct BoardColumn: View {
     let column: BoardConfiguration.Column
     let issues: [Issue]
+    /// The cards of the whole lane: one dragged in from another lane changes column but takes no place here.
+    let lane: [Issue]
     /// Off inside swimlanes, where the board shows headers once and scrolls as a whole.
     var showsHeader = true
     let selection: Set<String>
     /// The selected cards, board-wide: a menu over one of them acts on all.
     let selected: [Issue]
     let select: (String) -> Void
-    var onDrop: (String) -> Void
+    var onDrop: (String, Slot?) -> Void
     /// Runs a card menu's write and refreshes the touched cards, as `IssueMenu` expects it.
     let write: ([String], @escaping @Sendable () async throws -> Void) -> Void
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
     @State private var targeted = false
+    @State private var slot: Slot?
+    @State private var frames = Frames()
+
+    /// Where a dragged card would be ranked: right before or after which card, and the height of the line that says so.
+    struct Slot: Equatable {
+        let other: String
+        let before: Bool
+        let y: CGFloat
+    }
+    /// The cards in sight while a drag is over the column. A class: a card that moves under the drag redraws nothing.
+    private final class Frames { var of: [String: CGRect] = [:] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -809,21 +874,52 @@ struct BoardColumn: View {
         .frame(minHeight: showsHeader ? nil : 60, alignment: .top)
         .frosted(cornerRadius: 16, opacity: 0.45)  // lighter than the cards on it
         .overlay {
+            // The ring alone fades: around the whole column, the animation faded a dropped card in as well.
             RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor, lineWidth: targeted ? 2 : 0)
+                .animation(.easeOut(duration: 0.12), value: targeted)
         }
-        .dropDestination(for: String.self) { keys, _ in
-            keys.forEach(onDrop)
-            return true
-        } isTargeted: {
-            targeted = $0
+        .overlay(alignment: .top) {
+            if let slot {
+                Capsule().fill(Color.accentColor).frame(height: 2).padding(.horizontal, 12).offset(y: slot.y - 1)
+            }
         }
-        .animation(.easeOut(duration: 0.12), value: targeted)
+        .background {
+            DropZone { key, y in
+                targeted = key != nil
+                if key == nil { frames.of = [:] }
+                slot = key.flatMap { place($0, at: y) }
+            } drop: { key, y in
+                onDrop(key, place(key, at: y))
+            }
+        }
+        .coordinateSpace(.named("column"))
+    }
+
+    private func place(_ key: String, at y: CGFloat) -> Slot? {
+        guard lane.contains(where: { $0.key == key }) else { return nil }
+        let after = issues.firstIndex { $0.key == key }.map { issues.dropFirst($0 + 1).first?.key }
+        let others = issues.compactMap { i in i.key == key ? nil : frames.of[i.key].map { (key: i.key, frame: $0) } }
+        // Halfway between two cards, where the divider is. Dropped where it already is, a card takes no new place.
+        if let next = others.first(where: { $0.frame.midY > y }) {
+            return after == .some(next.key) ? nil : Slot(other: next.key, before: true, y: next.frame.minY - 8.5)
+        }
+        guard after != .some(nil), let last = others.last else { return nil }
+        return Slot(other: last.key, before: false, y: last.frame.maxY + 8.5)
     }
 
     private var cards: some View {
         ForEach(issues) { issue in
             if issue.id != issues.first?.id { Divider().padding(.horizontal, 6) }
             BoardCard(issue: issue, selected: selection.contains(issue.key))
+                .background {
+                    if targeted {
+                        Color.clear.onGeometryChange(for: CGRect.self) {
+                            $0.frame(in: .named("column"))
+                        } action: {
+                            frames.of[issue.key] = $0
+                        }
+                    }
+                }
                 .draggable(issue.key)
                 .onTapGesture { select(issue.key) }
                 .contextMenu {
@@ -836,6 +932,47 @@ struct BoardColumn: View {
         }
     }
 
+}
+
+/// The column behind its cards as a drop target of AppKit's: SwiftUI's own keeps the drag image over the landed card
+/// for a third of a second.
+private struct DropZone: NSViewRepresentable {
+    /// The dragged card and the pointer's height in the column; no card once the drag is gone.
+    let over: (String?, CGFloat) -> Void
+    let drop: (String, CGFloat) -> Void
+
+    func makeNSView(context: Context) -> Target {
+        let v = Target()
+        v.registerForDraggedTypes([.string])
+        return v
+    }
+    func updateNSView(_ v: Target, context: Context) { v.zone = self }
+
+    final class Target: NSView {
+        var zone: DropZone?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }  // clicks are the cards' and the board's
+
+        private func dragged(_ drag: any NSDraggingInfo) -> (String, CGFloat)? {
+            drag.draggingPasteboard.string(forType: .string).map { ($0, convert(drag.draggingLocation, from: nil).y) }
+        }
+        override func draggingEntered(_ drag: any NSDraggingInfo) -> NSDragOperation { draggingUpdated(drag) }
+        override func draggingUpdated(_ drag: any NSDraggingInfo) -> NSDragOperation {
+            guard let (key, y) = dragged(drag) else { return [] }
+            zone?.over(key, y)
+            return .copy
+        }
+        override func draggingExited(_ drag: (any NSDraggingInfo)?) { zone?.over(nil, 0) }
+        override func performDragOperation(_ drag: any NSDraggingInfo) -> Bool {
+            guard let (key, y) = dragged(drag) else { return false }
+            drag.enumerateDraggingItems(for: self, classes: [NSPasteboardItem.self]) { item, _, _ in
+                item.imageComponentsProvider = { [] }
+            }
+            zone?.drop(key, y)
+            zone?.over(nil, 0)
+            return true
+        }
+    }
 }
 
 struct BoardCard: View {
