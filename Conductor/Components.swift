@@ -1017,6 +1017,8 @@ struct PageKeys: NSViewRepresentable {
     private var fired = false
     /// The scroll under way began with the view at its top.
     private var fromTop = false
+    /// A scroll is under way.
+    private var live = false
     nonisolated(unsafe) private var observers: [Any] = []
 
     init(_ sv: NSScrollView, action: @escaping @MainActor () -> Void) {
@@ -1035,8 +1037,8 @@ struct PageKeys: NSViewRepresentable {
         }
         observers = [
             watch(NSView.boundsDidChangeNotification, sv.contentView) { $0.scrolled() },
-            watch(NSScrollView.willStartLiveScrollNotification, sv) { $0.fromTop = $0.pull >= -1 },
-            watch(NSScrollView.didEndLiveScrollNotification, sv) { $0.fromTop = false },
+            watch(NSScrollView.willStartLiveScrollNotification, sv) { ($0.live, $0.fromTop) = (true, $0.pull >= -1) },
+            watch(NSScrollView.didEndLiveScrollNotification, sv) { ($0.live, $0.fromTop) = (false, false) },
         ]
     }
 
@@ -1052,6 +1054,13 @@ struct PageKeys: NSViewRepresentable {
     /// Whether a pull of `pull` points fires: far enough, not fired already, and begun at the top (`fromTop`).
     nonisolated static func fires(pull: CGFloat, fired: Bool, fromTop: Bool) -> Bool {
         !fired && fromTop && pull >= threshold
+    }
+
+    /// Whether the spinner shows at a pull of `pull`: with room for it in the gap, and coming up only inside a
+    /// scroll. A window resized through Accessibility (a window manager) reads for one pass as pulled down by its
+    /// toolbar's height, and the spinner that pass brought up stayed in the toolbar.
+    nonisolated static func shows(pull: CGFloat, side: CGFloat, live: Bool, shown: Bool) -> Bool {
+        pull >= side + 8 && (live || shown)
     }
 
     /// How far the view is pulled down past its top; negative once scrolled down.
@@ -1075,7 +1084,7 @@ struct PageKeys: NSViewRepresentable {
             // The list's table runs under the sidebar: the middle of what shows.
             x: sv.safeAreaRect.midX - side / 2, y: sv.isFlipped ? y : sv.bounds.height - y - side, width: side,
             height: side)
-        spinner.isHidden = pull < side + 8
+        spinner.isHidden = !Self.shows(pull: pull, side: side, live: live, shown: !spinner.isHidden)
         spinner.alphaValue = fired ? 1 : min(1, pull / Self.threshold)
         guard Self.fires(pull: pull, fired: fired, fromTop: fromTop) else { return }
         fired = true

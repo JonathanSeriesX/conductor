@@ -1615,6 +1615,11 @@ final class PageRevealTests: XCTestCase {
         XCTAssertFalse(PullToRefresh.fires(pull: far - 1, fired: false, fromTop: true))
         XCTAssertFalse(PullToRefresh.fires(pull: far + 40, fired: true, fromTop: true))
         XCTAssertFalse(PullToRefresh.fires(pull: far + 40, fired: false, fromTop: false))
+        // The spinner comes up only inside a scroll, and then stays until the gap closes.
+        XCTAssertTrue(PullToRefresh.shows(pull: 52, side: 16, live: true, shown: false))
+        XCTAssertFalse(PullToRefresh.shows(pull: 52, side: 16, live: false, shown: false))
+        XCTAssertTrue(PullToRefresh.shows(pull: 52, side: 16, live: false, shown: true))
+        XCTAssertFalse(PullToRefresh.shows(pull: 20, side: 16, live: true, shown: true))
     }
 
     func y(_ r: CGRect, _ p: PageReveal.Placement, from clipY: CGFloat) -> CGFloat? {
