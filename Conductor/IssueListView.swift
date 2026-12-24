@@ -326,6 +326,35 @@ final class IssueListStore {
         endPending = false
     }
 
+    /// Reopen on the in-memory first pages during the window's initial layout. If even one
+    /// account needs disk, or the reader was past page one, load gathers the right rows together.
+    func reopen(_ f: ListFilters, accounts: [AccountState]) {
+        guard generation == 0 || !isLoading, shownKey == nil, query == nil, f.isBounded, f.text.isEmpty else { return }
+        let states = accounts.filter { f.includes($0.id) }
+        let jql = f.jql
+        let key = ListKey(accounts: states.map(\.id), jql: jql, typed: false)
+        let place = ScrollMemory.place(key)
+        guard !states.isEmpty, place?.deep != true else { return }
+        let name = "list-" + DiskCache.hash(jql)
+        var cached: [UUID: Page] = [:]
+        for st in states {
+            guard let issues = st.lists[name] else { return }
+            let rows = issues.map { ListRow(issue: $0, state: st) }
+            cached[st.id] = Page(state: st, rows: Self.showingEdits(rows, state: st))
+        }
+        if let anchors = place?.anchors, !anchors.isEmpty {
+            let ids = cached.values.flatMap { $0.rows.map(\.id) }
+            guard case .row = IssueTable.Coordinator.restored(anchors, in: ids) else { return }
+        }
+        unbounded = false
+        sort = f.sort
+        pages = cached
+        pagesOf = key
+        shownKey = key
+        shown = f
+        show(merged(), keep: false)
+    }
+
     /// Loads the filters: one account with pagination, or every account merged in the chosen order.
     func load(_ f: ListFilters, accounts: [AccountState]) async {
         generation += 1
@@ -455,11 +484,12 @@ final class IssueListStore {
             shownKey = queryKey
         }
         shown = f
+        let restore = opening || query == nil
         query = (f.jql, f.jqlParts, cacheable)
         total = initialCount
         Task { await countIssues(queries, gen: gen, cache: cacheable) }
         let started = Date()
-        let whole = opening && cacheable && !sorted ? Task { await restoreWhole(queries, gen: gen) } : nil
+        let whole = restore && cacheable && !sorted ? Task { await restoreWhole(queries, gen: gen) } : nil
         let tasks = pages.filter { !sorted || !$0.value.syncs }.keys.map { id in
             Task { @MainActor in try await self.fetchPage(id, gen: gen, first: true) }
         }
@@ -961,7 +991,7 @@ struct IssueListView: View {
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
     @Environment(\.layoutDirection) private var layoutDirection
-    @State private var store = IssueListStore()
+    @Bindable var store: IssueListStore
     @State private var suggestions: [(display: String, completion: String)] = []
     @State private var savingFilter = false
     @State private var filterName = ""

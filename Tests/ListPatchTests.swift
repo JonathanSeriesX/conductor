@@ -5,6 +5,37 @@ import XCTest
 @testable import Conductor
 
 final class ListPatchTests: XCTestCase {
+    @MainActor func testReopeningUsesAllCachedAccountsAndKeepsTheirPendingEditsSeparate() throws {
+        func site(_ name: String) -> AccountState {
+            AccountState(account: Account(site: URL(string: "https://\(name).atlassian.net")!, email: "e", token: "t"))
+        }
+        let a = site("reopen-a"), b = site("reopen-b")
+        let f = Smart.assigned.filters(account: nil)
+        let name = "list-" + DiskCache.hash(f.jql)
+        let issue = try a.client.decoder.decode(
+            Issue.self,
+            from: Data(
+                #"{"id":"1","key":"QA-1","fields":{"summary":"Original","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+                    .utf8))
+        a.lists[name] = [issue]
+        let store = IssueListStore()
+        store.reopen(f, accounts: [a, b])
+        XCTAssertNil(store.shownKey)
+        XCTAssertTrue(store.rows.isEmpty)
+        b.lists[name] = [issue]
+        let finish = a.writes.stage(issue, \.fields.summary, "Pending")
+        var search = f
+        search.text = "other"
+        store.reopen(search, accounts: [a, b])
+        XCTAssertNil(store.shownKey)
+        store.reopen(f, accounts: [a, b])
+        XCTAssertEqual(store.shown, f)
+        XCTAssertEqual(store.rows.count, 2)
+        XCTAssertEqual(store.rows.first { $0.state === a }?.issue.fields.summary, "Pending")
+        XCTAssertEqual(store.rows.first { $0.state === b }?.issue.fields.summary, "Original")
+        _ = finish(false)
+    }
+
     /// A unified list holds ABC-12 from two sites: an edit made through one account changes that account's row only.
     @MainActor func testPatchChangesOnlyTheTargetedAccountsRow() throws {
         let site = { (h: String) in

@@ -287,6 +287,7 @@ struct RootView: View {
     /// The previewed issue, so it comes back with the window after ⌘Q.
     @SceneStorage("selection") private var storedSelection = ""
     @State private var filters = ListFilters()
+    @State private var listStore = IssueListStore()
     /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
     @State private var selection: Set<IssueTarget> = []
     private var previewed: IssueTarget? { selection.count == 1 ? selection.first : nil }
@@ -327,7 +328,9 @@ struct RootView: View {
                 NavigationSplitView {
                     SidebarView(filters: $filters)
                 } content: {
-                    IssueListView(filters: $filters, selection: $selection, titleWidth: $listTitleWidth)
+                    IssueListView(
+                        filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore
+                    )
                         // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window
                         // on a 13" MacBook Air, after the sidebar. And never narrower than its toolbar: the
                         // title never truncates, so a long "sorted by" (German) would otherwise push the
@@ -548,6 +551,7 @@ struct RootView: View {
             } else if let f = session.filters(for: Smart(rawValue: defaultSource) ?? .assigned) {
                 filters = f
             }
+            if session.navigationRequest == nil { listStore.reopen(filters, accounts: session.states) }
             restoreSelection()
         }
         // Requests made before this window existed, e.g. from Spotlight or a notification after the window was closed.
