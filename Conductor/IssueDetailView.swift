@@ -1568,12 +1568,13 @@ struct IssueDetailView: View {
                 // Remembered as opened, since folded is where a group starts.
                 let open = fold("\(shownKey)|worklog-open|\(g.id)")
                 Foldable(collapsed: Binding(get: { !open.wrappedValue }, set: { open.wrappedValue = !$0 }), gap: 6) {
+                    fold in
                     HStack(spacing: 10) {
                         Avatar(user: g.author, size: 26)  // the comments' size
                         Text(g.author?.displayName ?? String(localized: "Unknown")).font(.callout.weight(.semibold))
                         Text(verbatim: LogWorkView.format(g.seconds)).font(.callout).foregroundStyle(.secondary)
                         Spacer()
-                        Disclosure(collapsed: !open.wrappedValue)
+                        Disclosure(collapsed: !open.wrappedValue, fold: fold)
                     }
                 } content: {
                     // Lazy, as the comments: one person can have hundreds of entries.

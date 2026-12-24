@@ -362,7 +362,7 @@ struct GlassCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        Foldable(collapsed: collapsed, gap: title == nil || empty != nil ? 0 : 12) {
+        Foldable(collapsed: collapsed, gap: title == nil || empty != nil ? 0 : 12) { fold in
             if let title {
                 HStack(spacing: 3) {
                     // The gap before the bullet equals the space after it. On one baseline: centred on the title, the
@@ -385,7 +385,7 @@ struct GlassCard<Content: View>: View {
                     }
                     if let collapsed {
                         Spacer(minLength: 8)
-                        Disclosure(collapsed: collapsed.wrappedValue)
+                        Disclosure(collapsed: collapsed.wrappedValue, fold: fold)
                     }
                 }
             }
@@ -435,7 +435,7 @@ struct Foldable<Header: View, Content: View>: View {
     var collapsed: Binding<Bool>?
     /// The gap under the header. It folds with the content, so nothing changes size once the fold is over.
     var gap: CGFloat
-    @ViewBuilder var header: Header
+    @ViewBuilder var header: (@escaping () -> Void) -> Header
     @ViewBuilder var content: Content
     /// The content's height while it folds or unfolds: from what is on screen to nothing, or back. Nil at rest.
     @State private var clip: CGFloat?
@@ -447,10 +447,9 @@ struct Foldable<Header: View, Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header(fold)
                 .contentShape(.rect)
                 .onTapGesture { fold() }
-                .environment(\.fold) { fold() }
                 .background(ScrollProbe(measured: measured))
                 .onGeometryChange(for: CGFloat.self) {
                     $0.size.height
@@ -916,7 +915,7 @@ struct BackdropBlur: NSViewRepresentable {
 /// The fold chevron at the end of a card's title or a group's row: down while open, sideways while folded.
 struct Disclosure: View {
     let collapsed: Bool
-    @Environment(\.fold) private var fold
+    let fold: () -> Void
     var body: some View {
         Image(systemName: "chevron.down")
             .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -927,11 +926,6 @@ struct Disclosure: View {
             .accessibilityRemoveTraits(.isImage)
             .accessibilityAction { fold() }
     }
-}
-
-extension EnvironmentValues {
-    /// The nearest `Foldable`'s fold, for its chevron's accessibility press (a click goes to the whole header).
-    @Entry var fold: () -> Void = {}
 }
 
 /// Which cards and groups are folded, per issue ("CON-12|comments"), kept on this Mac across launches.
