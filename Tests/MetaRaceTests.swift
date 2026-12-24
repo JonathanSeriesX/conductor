@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import Conductor
@@ -324,6 +325,22 @@ final class WindowFitTests: XCTestCase {
 /// The Composer's per-keystroke work on a long text (CON-315): the mention query reads only the caret's last
 /// characters and the sizing text stops once it is past the box's height, with the results the whole text gave.
 final class ComposerLongTextTests: XCTestCase {
+    @MainActor func testEditorBindingKeepsExactUnicodeAndNativeStorage() {
+        var draft = ""
+        let composer = Composer(
+            text: Binding(get: { draft }, set: { draft = $0 }), mentions: .constant([:]))
+        let value = String(repeating: "Cafe\u{301} 👩🏽‍💻 日本語\r\n", count: 1600)
+        let fromEditor = NSMutableString(string: value)
+        composer.editorText.wrappedValue = fromEditor as String
+        fromEditor.append("!")
+        XCTAssertTrue(draft.isContiguousUTF8)
+        XCTAssertTrue(draft.utf8.elementsEqual(value.utf8))
+        draft = "new draft"
+        XCTAssertEqual(composer.editorText.wrappedValue, draft)
+        composer.editorText.wrappedValue = ""
+        XCTAssertTrue(draft.isEmpty)
+    }
+
     /// The query as it was found before: the pattern over all the text before the caret.
     private func whole(_ head: Substring, _ known: [String]) -> String? {
         guard let m = head.firstMatch(of: /@([\p{L}\p{N}][\p{L}\p{N} .'-]{0,30})$/) else { return nil }

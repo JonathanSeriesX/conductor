@@ -236,6 +236,19 @@ struct Composer: View {
         }
     }
 
+    /// TextEditor can hand back a bridged NSString on every edit. Convert once at
+    /// the binding boundary so subsequent SwiftUI comparisons and text layout
+    /// don't repeatedly traverse that storage on the main thread (CON-315).
+    var editorText: Binding<String> {
+        Binding(
+            get: { text },
+            set: { value in
+                var value = value
+                value.makeContiguousUTF8()
+                text = value
+            })
+    }
+
     private var editor: some View {
         // A TextEditor inside a ScrollView sizes itself unpredictably, which left the bottom of the comment
         // box unreachable. A hidden Text with the same content sets the height; the editor is an overlay,
@@ -246,7 +259,7 @@ struct Composer: View {
             .fixedSize(horizontal: false, vertical: true)  // ignore whatever height the page proposes
             .hidden()
             .overlay {
-                TextEditor(text: $text)
+                TextEditor(text: editorText)
                     .focused(focus ?? $ownFocus)
                     .font(.body)
                     .scrollContentBackground(.hidden)
