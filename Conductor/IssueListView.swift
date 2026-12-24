@@ -1327,7 +1327,12 @@ struct IssueListView: View {
         // rows still to show (typing that matches nothing empties it first), this list's field kept the keyboard,
         // the app is in front, and no key press or click of the app's own (a pick, ↩, a click elsewhere) came just
         // before. It then does what Escape does in the field: the text clears and the list takes the keyboard.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { n in
+        // macOS 27 orders the strip out with no change of occlusion, so its going is heard by that too (CON-345).
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification).merge(
+                with: NotificationCenter.default.publisher(
+                    for: Notification.Name("NSWindowDidOrderOffScreenNotification")))
+        ) { n in
             guard searchFocused, !suggestions.isEmpty, let strip = n.object as? NSWindow, !strip.isVisible,
                 NSStringFromClass(type(of: strip)).contains("Suggestions"), NSApp.isActive,
                 NSEvent.pressedMouseButtons == 0, let tv = NSApp.keyWindow?.firstResponder as? NSTextView,
