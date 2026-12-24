@@ -9,6 +9,8 @@ import XCTest
 /// 100 a page, and board 7's 250 cards 100 a page; every request's path and `startAt` is kept.
 final class PagingStub: URLProtocol {
     static let asked = Mutex<[String]>([])
+    /// The `fields` each request named, by the path's last component.
+    static let fieldsAsked = Mutex<[String: String]>([:])
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "paging.atlassian.net" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -28,6 +30,7 @@ final class PagingStub: URLProtocol {
         let start = query.first { $0.name == "startAt" }?.value.flatMap(Int.init) ?? 0
         let last = url.lastPathComponent
         Self.asked.withLock { $0.append("\(last) \(start)") }
+        if let f = query.first(where: { $0.name == "fields" })?.value { Self.fieldsAsked.withLock { $0[last] = f } }
         let path = url.path()
         // Board 8 answers nothing; board 9 its configuration but not its cards.
         if path.contains("/board/8/") || (path.contains("/board/9/") && last == "issue") { return answer(500, "{}") }
@@ -62,6 +65,13 @@ final class PagingStub: URLProtocol {
         case "comment":
             let page = (start..<min(start + 100, 250)).map { Self.comment($0 + 1) }.joined(separator: ",")
             body = #"{"comments":[\#(page)],"total":250,"startAt":\#(start),"maxResults":100}"#
+        case "changelog":  // CL-1's 250 changes, never more than 40 a page whatever was asked
+            let end = min(start + 40, 250)
+            let at = { (n: Int) in String(format: "2026-10-05T%02d:%02d:00.000Z", n / 60, n % 60) }
+            let page = (start..<end).map { #"{"id":"\#($0)","created":"\#(at($0))","items":[]}"# }
+            body = #"{"values":[\#(page.joined(separator: ","))],"startAt":\#(start),"maxResults":40,"total":250,"isLast":\#(end >= 250)}"#
+        case "C-1":
+            body = Self.issue("C-1")
         case "P-1":
             let newest = (150..<250).map { Self.comment($0 + 1) }.joined(separator: ",")
             body = Self.issue("P-1", comments: #","comment":{"comments":[\#(newest)],"total":250}"#)
@@ -92,6 +102,7 @@ final class PagingTests: XCTestCase {
     override func setUp() {
         URLProtocol.registerClass(PagingStub.self)
         PagingStub.asked.withLock { $0 = [] }
+        PagingStub.fieldsAsked.withLock { $0 = [:] }
     }
     override func tearDown() { URLProtocol.unregisterClass(PagingStub.self) }
 
@@ -241,6 +252,83 @@ final class PagingTests: XCTestCase {
         XCTAssertEqual(BoardView.grid(parent, columns: 2), [["A-1", "A-3", "E-1"], ["A-2"]])
         XCTAssertEqual(BoardView.grid(store.lanes(.none), columns: 2), [["E-1", "A-1"], ["A-2"]], "A-3 folds")
     }
+    /// CON-330: a clone asks for the issue once, with only the fields it copies; no comment or work-log pages.
+    func testACloneAsksForJustTheFieldsItCopies() async throws {
+        let issue = try await client.cloneSource("C-1")
+        XCTAssertEqual(issue.key, "C-1")
+        XCTAssertEqual(PagingStub.asked.withLock { $0 }, ["C-1 0"])
+        let fields = Set((PagingStub.fieldsAsked.withLock { $0["C-1"] } ?? "").split(separator: ","))
+        XCTAssertEqual(
+            fields, ["summary", "description", "status", "issuetype", "assignee", "priority", "labels", "parent", "attachment"])
+        let server = JiraClient(
+            account: Account(site: URL(string: "https://jira.example.com")!, email: "", token: "t"),
+            epics: EpicFields(link: "customfield_10008", name: nil, type: "10000"))
+        let serverFields = server.cloneFields.split(separator: ",")
+        XCTAssertTrue(serverFields.contains("customfield_10008"), "a Server epic link is the clone's parent")
+        XCTAssertFalse(serverFields.contains("comment") || serverFields.contains("worklog"))
+    }
+
+    /// CON-330: Jira clamps the 100 asked to 40; the history is still whole, newest first, each page asked once.
+    func testAChangelogClampedByJiraComesWholeEachPageOnce() async throws {
+        let groups = try await client.changelog("CL-1")
+        XCTAssertEqual(groups.map(\.id), (0..<250).reversed().map(String.init))
+        let starts = PagingStub.asked.withLock { $0.filter { $0.hasPrefix("changelog ") } }
+            .compactMap { Int($0.dropFirst("changelog ".count)) }.sorted()
+        XCTAssertEqual(starts, Array(stride(from: 0, to: 250, by: 40)))
+    }
+
+    private final class Tally: Sendable {
+        /// Requests in flight, the most at once, every `startAt` asked.
+        let state = Mutex<(now: Int, peak: Int, starts: [Int])>((0, 0, []))
+    }
+
+    /// 250 changes in memory, served from `start` `size(start)` at a time with the `total` given.
+    private func pagedFixture(total: Int?, tally: Tally, size: @escaping @Sendable (Int) -> Int) async throws
+        -> [ChangeGroup]
+    {
+        let all = (0..<250).map {
+            ChangeGroup(id: "\($0)", author: nil, created: Date(timeIntervalSince1970: Double($0)), items: [])
+        }
+        return try await JiraClient.pagedChangelog(width: 4) { start in
+            tally.state.withLock {
+                $0.now += 1
+                $0.peak = max($0.peak, $0.now)
+                $0.starts.append(start)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+            tally.state.withLock { $0.now -= 1 }
+            let end = min(start + size(start), all.count)
+            return ChangelogPage(
+                values: start < end ? Array(all[start..<end]) : [], isLast: end >= all.count, total: total)
+        }
+    }
+
+    /// Pages clamped unevenly leave gaps that are asked for; nothing dropped or doubled, at most four at once.
+    func testParallelChangelogPagesStitchInOrderWhateverTheClamp() async throws {
+        let tally = Tally()
+        let groups = try await pagedFixture(total: 250, tally: tally) { $0 == 0 ? 40 : 25 + $0 % 16 }
+        XCTAssertEqual(groups.map(\.id), (0..<250).map(String.init))
+        let (peak, starts) = tally.state.withLock { ($0.peak, $0.starts) }
+        XCTAssertLessThanOrEqual(peak, 4)
+        XCTAssertGreaterThan(peak, 1, "the pages after the first go out together")
+        XCTAssertEqual(Set(starts).count, starts.count, "no page asked twice")
+    }
+
+    /// No total, or one short of the truth: one page after another until Jira says it is the last.
+    func testAChangelogWithoutAUsableTotalPagesSerially() async throws {
+        let tally = Tally()
+        let groups = try await pagedFixture(total: nil, tally: tally) { _ in 40 }
+        XCTAssertEqual(groups.map(\.id), (0..<250).map(String.init))
+        XCTAssertEqual(tally.state.withLock { $0.starts }, Array(stride(from: 0, to: 250, by: 40)))
+        XCTAssertEqual(tally.state.withLock { $0.peak }, 1)
+        let short = Tally()
+        let more = try await pagedFixture(total: 100, tally: short) { _ in 40 }
+        XCTAssertEqual(more.map(\.id), (0..<250).map(String.init))
+        let long = Tally()
+        let fewer = try await pagedFixture(total: 400, tally: long) { _ in 40 }
+        XCTAssertEqual(fewer.map(\.id), (0..<250).map(String.init), "a total past the end adds nothing")
+    }
+
     /// The idle pass measures the rows under the window first, in order, then those above it, nearest first.
     func testTheThreadMeasuresUnderTheWindowFirst() {
         var pending = Array(0..<10)

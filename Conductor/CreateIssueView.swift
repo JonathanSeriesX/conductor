@@ -229,6 +229,7 @@ struct CreateIssueView: View {
     @State private var fetchedLabels: [String] = []
     @FocusState private var summaryFocused: Bool
     @State private var showClone = false
+    @State private var cloneRequest = 0
     private var parentKey: String? { request.parentKey }
     private var title: LocalizedStringKey {
         guard let parentKey else { return "New Issue" }
@@ -535,12 +536,19 @@ struct CreateIssueView: View {
     /// Fills the form from an existing issue.
     private func clone(_ key: String) {
         guard let c = m.state?.client else { return }
+        cloneRequest += 1
+        let request = cloneRequest
+        let project = m.project?.key
         Task {
+            @MainActor func current() -> Bool {
+                request == cloneRequest && c.account.id == m.state?.id && m.project?.key == project
+            }
             let i: Issue
-            do { i = try await c.issue(key) } catch {
-                m.error = error.localizedDescription
+            do { i = try await c.cloneSource(key) } catch {
+                if current() { m.error = error.localizedDescription }
                 return
             }
+            guard current() else { return }
             if let t = m.offeredTypes.first(where: { $0.id == i.fields.issuetype.id }) { m.type = t }
             m.summary = i.fields.summary
             var mentions: [String: String] = [:]

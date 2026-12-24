@@ -441,13 +441,69 @@ struct JiraClient: Sendable {
             let r: R = try await get("issue/\(key)", query: ["fields": "summary", "expand": "changelog"])
             return r.changelog.histories.reversed()
         }
-        var all: [ChangeGroup] = []
-        while true {
-            let page: ChangelogPage = try await get(
-                "issue/\(key)/changelog", query: ["maxResults": "100", "startAt": "\(all.count)"])
-            all += page.values
-            if page.isLast != false || page.values.isEmpty { return all.reversed() }
+        let all = try await Self.pagedChangelog { start in
+            try await get("issue/\(key)/changelog", query: ["maxResults": "100", "startAt": "\(start)"])
         }
+        return all.reversed()
+    }
+
+    /// Every change, oldest first, from pages asked by their offset. With a total beyond the first page, the rest go
+    /// out `width` at a time, sized as the first came back (Jira may clamp the 100 asked); they are stitched by
+    /// offset, so a page that came back shorter leaves a gap asked for on its own, and a change seen twice is kept
+    /// once. Without a usable total, one page after another, as before.
+    static func pagedChangelog(
+        width: Int = 4, fetch: @escaping @Sendable (_ startAt: Int) async throws -> ChangelogPage
+    ) async throws -> [ChangeGroup] {
+        let first = try await fetch(0)
+        var pages: [Int: ChangelogPage] = [0: first]
+        let step = first.values.count
+        if first.isLast == false, step > 0, let total = first.total, total > step {
+            let starts = stride(from: step, to: total, by: step)
+            try await withThrowingTaskGroup(of: (Int, ChangelogPage).self) { group in
+                for (n, start) in starts.enumerated() {
+                    if n >= width, let r = try await group.next() { pages[r.0] = r.1 }
+                    group.addTask {
+                        let p = try await fetch(start)
+                        return (start, p)
+                    }
+                }
+                for try await (s, p) in group { pages[s] = p }
+            }
+        }
+        var all: [ChangeGroup] = []
+        var seen = Set<String>()
+        var at = 0  // the next offset wanted
+        while true {
+            // A page covering `at` already here, else asked for now.
+            var start = at
+            let page: ChangelogPage
+            if let exact = pages.removeValue(forKey: at) {
+                page = exact
+            } else if let hit = pages.keys.filter({ $0 < at && at - $0 < pages[$0]!.values.count }).max() {
+                start = hit
+                page = pages.removeValue(forKey: hit)!
+            } else {
+                page = try await fetch(at)
+            }
+            for g in page.values.dropFirst(at - start) where seen.insert(g.id).inserted { all.append(g) }
+            at = start + page.values.count
+            if page.isLast != false || page.values.isEmpty { return all }
+        }
+    }
+
+    /// What a clone copies and nothing more: no comments, work logs, links or history. Status only because an
+    /// issue can't be read without it; attachments so a Cloud description names its files as the page does.
+    var cloneFields: String {
+        var f = "summary,description,status,issuetype,assignee,priority,labels,parent"
+        if !server { f += ",attachment" }
+        if let link = epics?.link { f += "," + link }
+        return f
+    }
+
+    /// The issue a New Issue window clones, with just `cloneFields`: one request instead of the full record's.
+    func cloneSource(_ key: String) async throws -> Issue {
+        let i: Issue = try await get("issue/\(key)", query: ["fields": cloneFields])
+        return server ? await namingMentions([i])[0] : await namingFiles(i)
     }
 
     /// The full record, with every comment and every work log.

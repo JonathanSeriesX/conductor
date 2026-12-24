@@ -142,3 +142,33 @@ extension ListPatchTests {
         XCTAssertEqual(try savedKeys(file), [])
     }
 }
+
+extension ListPatchTests {
+    @MainActor func testAReplyClearsOnlyItsOwnOfflineMarkAndRejectsLateFailures() async {
+        let c = Connectivity()
+        let sent = ContinuousClock.now
+        c.report(URLError(.timedOut), host: "one")
+        c.report(URLError(.timedOut), host: "two")
+        await c.received(host: "one")
+        c.report(URLError(.timedOut), host: "one", sent: sent)
+        XCTAssertEqual(c.offlineHosts, ["two"])
+        await c.received(host: "two")
+        XCTAssertFalse(c.isOffline)
+    }
+
+    func testPastedImageConvertsOnlyTheBitmapAndPreservesFileBytes() async throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 3, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let tiff = try XCTUnwrap(bitmap.tiffRepresentation)
+        let png = try await PastedImage(source: .tiff(tiff), name: "test.png").bytes()
+        XCTAssertTrue(png.starts(with: [137, 80, 78, 71]))
+        let pass = try await PastedImage(source: .png(png), name: "test.png").bytes()
+        XCTAssertEqual(pass, png)
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try tiff.write(to: url)
+        let file = try await PastedImage(source: .file(url), name: "original.tiff").bytes()
+        XCTAssertEqual(file, tiff)
+    }
+}

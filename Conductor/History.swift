@@ -115,6 +115,7 @@ extension ChangeGroup.Item {
 struct ChangelogPage: Codable, Sendable {
     let values: [ChangeGroup]
     let isLast: Bool?
+    let total: Int?
 }
 
 /// The issue's history as Jira keeps it, newest first, in a window of its own like the Bin.

@@ -1016,7 +1016,7 @@ struct PageKeys: NSViewRepresentable {
         spinner.isHidden = true
         sv.addSubview(spinner)
         sv.contentView.postsBoundsChangedNotifications = true
-        let watch = { (name: Notification.Name, object: Any, then: @escaping @MainActor (PullToRefresh) -> Void) in
+        let watch = { [weak self] (name: Notification.Name, object: Any, then: @escaping @MainActor (PullToRefresh) -> Void) in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { if let self { then(self) } }
             }
