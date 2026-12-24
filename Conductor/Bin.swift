@@ -182,9 +182,61 @@ final class Bin {
         }
     }
 
-    private func save() {
-        try? FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(items).write(to: Self.file, options: .atomic)
+    private let writer = BinWriter(file: file)
+
+    private init() {
+        // Quitting writes what is still waiting, before the app goes.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [writer] _ in writer.flush() }
+    }
+
+    private func save() { writer.save(items) }
+}
+
+/// Writes the Bin's list off the main thread. Changes close together, as in a bulk status update, are one write
+/// of the newest list instead of one per change.
+final class BinWriter: @unchecked Sendable {
+    let file: URL
+    private let delay: TimeInterval
+    private let queue = DispatchQueue(label: "org.evgenii.conductor.bin", qos: .utility)
+    /// Guards `pending` and `scheduled`.
+    private let lock = NSLock()
+    private var pending: [BinItem]?
+    private var scheduled = false
+
+    init(file: URL, delay: TimeInterval = 0.3) {
+        self.file = file
+        self.delay = delay
+    }
+
+    /// Takes the list to write; a later call before the write replaces it.
+    func save(_ items: [BinItem]) {
+        let schedule = lock.withLock {
+            pending = items
+            defer { scheduled = true }
+            return !scheduled
+        }
+        guard schedule else { return }
+        // The system must not kill the app while a write waits.
+        ProcessInfo.processInfo.disableSuddenTermination()
+        queue.asyncAfter(deadline: .now() + delay) { self.write() }
+    }
+
+    /// Writes whatever is waiting, and returns when it is on disk.
+    func flush() { queue.sync { write() } }
+
+    private func write() {
+        let (items, wasScheduled) = lock.withLock {
+            defer { (pending, scheduled) = (nil, false) }
+            return (pending, scheduled)
+        }
+        if let items {
+            try? FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(items).write(to: file, options: .atomic)
+        }
+        if wasScheduled { ProcessInfo.processInfo.enableSuddenTermination() }
     }
 }
 

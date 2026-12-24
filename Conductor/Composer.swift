@@ -22,7 +22,7 @@ struct Composer: View {
     @State private var candidates: [JiraUser] = []
     @State private var query = ""
     @State private var preview = false
-    @State private var uploading = false
+    @State private var uploads = 0
     @State private var error: String?
     /// Row of the suggestion list the arrow keys point at.
     @State private var highlighted = 0
@@ -148,7 +148,7 @@ struct Composer: View {
                 .foregroundStyle(preview ? Color.accentColor : .secondary)
                 .help("Preview as Jira will show it")
                 .padding(.leading, 6)
-            if uploading { ProgressView().controlSize(.mini).padding(.leading, 6) }
+            if uploads > 0 { ProgressView().controlSize(.mini).padding(.leading, 6) }
             Spacer()
             actions
         }
@@ -334,14 +334,14 @@ struct Composer: View {
         return true
     }
 
-    private func pasteImage(_ image: (data: Data, name: String), _ upload: @escaping (Data, String) async throws -> URL)
+    private func pasteImage(_ image: PastedImage, _ upload: @escaping (Data, String) async throws -> URL)
     {
-        uploading = true
+        uploads += 1
         error = nil
         Task {
-            defer { uploading = false }
+            defer { uploads -= 1 }
             do {
-                let url = try await upload(image.data, image.name)
+                let url = try await upload(image.bytes(), image.name)
                 wrap("[\(image.name)](\(url.absoluteString))", "")
             } catch { self.error = String(localized: "Couldn't upload the image: \(error.localizedDescription)") }
         }
@@ -364,30 +364,52 @@ struct Composer: View {
 }
 
 /// An image on the general pasteboard with no text alongside, as PNG with a dated name.
-enum PastedImage {
-    /// Files copied in the Finder, read into memory with their own names.
-    @MainActor static func readFiles() -> [(data: Data, name: String)]? {
+struct PastedImage: Sendable {
+    enum Source: Sendable {
+        case file(URL)
+        case png(Data)
+        case tiff(Data)
+    }
+    let source: Source
+    let name: String
+
+    /// Snapshot pasteboard data while the event is ours. File reads and bitmap conversion
+    /// happen off the UI thread after the editor has shown the upload indicator.
+    @MainActor static func readFiles() -> [PastedImage]? {
         let urls =
             (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
                 as? [URL]) ?? []
-        let files = urls.compactMap { url -> (Data, String)? in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return (data, url.lastPathComponent)
-        }
-        return files.isEmpty ? nil : files
+        return urls.isEmpty ? nil : urls.map { PastedImage(source: .file($0), name: $0.lastPathComponent) }
     }
 
-    @MainActor static func read() -> (data: Data, name: String)? {
+    @MainActor static func read() -> PastedImage? {
         let pb = NSPasteboard.general
-        guard pb.string(forType: .string) == nil,
-            let image = (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first,
-            let tiff = image.tiffRepresentation,
-            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        else { return nil }
-        let f = DateFormatter()  // local time; POSIX so a forced 12-hour clock cannot rewrite the pattern
+        guard pb.string(forType: .string) == nil else { return nil }
+        let source: Source
+        if let png = pb.data(forType: .png) {
+            source = .png(png)
+        } else if let tiff = pb.data(forType: .tiff)
+            ?? (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first?.tiffRepresentation {
+            source = .tiff(tiff)
+        } else { return nil }
+        let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        return (png, String(localized: "Pasted image \(f.string(from: .now)).png"))
+        return PastedImage(source: source, name: String(localized: "Pasted image \(f.string(from: .now)).png"))
+    }
+
+    func bytes() async throws -> Data {
+        if case .png(let data) = source { return data }
+        return try await Task.detached(priority: .userInitiated) { [source] in
+            switch source {
+            case .file(let url): return try Data(contentsOf: url)
+            case .png(let data): return data
+            case .tiff(let data):
+                guard let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+                else { throw CocoaError(.fileReadCorruptFile) }
+                return png
+            }
+        }.value
     }
 }
 

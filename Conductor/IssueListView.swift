@@ -217,7 +217,7 @@ final class IssueListStore {
         await Task.detached(priority: .userInitiated) { ImageCache.warm(urls) }.value
         // Any change Jira makes moves `updated`: a row seen at the same one is already in Spotlight as it is.
         let changed = page.issues.filter { state.peek[$0.key]?.fields.updated != $0.fields.updated }
-        for issue in page.issues { state.peek[issue.key] = issue }
+        for issue in page.issues { state.rememberRow(issue) }
         state.warmTransitions(page.issues)
         if cache {
             if nextPageToken == nil, remembers { remember(page.issues, jql: jql, state: state) }
@@ -305,6 +305,14 @@ final class IssueListStore {
                 pages[id] = page
             }
         }
+    }
+
+    /// A closed window cannot start another page from a response that was already in flight.
+    func stopLoading() {
+        generation += 1
+        isLoading = false
+        isLoadingMore = false
+        endPending = false
     }
 
     /// Loads the filters: one account with pagination, or every account merged in the chosen order.
@@ -512,7 +520,7 @@ final class IssueListStore {
         for (st, name, read) in reads {
             guard let issues = await read.value else { continue }
             st.lists[name] = issues
-            for i in issues where st.peek[i.key] == nil { st.peek[i.key] = i }
+            for i in issues where st.peek[i.key] == nil { st.rememberRow(i) }
             out[st.id] = issues.map { ListRow(issue: $0, state: st) }
         }
         return out
@@ -571,7 +579,7 @@ final class IssueListStore {
     }
 
     private func fill(_ id: UUID, gen: Int, started: Date) async {
-        guard let start = pages[id] else { return }
+        guard gen == generation, let start = pages[id] else { return }
         if start.syncs { return await sync(id, gen: gen, started: started) }
         // A download an edit's reload took over goes on from its page, then catches up with what changed meanwhile.
         let resumed = start.since != nil && !start.full
@@ -601,7 +609,7 @@ final class IssueListStore {
     /// and for what changed while that pass ran), and by key the few it lists that neither has (an issue viewed on the
     /// web joins Recently Viewed unchanged). A failure leaves the rows as they are, for the next pass.
     private func sync(_ id: UUID, gen: Int, started: Date, extending: Bool = false) async {
-        guard let q = query, let p = pages[id], let since = p.since else { return }
+        guard gen == generation, let q = query, let p = pages[id], let since = p.since else { return }
         let st = p.state
         let minutes = Int(started.timeIntervalSince(since) / 60) + 5
         // A refresh keeps the reach of a list already read past the prefetch limit. After a restore
@@ -1147,6 +1155,7 @@ struct IssueListView: View {
                 "The current chips, search and sort order, under \(filters.account.flatMap(session.state)?.title ?? String(localized: "All Accounts")) in the sidebar."
             )
         }
+        .onDisappear { store.stopLoading() }
         .task(id: loadKey) {
             // Debounce typing; JQL is evaluated server-side. Only typing: a chip, ⌘R, a write or the periodic
             // reload over a list with search text waited the 350 ms too.

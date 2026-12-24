@@ -227,6 +227,7 @@ final class IssueTableRow: NSTableRowView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        guard box.frame != bounds else { return }
         box.frame = bounds
         host?.view.frame = bounds
         settle()
@@ -336,6 +337,8 @@ extension IssueTable {
             var summary = ""
             var updated: Date?
             var viewed: Date?
+            var created: Date?
+            var due: String?
             var crumb = false
             var depth = 0
             var folds = false
@@ -344,8 +347,9 @@ extension IssueTable {
             var row: ListRow?
 
             static func == (a: Self, b: Self) -> Bool {
-                (a.summary, a.updated, a.viewed, a.crumb, a.depth, a.folds)
-                    == (b.summary, b.updated, b.viewed, b.crumb, b.depth, b.folds)
+                a.due == b.due && a.created == b.created
+                    && (a.summary, a.updated, a.viewed, a.crumb, a.depth, a.folds)
+                        == (b.summary, b.updated, b.viewed, b.crumb, b.depth, b.folds)
             }
         }
 
@@ -471,7 +475,7 @@ extension IssueTable {
         nonisolated static func key(_ d: DisplayRow) -> RowKey {
             RowKey(
                 summary: d.row.issue.fields.summary, updated: d.row.issue.fields.updated,
-                viewed: d.row.issue.fields.lastViewed,
+                viewed: d.row.issue.fields.lastViewed, created: d.row.issue.fields.created, due: d.row.issue.fields.duedate,
                 crumb: d.depth == 0 && d.row.issue.fields.issuetype.isSubtask && d.row.issue.fields.parent != nil,
                 depth: d.depth, folds: !d.children.isEmpty, row: d.row)
         }

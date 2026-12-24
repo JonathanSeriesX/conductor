@@ -150,6 +150,21 @@ final class AccountState: Identifiable {
     /// Rows the lists and prefetches have seen, so an issue page can open with what the row already knows. Row-sized:
     /// descriptions, comments and work logs stay on disk, or every warmed issue would sit here whole.
     @ObservationIgnored var peek: [String: Issue] = [:]
+    /// Search previews are hints. Keep two prefetched lists' worth in memory per account
+    /// without sorting or traversing thousands of entries when another page arrives.
+    @ObservationIgnored private var peekKeys: [String] = []
+    @ObservationIgnored private var nextPeek = 0
+
+    func rememberRow(_ issue: Issue) {
+        guard peek.updateValue(issue, forKey: issue.key) == nil else { return }
+        if peekKeys.count < 10_000 {
+            peekKeys.append(issue.key)
+        } else {
+            peek[peekKeys[nextPeek]] = nil
+            peekKeys[nextPeek] = issue.key
+            nextPeek = (nextPeek + 1) % peekKeys.count
+        }
+    }
     /// First pages of lists by cache name ("list-<hash of JQL>"): the recent ones from disk at launch, then every
     /// one fetched, so a list opens with rows in its first frame instead of after a disk read.
     @ObservationIgnored var lists: [String: [Issue]] = [:]
@@ -328,7 +343,7 @@ final class AccountState: Identifiable {
         }
         for i in issues {
             DiskCache.saveAsync(i, account: account, name: "issue-\(i.key)")
-            peek[i.key] = i.rowSized
+            rememberRow(i.rowSized)
             // A thread that could not be completed is fetched again on the next pass.
             if i.isComplete || i.fields.comment == nil { prefetched[i.key] = i.fields.updated }
         }
@@ -405,7 +420,7 @@ final class AccountState: Identifiable {
         lists = c.lists
         listCounts = c.listCounts
         // The rows of the cached lists are what an issue page knows about its subtasks and links before the network.
-        for issues in lists.values { for i in issues where peek[i.key] == nil { peek[i.key] = i } }
+        for issues in lists.values { for i in issues where peek[i.key] == nil { rememberRow(i) } }
         starred = Set(projects.filter { $0.favourite == true }.map(\.key))
         // Edit screens are the biggest file by far (a megabyte on a busy site) and only an issue page reads them.
         let account = account
@@ -1314,25 +1329,48 @@ enum Palette {
 /// (the cached copy stays on screen and the sidebar says so); writes still report their error.
 @MainActor @Observable
 final class Connectivity {
-    static let shared = Connectivity()
-    /// Sites whose last request failed in transport. Per host, so one dead site cannot flap the flag
-    /// while another keeps answering.
+    nonisolated static let shared = Connectivity()
+    nonisolated init() {}
     private(set) var offlineHosts: Set<String> = []
     var isOffline: Bool { !offlineHosts.isEmpty }
-    /// When each site last answered. A request sent before then that fails in transport is old news: one that hung
-    /// through an outage timed out after the site was back, and flagged it offline again (CON-287).
-    @ObservationIgnored private var answered: [String: ContinuousClock.Instant] = [:]
 
-    // Written only on a real change: every reply reports, and each write, even of the same set, re-rendered the
-    // sidebar, several times per page load.
+    /// The common case is a response from an online host. Update its clock on the caller's
+    /// thread. Only a change of reachability needs to reach the main actor.
+    private struct Reply: Sendable {
+        var answered: ContinuousClock.Instant?
+        var offline = false
+    }
+    private nonisolated let replies = Mutex<[String: Reply]>([:])
+
     func report(_ error: any Error, host: String, sent: ContinuousClock.Instant = .now) {
-        if error.isOffline, !offlineHosts.contains(host), answered[host].map({ $0 < sent }) ?? true {
-            offlineHosts.insert(host)
+        guard error.isOffline else { return }
+        let failed = replies.withLock { sites in
+            // A request sent before the site answered again hung through an outage (CON-287).
+            if let last = sites[host]?.answered, last >= sent { return false }
+            sites[host, default: Reply()].offline = true
+            return true
+        }
+        if failed, !offlineHosts.contains(host) { offlineHosts.insert(host) }
+    }
+
+    private nonisolated func answered(_ host: String) -> Bool {
+        replies.withLock { sites in
+            let wasOffline = sites[host]?.offline == true
+            sites[host] = Reply(answered: .now)
+            return wasOffline
         }
     }
+
+    nonisolated func received(host: String) async {
+        if answered(host) { await clearIfOnline(host) }
+    }
+
     func reportSuccess(host: String) {
-        answered[host] = .now
-        if offlineHosts.contains(host) { offlineHosts.remove(host) }
+        if answered(host) { clearIfOnline(host) }
+    }
+
+    private func clearIfOnline(_ host: String) {
+        if replies.withLock({ $0[host]?.offline != true }) { offlineHosts.remove(host) }
     }
 }
 

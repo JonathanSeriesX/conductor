@@ -189,25 +189,28 @@ struct RemoteImage: View {
     }
 
     var body: some View {
-        Group {
-            if let image {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill).inactiveDim()
-            } else {
-                Image(systemName: placeholder).resizable().scaledToFit().padding(2).foregroundStyle(.tertiary)
+        if let image {
+            Image(nsImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill).inactiveDim()
+        } else if let url {
+            fallback.task(id: url) {
+                guard let client = session.client(for: url), let data = try? await client.data(for: url) else { return }
+                var decoded: NSImage?
+                // Rasterized off the main thread: a new icon's dozen bitmaps cost a page's scroll a frame.
+                if !fit { decoded = await Task.detached(priority: .userInitiated) { ImageCache.svg(data) }.value }
+                if decoded == nil { decoded = await DiskCache.decodeImage(data, maxPixels: 256) }
+                guard let img = decoded else { return }
+                DiskCache.saveImage(data, for: url)
+                ImageCache.shared.setObject(img, forKey: url as NSURL)
+                if !Task.isCancelled { loaded = (url, img) }
             }
+        } else {
+            fallback
         }
-        .task(id: url) {
-            guard let url, image == nil else { return }
-            guard let client = session.client(for: url), let data = try? await client.data(for: url) else { return }
-            var decoded: NSImage?
-            // Rasterized off the main thread: a new icon's dozen bitmaps cost a page's scroll a frame.
-            if !fit { decoded = await Task.detached(priority: .userInitiated) { ImageCache.svg(data) }.value }
-            if decoded == nil { decoded = await DiskCache.decodeImage(data, maxPixels: 256) }
-            guard let img = decoded else { return }
-            DiskCache.saveImage(data, for: url)
-            ImageCache.shared.setObject(img, forKey: url as NSURL)
-            if !Task.isCancelled { loaded = (url, img) }
-        }
+    }
+
+    /// Cached icons and rows without an icon never need a task when they enter the window.
+    private var fallback: some View {
+        Image(systemName: placeholder).resizable().scaledToFit().padding(2).foregroundStyle(.tertiary)
     }
 }
 
@@ -261,11 +264,28 @@ private struct InactiveDim: ViewModifier {
     let cal = Calendar.current
     let day = cal.startOfDay(for: date)
     let today = cal.startOfDay(for: .now)
+    // Many rows on a page share a day. Keep a bounded set of formatted labels, valid only
+    // for the same calendar, time zone, locale and local day.
+    let locale = Locale.current
+    if dayLabels.today != today || dayLabels.calendar != cal || dayLabels.locale != locale {
+        dayLabels = (today, cal, locale, [:])
+    }
+    if let label = dayLabels.labels[day] { return label }
     let days = cal.dateComponents([.day], from: today, to: day).day ?? 0
-    if days == 0 { return String(localized: "Today") }  // the formatter would say "Now"
-    if abs(days) > 1, abs(days) <= 13 { return relativeDayFormatter.localizedString(from: DateComponents(day: days)) }
-    return relativeDayFormatter.localizedString(for: day, relativeTo: today)
+    let label: String
+    if days == 0 { label = String(localized: "Today") }
+    else if abs(days) <= 13, abs(days) > 1 {
+        label = relativeDayFormatter.localizedString(from: DateComponents(day: days))
+    } else {
+        label = relativeDayFormatter.localizedString(for: day, relativeTo: today)
+    }
+    if dayLabels.labels.count >= 512 { dayLabels.labels.removeAll(keepingCapacity: true) }
+    dayLabels.labels[day] = label
+    return label
 }
+
+@MainActor private var dayLabels: (today: Date, calendar: Calendar, locale: Locale, labels: [Date: String]) =
+    (.distantPast, .current, .current, [:])
 
 /// When a comment, a change or a Bin entry was made: within today the minutes and hours ("3 hours ago"), on any other
 /// day `relativeDay`, so an age reads as the list row says it. `.relative(presentation: .named)` counts calendar weeks

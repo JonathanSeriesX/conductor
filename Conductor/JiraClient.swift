@@ -243,7 +243,7 @@ struct JiraClient: Sendable {
                 await Connectivity.shared.report(error, host: host, sent: sent)
                 throw error
             }
-            await Connectivity.shared.reportSuccess(host: host)
+            await Connectivity.shared.received(host: host)
             let http = resp as? HTTPURLResponse
             let status = http?.statusCode ?? 0
             // Server answers a token it no longer takes as an anonymous visitor: projects and lists came back empty,

@@ -90,3 +90,55 @@ extension ListPatchTests {
         XCTAssertEqual(field.cell?.truncatesLastVisibleLine, true)
     }
 }
+
+extension ListPatchTests {
+    /// A throwaway folder for one test, removed when it ends; the folder itself is left for the writer to make.
+    private func binFile() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(
+            path: "BinWriterTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir.appending(path: "items.json")
+    }
+
+    private func binItem(_ key: String) -> BinItem {
+        BinItem(id: UUID(), date: .now, accountID: nil, key: key, kind: .parent(nil))
+    }
+
+    private func savedKeys(_ file: URL) throws -> [String] {
+        try JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file)).map(\.key)
+    }
+
+    /// CON-330: a bulk status update's many saves are one write of the newest list, made off the caller's thread.
+    func testBinWritesCoalesceToTheNewestList() throws {
+        let file = binFile()
+        let writer = BinWriter(file: file, delay: 60)
+        var items: [BinItem] = []
+        for i in 0..<50 {
+            items.insert(binItem("QA-\(i)"), at: 0)
+            writer.save(items)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))  // nothing written per save
+        writer.flush()
+        XCTAssertEqual(try savedKeys(file), items.map(\.key))
+    }
+
+    /// CON-330: waiting saves are written on their own soon after, and a flush (as at quit) is on disk on return.
+    func testBinWriteLandsWithoutAFlushAndFlushIsDurable() throws {
+        let file = binFile()
+        let writer = BinWriter(file: file, delay: 0.05)
+        writer.save([binItem("QA-1")])
+        let landed = expectation(description: "written")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+            if FileManager.default.fileExists(atPath: file.path) { landed.fulfill() }  // before any flush
+        }
+        wait(for: [landed], timeout: 5)
+        XCTAssertEqual(try savedKeys(file), ["QA-1"])
+
+        writer.save([binItem("QA-2"), binItem("QA-1")])
+        writer.flush()
+        XCTAssertEqual(try savedKeys(file), ["QA-2", "QA-1"])
+        writer.save([])
+        writer.flush()
+        XCTAssertEqual(try savedKeys(file), [])
+    }
+}

@@ -2336,7 +2336,7 @@ struct IssueDetailView: View {
             return
         }
         guard let image = PastedImage.read() else { return }
-        run(ordered: false) { try await $0.uploadAttachment(key, data: image.data, filename: image.name) }
+        run(ordered: false) { try await $0.uploadAttachment(key, data: image.bytes(), filename: image.name) }
     }
 
     /// For composers: the pasted image becomes an attachment, and the draft links to it.

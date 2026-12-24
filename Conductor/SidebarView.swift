@@ -437,7 +437,9 @@ struct SidebarView: View {
                                 r.scale = scale
                                 return r.nsImage
                             } lift: { up in
-                                withAnimation { lifted = up ? st.id : nil }
+                                // The pointer already carries the account chip. Animating the fold
+                                // slides the rows of the next account over the departing ones.
+                                withoutAccountAnimation { lifted = up ? st.id : nil }
                             }
                         }
                     }
@@ -885,6 +887,14 @@ extension UTType {
     fileprivate static let conductorAccount = UTType(exportedAs: "org.evgenii.conductor.account")
 }
 
+/// A drag changes a whole section. AppKit otherwise draws moving headers over the rows
+/// of the other accounts on both lift and drop. Ordinary chevron clicks still animate.
+@MainActor private func withoutAccountAnimation(_ change: () -> Void) {
+    var transaction = Transaction(animation: nil)
+    transaction.disablesAnimations = true
+    withTransaction(transaction, change)
+}
+
 /// Where the account headers sit, to place a dragged account. A plain class: the frames change on every scroll, and
 /// the sidebar must not redraw for them.
 private final class DropFrames {
@@ -937,7 +947,7 @@ private struct AccountDrop: DropDelegate {
             let id = data.flatMap { UUID(uuidString: String(decoding: $0, as: UTF8.self)) }
             Task { @MainActor in
                 guard let from = session.states.firstIndex(where: { $0.id == id }) else { return }
-                withAnimation { session.moveAccounts(fromOffsets: [from], toOffset: to) }
+                withoutAccountAnimation { session.moveAccounts(fromOffsets: [from], toOffset: to) }
             }
         }
         return true
