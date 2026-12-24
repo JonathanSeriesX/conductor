@@ -94,6 +94,36 @@ enum DiskCache {
         queue.async { save(value, account: account, name: name, asOf: asOf) }
     }
 
+    /// The last whole list queued by one page. ListRow is immutable, so an unchanged row
+    /// usually costs only a pointer comparison, even in a list of thousands.
+    struct ListSnapshot: Sendable {
+        let rows: [ListRow]
+        let date: Date
+
+        /// On the cache queue, including the copy out of the list rows. Only advance the
+        /// date of our own last save: another window can replace the file, or Clear Cache remove it.
+        @discardableResult
+        func save(to url: URL, replacing previous: Self?) throws -> Bool {
+            let attributes: [FileAttributeKey: Any] = [.modificationDate: date]
+            if let previous, rows.count == previous.rows.count,
+                // URL.resourceValues can return the timestamp cached before the previous touch.
+                let stamp = try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date,
+                stamp == previous.date,
+                zip(rows, previous.rows).allSatisfy({ $0 === $1 || $0.issue == $1.issue })
+            {
+                try FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
+                return false
+            }
+            try JSONEncoder().encode(rows.map(\.issue)).write(to: url, options: .atomic)
+            try FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
+            return true
+        }
+
+        func saveAsync(account: Account, name: String, replacing previous: Self?) {
+            queue.async { _ = try? save(to: file(account, name), replacing: previous) }
+        }
+    }
+
     /// Every background write in order, so a quick second save of a file never lands before the first.
     private static let queue = DispatchQueue(label: "org.evgenii.conductor.cache", qos: .utility)
 

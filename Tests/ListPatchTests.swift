@@ -225,3 +225,33 @@ extension ListPatchTests {
         XCTAssertEqual(sv.contentView.bounds.minY, -sv.contentInsets.top, accuracy: 1)
     }
 }
+
+extension ListPatchTests {
+    @MainActor func testUnchangedWholeListTouchesOnlyItsOwnLastSave() throws {
+        let state = AccountState(account: Account(site: URL(string: "https://cache.invalid")!, email: "e", token: "t"))
+        func row(_ n: Int, summary: String = "row") throws -> ListRow {
+            let json = #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"\#(summary)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            return ListRow(issue: try JSONDecoder().decode(Issue.self, from: Data(json.utf8)), state: state)
+        }
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        typealias Snapshot = DiskCache.ListSnapshot
+        let date = Date(timeIntervalSinceReferenceDate: 820_000_000.5)
+        let (one, two) = try (row(1), row(2))
+        let first = Snapshot(rows: [one, two], date: date)
+        XCTAssertTrue(try first.save(to: url, replacing: nil))
+        let next = Snapshot(rows: [try row(1), two], date: date + 5)
+        XCTAssertFalse(try next.save(to: url, replacing: first))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date, next.date)
+        let edited = Snapshot(rows: [try row(1, summary: "edited"), two], date: date + 10)
+        XCTAssertTrue(try edited.save(to: url, replacing: next))
+        let reordered = Snapshot(rows: edited.rows.reversed(), date: date + 15)
+        XCTAssertTrue(try reordered.save(to: url, replacing: edited))
+        // A different window replaced our copy. A match with our last save no longer suffices.
+        let back = Snapshot(rows: next.rows, date: date + 20)
+        XCTAssertTrue(try back.save(to: url, replacing: next))
+        XCTAssertEqual(try JSONDecoder().decode([Issue].self, from: Data(contentsOf: url)), [one.issue, two.issue])
+        try FileManager.default.removeItem(at: url)
+        XCTAssertTrue(try back.save(to: url, replacing: back))
+    }
+}

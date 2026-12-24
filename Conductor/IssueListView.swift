@@ -131,6 +131,15 @@ final class IssueListStore {
         /// The rows are current from then on: when the download or the sync that brought them started, or the date
         /// of the whole list on disk. Nil before a download has started.
         var since: Date?
+        private var saved: DiskCache.ListSnapshot?
+
+        @MainActor mutating func saveWhole(_ name: String) {
+            guard let since, !state.writes.hasPending else { return }
+            let next = DiskCache.ListSnapshot(rows: rows, date: since)
+            next.saveAsync(account: state.account, name: name, replacing: saved)
+            saved = next
+        }
+
         init(state: AccountState, rows: [ListRow], more: Bool? = nil, full: Bool = false, since: Date? = nil) {
             (self.state, self.rows, self.more, self.full, self.since) =
                 (state, rows, more ?? (rows.count >= 50), full, since)
@@ -237,23 +246,21 @@ final class IssueListStore {
     /// short, so the rows arrive together and nothing is added under them a moment later. The first page of a
     /// list of parts is cached whole, under the list's own query.
     static func pageWorth(
-        _ parts: [String], whole jql: String, part: Int, token: String?, state: AccountState, cache: Bool,
+        _ parts: [String], part: Int, token: String?, state: AccountState, cache: Bool,
         size: Int = 50
     ) async throws -> (issues: [Issue], part: Int, token: String?) {
-        let first = part == 0 && token == nil
         var (issues, part, token) = ([Issue](), part, token)
         while true {
             // A part's own first page is not a list anyone opens: only the whole is cached, below.
             let page = try await fetch(
                 jql: parts[part], state: state, nextPageToken: token, cache: cache, size: size,
-                remembers: parts.count == 1)
+                remembers: false)
             issues += page.issues
             token = page.isLast == true ? nil : page.nextPageToken
             guard token == nil, part + 1 < parts.count else { break }
             part += 1
             if issues.count >= size { break }
         }
-        if cache, parts.count > 1, first { remember(issues, jql: jql, state: state) }
         return (issues, part, token)
     }
 
@@ -597,10 +604,7 @@ final class IssueListStore {
         p.full = true
         pages[id] = p
         show(merged())
-        if q.cache, p.fetched > 50, !p.state.writes.hasPending {
-            DiskCache.saveAsync(
-                p.rows.map(\.issue), account: p.state.account, name: Self.wholeName(q.jql), asOf: p.since)
-        }
+        if q.cache, p.fetched > 50 { pages[id]!.saveWhole(Self.wholeName(q.jql)) }
         if resumed, p.syncs { await sync(id, gen: gen, started: started) }
     }
 
@@ -655,7 +659,7 @@ final class IssueListStore {
         pages[id]!.since = started
         show(merged(), animated: true)
         guard q.cache, !st.writes.hasPending, versions == st.writes.versions else { return }
-        DiskCache.saveAsync(rows.map(\.issue), account: st.account, name: Self.wholeName(q.jql), asOf: started)
+        pages[id]!.saveWhole(Self.wholeName(q.jql))
         Self.remember(rows.prefix(50).map(\.issue), jql: q.jql, state: st)
     }
 
@@ -883,16 +887,20 @@ final class IssueListStore {
     /// first page, else the page after the last one fetched.
     private func fetchPage(_ id: UUID, gen: Int, first: Bool = false, size: Int = 50, shows: Bool = true) async throws {
         guard let q = query, let p = pages[id] else { return }
+        let writes = p.state.writes
+        let versions = writes.versions
         let page = try await Self.pageWorth(
-            q.parts, whole: q.jql, part: first ? 0 : p.part, token: first ? nil : p.token, state: p.state,
+            q.parts, part: first ? 0 : p.part, token: first ? nil : p.token, state: p.state,
             cache: q.cache, size: size)
         // The rows as they are now: the whole list from disk can have landed under them meanwhile.
         guard gen == generation, let now = pages[id] else { return }
-        let new = page.issues.map { issue in
-            var value = issue
-            p.state.writes.overlay(&value)
-            return ListRow(issue: value, state: p.state)
+        if first, q.cache, versions == writes.versions {
+            Self.remember(page.issues, jql: q.jql, state: p.state)
         }
+        // Keep a write accepted during the request, even if the answer predates it.
+        let current = versions == writes.versions ? [] : now.rows.map(\.issue)
+        let new = writes.reconcile(page.issues, since: versions, current: current)
+            .map { ListRow(issue: $0, state: p.state) }
         let more = page.token != nil || page.part + 1 < q.parts.count
         if first, more, !now.full, now.fetched > new.count {
             // A download under way (an edit reloaded the list): the top is fresh at once, and the download goes on
