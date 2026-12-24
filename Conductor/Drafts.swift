@@ -57,7 +57,18 @@ final class Drafts {
         init(_ d: CreateDraft) { (request, title) = (d.request, String(d.summary.prefix(60))) }
     }
     private(set) var createTitles: [Title] = []
-    init() { createTitles = creates.map(Title.init) }
+    private let issueWriter = SnapshotWriter<[IssueTarget: IssueDraft]>(defaultsKey: "issueDrafts")
+    private let createWriter = SnapshotWriter<[CreateDraft]>(defaultsKey: "createDrafts")
+
+    private init() {
+        createTitles = creates.map(Title.init)
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [issueWriter, createWriter] _ in
+            issueWriter.flush()
+            createWriter.flush()
+        }
+    }
 
     subscript(target: IssueTarget) -> IssueDraft { issues[target] ?? IssueDraft() }
 
@@ -65,13 +76,18 @@ final class Drafts {
         var d = self[target]
         change(&d)
         issues[target] = d.isEmpty ? nil : d
-        Self.save(issues, "issueDrafts")
+        issueWriter.save(issues)
     }
 
     func set(_ d: CreateDraft) {
-        creates.removeAll { $0.id == d.id }
-        creates.insert(d, at: 0)
-        Self.save(creates, "createDrafts")
+        // Publish the replacement once. Removing and reinserting it rebuilt the
+        // File menu twice per keystroke, even when only the description changed.
+        if creates.first?.id == d.id {
+            creates[0] = d
+        } else {
+            creates = [d] + creates.filter { $0.id != d.id }
+        }
+        createWriter.save(creates)
     }
 
     func removeCreate(_ id: UUID) {
@@ -79,14 +95,11 @@ final class Drafts {
         // defaults and had the File menu, which reads `creates`, rebuild itself a few times per window (CON-244).
         guard creates.contains(where: { $0.id == id }) else { return }
         creates.removeAll { $0.id == id }
-        Self.save(creates, "createDrafts")
+        createWriter.save(creates)
     }
 
     private static func load<T: Decodable>(_ key: String) -> T? {
         UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
-    private static func save(_ value: some Encodable, _ key: String) {
-        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key)
-    }
 }

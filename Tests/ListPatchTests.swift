@@ -109,10 +109,32 @@ extension ListPatchTests {
         try JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file)).map(\.key)
     }
 
+    func testClosingAfterRapidDraftChangesPersistsOnlyTheLastEdit() throws {
+        let key = "test-drafts-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        let writer = SnapshotWriter<[IssueTarget: IssueDraft]>(defaultsKey: key)
+        var draft = IssueDraft()
+        draft.description = String(repeating: "abc🙂", count: 8000)
+        for i in 1...70 {
+            draft.comment = "Edit \(i)"
+            writer.save([target: draft])
+        }
+        writer.flush()
+        func saved() throws -> [IssueTarget: IssueDraft] {
+            try JSONDecoder().decode(
+                [IssueTarget: IssueDraft].self, from: XCTUnwrap(UserDefaults.standard.data(forKey: key)))
+        }
+        XCTAssertEqual(try saved(), [target: draft])
+        writer.save([:])
+        writer.flush()
+        XCTAssertTrue(try saved().isEmpty)
+    }
+
     /// CON-330: a bulk status update's many saves are one write of the newest list, made off the caller's thread.
     func testBinWritesCoalesceToTheNewestList() throws {
         let file = binFile()
-        let writer = BinWriter(file: file, delay: 60)
+        let writer = SnapshotWriter<[BinItem]>(file: file, delay: 60)
         var items: [BinItem] = []
         for i in 0..<50 {
             items.insert(binItem("QA-\(i)"), at: 0)
@@ -126,7 +148,7 @@ extension ListPatchTests {
     /// CON-330: waiting saves are written on their own soon after, and a flush (as at quit) is on disk on return.
     func testBinWriteLandsWithoutAFlushAndFlushIsDurable() throws {
         let file = binFile()
-        let writer = BinWriter(file: file, delay: 0.05)
+        let writer = SnapshotWriter<[BinItem]>(file: file, delay: 0.05)
         writer.save([binItem("QA-1")])
         let landed = expectation(description: "written")
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {

@@ -182,7 +182,7 @@ final class Bin {
         }
     }
 
-    private let writer = BinWriter(file: file)
+    private let writer = SnapshotWriter<[BinItem]>(file: file)
 
     private init() {
         // Quitting writes what is still waiting, before the app goes.
@@ -194,24 +194,33 @@ final class Bin {
     private func save() { writer.save(items) }
 }
 
-/// Writes the Bin's list off the main thread. Changes close together, as in a bulk status update, are one write
-/// of the newest list instead of one per change.
-final class BinWriter: @unchecked Sendable {
-    let file: URL
+/// Encodes the newest snapshot on the disk queue. Bulk Bin changes and edits arriving
+/// while an earlier save is writing each replace the queued snapshot.
+final class SnapshotWriter<Value: Encodable & Sendable>: @unchecked Sendable {
+    private let persist: @Sendable (Data) throws -> Void
     private let delay: TimeInterval
-    private let queue = DispatchQueue(label: "org.evgenii.conductor.bin", qos: .utility)
+    private let queue = DispatchQueue(label: "org.evgenii.conductor.snapshot", qos: .utility)
     /// Guards `pending` and `scheduled`.
     private let lock = NSLock()
-    private var pending: [BinItem]?
+    private var pending: Value?
     private var scheduled = false
 
     init(file: URL, delay: TimeInterval = 0.3) {
-        self.file = file
         self.delay = delay
+        persist = { data in
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        }
     }
 
-    /// Takes the list to write; a later call before the write replaces it.
-    func save(_ items: [BinItem]) {
+    init(defaultsKey key: String, delay: TimeInterval = 0) {
+        self.delay = delay
+        persist = { UserDefaults.standard.set($0, forKey: key) }
+    }
+
+    /// A later call before the write replaces the queued value.
+    func save(_ items: Value) {
         let schedule = lock.withLock {
             pending = items
             defer { scheduled = true }
@@ -231,11 +240,7 @@ final class BinWriter: @unchecked Sendable {
             defer { (pending, scheduled) = (nil, false) }
             return (pending, scheduled)
         }
-        if let items {
-            try? FileManager.default.createDirectory(
-                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(items).write(to: file, options: .atomic)
-        }
+        if let items { try? persist(JSONEncoder().encode(items)) }
         if wasScheduled { ProcessInfo.processInfo.enableSuddenTermination() }
     }
 }
