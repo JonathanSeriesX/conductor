@@ -555,7 +555,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Szacowanie: %@"
+            "value" : "Oszacowanie: %@"
           }
         },
         "pt-BR" : {
@@ -895,7 +895,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ erfasst"
+            "value" : "%@ protokolliert"
           }
         },
         "es" : {
@@ -907,7 +907,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ enregistré"
+            "value" : "%@ consigné"
           }
         },
         "hi" : {
@@ -949,7 +949,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Зарегистрировано: %@"
+            "value" : "Записано: %@"
           }
         },
         "tr" : {
@@ -1655,7 +1655,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ zum Erfassen"
+            "value" : "%@ zum Protokollieren"
           }
         },
         "es" : {
@@ -1667,7 +1667,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ pour enregistrer"
+            "value" : "%@ pour consigner"
           }
         },
         "hi" : {
@@ -1709,7 +1709,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ — зарегистрировать"
+            "value" : "%@ — записать"
           }
         },
         "tr" : {
@@ -1958,13 +1958,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ para dejar de seguir"
+            "value" : "%@ para dejar de observar"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ pour ne plus suivre"
+            "value" : "%@ pour ne plus observer"
           }
         },
         "hi" : {
@@ -1976,7 +1976,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ per non seguire più"
+            "value" : "%@ per non osservare più"
           }
         },
         "ja" : {
@@ -1988,7 +1988,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 주시 중지"
+            "value" : "%@ 지켜보기 중단"
           }
         },
         "pl" : {
@@ -2000,13 +2000,13 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ para deixar de observar"
+            "value" : "%@ para deixar de seguir"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ — не следить"
+            "value" : "%@ — прекратить наблюдение"
           }
         },
         "tr" : {
@@ -2053,13 +2053,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ para seguir"
+            "value" : "%@ para observar"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ pour suivre"
+            "value" : "%@ pour observer"
           }
         },
         "hi" : {
@@ -2071,7 +2071,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ per seguire"
+            "value" : "%@ per osservare"
           }
         },
         "ja" : {
@@ -2083,7 +2083,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 주시"
+            "value" : "%@ 지켜보기"
           }
         },
         "pl" : {
@@ -2095,13 +2095,13 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ para observar"
+            "value" : "%@ para seguir"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ — следить"
+            "value" : "%@ — наблюдать"
           }
         },
         "tr" : {
@@ -2195,13 +2195,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld Account"
+                  "value" : "%lld Konto"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld Accounts"
+                  "value" : "%lld Konten"
                 }
               }
             }
@@ -3856,7 +3856,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld명 주시 중"
+                  "value" : "%lld명 지켜보는 중"
                 }
               }
             }
@@ -4826,7 +4826,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account"
+            "value" : "Konto"
           }
         },
         "es" : {
@@ -4920,7 +4920,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Accounts"
+            "value" : "Konten"
           }
         },
         "es" : {
@@ -4974,7 +4974,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Учётные записи"
+            "value" : "Аккаунты"
           }
         },
         "tr" : {
@@ -5582,7 +5582,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account hinzufügen"
+            "value" : "Konto hinzufügen"
           }
         },
         "es" : {
@@ -5676,7 +5676,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account hinzufügen …"
+            "value" : "Konto hinzufügen …"
           }
         },
         "es" : {
@@ -5730,7 +5730,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Добавить учётную запись…"
+            "value" : "Добавить аккаунт…"
           }
         },
         "tr" : {
@@ -6146,7 +6146,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Alle Accounts"
+            "value" : "Alle Konten"
           }
         },
         "es" : {
@@ -6240,7 +6240,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Alle Accounts"
+            "value" : "Alle Konten"
           }
         },
         "es" : {
@@ -6434,13 +6434,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cualquier asignado"
+            "value" : "Cualquier persona asignada"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tous les responsables"
+            "value" : "Toutes les personnes assignées"
           }
         },
         "hi" : {
@@ -6640,7 +6640,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Qualsiasi reporter"
+            "value" : "Qualsiasi richiedente"
           }
         },
         "ja" : {
@@ -6658,7 +6658,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dowolny zgłaszający"
+            "value" : "Dowolna osoba zgłaszająca"
           }
         },
         "pt-BR" : {
@@ -7099,7 +7099,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "M’assigner"
+            "value" : "Me l’affecter"
           }
         },
         "hi" : {
@@ -7193,7 +7193,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "M’assigner"
+            "value" : "Me l’affecter"
           }
         },
         "hi" : {
@@ -7287,7 +7287,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Assigner…"
+            "value" : "Attribuer…"
           }
         },
         "hi" : {
@@ -7569,7 +7569,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Responsable"
+            "value" : "Personne assignée"
           }
         },
         "hi" : {
@@ -13681,7 +13681,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gilt für Vorgänge, die Ihnen zugewiesen sind, die Sie gemeldet haben oder die Sie beobachten – in allen Accounts."
+            "value" : "Gilt für Vorgänge, die Ihnen zugewiesen sind, die Sie erstellt haben oder die Sie beobachten – in allen Konten."
           }
         },
         "es" : {
@@ -13717,7 +13717,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "모든 계정에서 내가 담당하거나 보고했거나 주시 중인 이슈가 대상입니다."
+            "value" : "모든 계정에서 내가 담당하거나 보고했거나 지켜보는 이슈가 대상입니다."
           }
         },
         "pl" : {
@@ -13907,7 +13907,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Jira 프로필에서 개인 액세스 토큰 만들기"
+            "value" : "Jira 프로필에서 개인용 액세스 토큰 만들기"
           }
         },
         "pl" : {
@@ -15685,7 +15685,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fatto"
+            "value" : "Completato"
           }
         },
         "ja" : {
@@ -15888,13 +15888,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Vorgänge für %lld Account werden geladen …"
+                  "value" : "Vorgänge für %lld Konto werden geladen …"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Vorgänge für %lld Accounts werden geladen …"
+                  "value" : "Vorgänge für %lld Konten werden geladen …"
                 }
               }
             }
@@ -16596,7 +16596,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "termin wykonania"
+            "value" : "termin"
           }
         },
         "pt-BR" : {
@@ -16690,7 +16690,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Termin wykonania"
+            "value" : "Termin"
           }
         },
         "pt-BR" : {
@@ -18366,7 +18366,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Versioni correzione"
+            "value" : "Versioni di correzione"
           }
         },
         "ja" : {
@@ -19306,7 +19306,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nascondi i ticket in Fatto per impostazione predefinita"
+            "value" : "Nascondi i ticket in Completato per impostazione predefinita"
           }
         },
         "ja" : {
@@ -20078,7 +20078,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Version corrective"
+            "value" : "Version corrigée"
           }
         },
         "hi" : {
@@ -20114,13 +20114,13 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Versão de correção"
+            "value" : "Versão corrigida"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Версия исправления"
+            "value" : "Исправить в версии"
           }
         },
         "tr" : {
@@ -20173,7 +20173,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vínculo"
+            "value" : "Enlace"
           }
         },
         "fr" : {
@@ -20203,7 +20203,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "링크"
+            "value" : "연결"
           }
         },
         "pl" : {
@@ -20280,7 +20280,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Estimation initiale"
+            "value" : "Estimation originale"
           }
         },
         "hi" : {
@@ -20310,7 +20310,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pierwotne szacowanie"
+            "value" : "Pierwotne oszacowanie"
           }
         },
         "pt-BR" : {
@@ -20340,7 +20340,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原始估算"
+            "value" : "初始预估"
           }
         },
         "zh-Hant" : {
@@ -20375,7 +20375,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Estimación restante"
+            "value" : "Trabajo restante estimado"
           }
         },
         "fr" : {
@@ -20399,7 +20399,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "残り見積もり"
+            "value" : "残余見積"
           }
         },
         "ko" : {
@@ -20411,19 +20411,19 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pozostałe szacowanie"
+            "value" : "Pozostałe oszacowanie"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Estimativa restante"
+            "value" : "Estimativa de trabalho restante"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Оставшаяся оценка"
+            "value" : "Оценка остатка"
           }
         },
         "tr" : {
@@ -20441,7 +20441,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "剩余估算"
+            "value" : "剩余估计量"
           }
         },
         "zh-Hant" : {
@@ -20565,7 +20565,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aufgewendete Zeit"
+            "value" : "Benötigte Zeit"
           }
         },
         "en" : {
@@ -20577,13 +20577,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tiempo invertido"
+            "value" : "Tiempo empleado"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Temps passé"
+            "value" : "Temps consacré"
           }
         },
         "hi" : {
@@ -20601,7 +20601,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "作業時間"
+            "value" : "消費時間"
           }
         },
         "ko" : {
@@ -20643,7 +20643,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "耗时"
+            "value" : "耗费时间"
           }
         },
         "zh-Hant" : {
@@ -20666,7 +20666,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erfasste Arbeit"
+            "value" : "Protokollierte Arbeit"
           }
         },
         "en" : {
@@ -20684,7 +20684,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Travail enregistré"
+            "value" : "Travail consigné"
           }
         },
         "hi" : {
@@ -21273,7 +21273,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "개인 액세스 토큰이 유효하지 않습니다."
+            "value" : "개인용 액세스 토큰이 유효하지 않습니다."
           }
         },
         "pl" : {
@@ -22654,7 +22654,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zuletzt angesehen"
+            "value" : "Zuletzt angezeigt"
           }
         },
         "es" : {
@@ -22666,7 +22666,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dernière consultation"
+            "value" : "Dernier affichage"
           }
         },
         "hi" : {
@@ -22684,7 +22684,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最終表示"
+            "value" : "最終閲覧日"
           }
         },
         "ko" : {
@@ -22942,7 +22942,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vincular"
+            "value" : "Enlazar"
           }
         },
         "fr" : {
@@ -22972,7 +22972,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "링크"
+            "value" : "연결"
           }
         },
         "pl" : {
@@ -23130,7 +23130,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vincular %@"
+            "value" : "Enlazar %@"
           }
         },
         "fr" : {
@@ -23260,7 +23260,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@과(와) %2$@ 간의 링크"
+            "value" : "%1$@과(와) %2$@ 간의 연결"
           }
         },
         "pl" : {
@@ -23324,7 +23324,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vincular incidencia (⇧⌘L)"
+            "value" : "Enlazar incidencia (⇧⌘L)"
           }
         },
         "fr" : {
@@ -23418,7 +23418,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vincular incidencia…"
+            "value" : "Enlazar incidencia…"
           }
         },
         "fr" : {
@@ -23512,7 +23512,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Incidencias vinculadas"
+            "value" : "Incidencias enlazadas"
           }
         },
         "fr" : {
@@ -23612,7 +23612,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enregistrer"
+            "value" : "Consigner"
           }
         },
         "hi" : {
@@ -23654,7 +23654,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Зарегистрировать"
+            "value" : "Записать"
           }
         },
         "tr" : {
@@ -23706,7 +23706,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enregistrer le travail"
+            "value" : "Consigner le travail"
           }
         },
         "hi" : {
@@ -23748,7 +23748,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Регистрация работы"
+            "value" : "Запись о работе"
           }
         },
         "tr" : {
@@ -23800,7 +23800,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enregistrer le travail (⌥⌘L)"
+            "value" : "Consigner le travail (⌥⌘L)"
           }
         },
         "hi" : {
@@ -23842,7 +23842,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Зарегистрировать работу (⌥⌘L)"
+            "value" : "Сделать запись о работе (⌥⌘L)"
           }
         },
         "tr" : {
@@ -23894,7 +23894,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enregistrer le travail…"
+            "value" : "Consigner le travail…"
           }
         },
         "hi" : {
@@ -23936,7 +23936,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Зарегистрировать работу…"
+            "value" : "Сделать запись о работе…"
           }
         },
         "tr" : {
@@ -23988,7 +23988,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "a enregistré %@"
+            "value" : "a consigné %@"
           }
         },
         "hi" : {
@@ -24030,7 +24030,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "зарегистрировано: %@"
+            "value" : "записано: %@"
           }
         },
         "tr" : {
@@ -25034,7 +25034,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "I nuovi elenchi partono dal filtro di stato Non completati; da lì puoi passare a Qualsiasi stato o Fatto."
+            "value" : "I nuovi elenchi partono dal filtro di stato Non completati; da lì puoi passare a Qualsiasi stato o Completato."
           }
         },
         "ja" : {
@@ -26718,7 +26718,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keine Arbeit erfasst"
+            "value" : "Keine Arbeit protokolliert"
           }
         },
         "es" : {
@@ -26730,7 +26730,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aucun travail enregistré"
+            "value" : "Aucun travail consigné"
           }
         },
         "hi" : {
@@ -26772,7 +26772,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Работа не зарегистрирована"
+            "value" : "Нет записей о работе"
           }
         },
         "tr" : {
@@ -29437,7 +29437,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "개인 액세스 토큰"
+            "value" : "개인용 액세스 토큰"
           }
         },
         "pl" : {
@@ -32034,7 +32034,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account entfernen"
+            "value" : "Konto entfernen"
           }
         },
         "es" : {
@@ -32134,7 +32134,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eliminar vínculo"
+            "value" : "Eliminar enlace"
           }
         },
         "fr" : {
@@ -32164,7 +32164,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "링크 제거"
+            "value" : "연결 제거"
           }
         },
         "pl" : {
@@ -32316,7 +32316,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account umbenennen"
+            "value" : "Konto umbenennen"
           }
         },
         "es" : {
@@ -32880,13 +32880,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Von mir gemeldet"
+            "value" : "Von mir erstellt"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Informadas por mí"
+            "value" : "Reportadas por mí"
           }
         },
         "fr" : {
@@ -32974,13 +32974,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Von mir gemeldet"
+            "value" : "Von mir erstellt"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Informadas por mí"
+            "value" : "Reportadas por mí"
           }
         },
         "fr" : {
@@ -33092,7 +33092,7 @@
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reporter"
+            "value" : "Richiedente"
           }
         },
         "ja" : {
@@ -33110,7 +33110,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zgłaszający"
+            "value" : "Osoba zgłaszająca"
           }
         },
         "pt-BR" : {
@@ -35741,7 +35741,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "개인 액세스 토큰으로 Jira Server 또는 Data Center에 로그인합니다."
+            "value" : "개인용 액세스 토큰으로 Jira Server 또는 Data Center에 로그인합니다."
           }
         },
         "pl" : {
@@ -37731,7 +37731,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Story Points"
+            "value" : "Punkty historyjki"
           }
         },
         "pt-BR" : {
@@ -38347,7 +38347,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Account dieses Boards ist nicht mehr angemeldet."
+            "value" : "Das Konto dieses Boards ist nicht mehr angemeldet."
           }
         },
         "es" : {
@@ -38441,7 +38441,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Account dieses Vorgangs ist nicht mehr angemeldet."
+            "value" : "Das Konto dieses Vorgangs ist nicht mehr angemeldet."
           }
         },
         "es" : {
@@ -38911,7 +38911,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dieser Account ist bereits angemeldet."
+            "value" : "Dieses Konto ist bereits angemeldet."
           }
         },
         "es" : {
@@ -39854,7 +39854,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aufgewendete Zeit, z. B. 1h 30m"
+            "value" : "Benötigte Zeit, z. B. 1h 30m"
           }
         },
         "es" : {
@@ -39866,7 +39866,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Temps passé, p. ex. 1h 30m"
+            "value" : "Temps consacré, p. ex. 1h 30m"
           }
         },
         "hi" : {
@@ -39884,7 +39884,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "費やした時間 (例: 1h 30m)"
+            "value" : "消費時間 (例: 1h 30m)"
           }
         },
         "ko" : {
@@ -39926,7 +39926,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "耗时，例如 1h 30m"
+            "value" : "耗费时间，例如 1h 30m"
           }
         },
         "zh-Hant" : {
@@ -39979,7 +39979,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "作業前"
+            "value" : "To Do"
           }
         },
         "ko" : {
@@ -40621,7 +40621,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Retirer le responsable"
+            "value" : "Retirer la personne assignée"
           }
         },
         "hi" : {
@@ -41210,7 +41210,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "주시 중지"
+            "value" : "지켜보기 중단"
           }
         },
         "pl" : {
@@ -41228,7 +41228,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не отслеживать"
+            "value" : "Прекратить наблюдение"
           }
         },
         "tr" : {
@@ -41586,7 +41586,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "개인 액세스 토큰 업데이트"
+            "value" : "개인용 액세스 토큰 업데이트"
           }
         },
         "pl" : {
@@ -41680,7 +41680,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "개인 액세스 토큰 업데이트…"
+            "value" : "개인용 액세스 토큰 업데이트…"
           }
         },
         "pl" : {
@@ -42340,7 +42340,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "주시"
+            "value" : "지켜보기"
           }
         },
         "pl" : {
@@ -42358,7 +42358,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Отслеживать"
+            "value" : "Наблюдать"
           }
         },
         "tr" : {
@@ -42434,7 +42434,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "주시자"
+            "value" : "지켜보는 사람"
           }
         },
         "pl" : {
@@ -42528,7 +42528,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "주시 중"
+            "value" : "지켜보는 중"
           }
         },
         "pl" : {
@@ -42546,7 +42546,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Отслеживаемые"
+            "value" : "Наблюдаемые"
           }
         },
         "tr" : {
@@ -42622,7 +42622,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "주시 중인 사용자. 오른쪽 클릭하여 주시 또는 주시 중지"
+            "value" : "지켜보는 사람. 오른쪽 클릭하여 지켜보기 또는 지켜보기 중단"
           }
         },
         "pl" : {
@@ -42640,7 +42640,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Кто отслеживает; правый клик, чтобы отслеживать или перестать"
+            "value" : "Кто наблюдает; правый клик, чтобы наблюдать или прекратить наблюдение"
           }
         },
         "tr" : {
