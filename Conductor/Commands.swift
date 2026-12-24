@@ -101,18 +101,25 @@ enum Shortcuts {
     @MainActor static func guardTyping() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             guard e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
-                let tv = e.window?.firstResponder as? NSTextView, let ch = e.charactersIgnoringModifiers?.first,
-                keys.contains(where: { $0.0 == ch })
+                let tv = e.window?.firstResponder as? NSTextView, isTyping(in: tv),
+                let ch = e.charactersIgnoringModifiers?.first, keys.contains(where: { $0.0 == ch })
             else { return e }
             tv.keyDown(with: e)
             return nil
         }
     }
 
+    /// Text is being written in `responder`: any text view but a description's or a comment's, which is only read
+    /// (clicked into, or selected to copy) and leaves the single keys theirs, as a click on a label does (CON-300).
+    /// A comment box stays a text view being written while it is greyed out, so its letters never become actions.
+    @MainActor static func isTyping(in responder: NSResponder?) -> Bool {
+        responder is NSTextView && !(responder is CommentTextView)
+    }
+
     /// Runs the key's action and swallows the event; hands back anything else, and everything while text is edited.
     @MainActor static func handle(_ e: NSEvent, issue: IssueActions?, session: Session) -> NSEvent? {
         guard e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
-            !(e.window?.firstResponder is NSTextView), let ch = e.charactersIgnoringModifiers?.first,
+            !isTyping(in: e.window?.firstResponder), let ch = e.charactersIgnoringModifiers?.first,
             let key = keys.first(where: { $0.0 == ch })?.1
         else { return e }
         switch key {

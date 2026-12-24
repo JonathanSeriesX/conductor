@@ -7,10 +7,76 @@ struct IssueTarget: Hashable, Codable, Sendable {
     let key: String
 }
 
+/// Shared by the preview, issue windows and selection menus of one account. Reserve the place in
+/// line in the event handler itself. Only overlapping issues wait, never a refresh or an upload.
+@MainActor final class IssueWrites {
+    private var tails: [String: (id: Int, task: Task<Void, Never>)] = [:]
+    private var sequence = 0
+    /// Loads on any page of this account can recognise an answer from before a successful write.
+    private var versions: [String: Int] = [:]
+    func version(_ key: String) -> Int { versions[key, default: 0] }
+    func committed(_ key: String) { versions[key, default: 0] += 1 }
+    func hasEdits(_ key: String) -> Bool { pending[key] != nil }
+
+    func enqueue<T: Sendable>(_ keys: [String], _ op: @escaping @MainActor () async -> T) -> Task<T, Never> {
+        let before = keys.compactMap { tails[$0]?.task }
+        sequence += 1
+        let id = sequence
+        let task = Task {
+            for earlier in before { await earlier.value }
+            let result = await op()
+            for key in keys where tails[key]?.id == id { tails[key] = nil }
+            return result
+        }
+        let tail = Task { _ = await task.value }
+        for key in keys { tails[key] = (id, tail) }
+        return task
+    }
+
+    /// The last acknowledged value per field, including nil. A → B → A can fail twice, or
+    /// the first A can fail while a newer A is still pending. Value equality alone can't tell.
+    typealias Patch = (inout Issue) -> Void
+    private struct Edit {
+        var confirmed: Patch
+        var latest: Patch
+        var count: Int
+    }
+    private var pending: [String: [PartialKeyPath<Issue>: Edit]] = [:]
+
+    func stage<T>(_ issue: Issue, _ field: WritableKeyPath<Issue, T>, _ value: T) -> (Bool) -> Patch? {
+        let key = issue.key
+        let old = issue[keyPath: field]
+        let apply: Patch = { $0[keyPath: field] = value }
+        var edit = pending[key]?[field] ?? Edit(
+            confirmed: { $0[keyPath: field] = old }, latest: apply, count: 0)
+        edit.latest = apply
+        edit.count += 1
+        pending[key, default: [:]][field] = edit
+        return { success in
+            guard var current = self.pending[key]?[field] else { return nil }
+            if success { current.confirmed = apply }
+            current.count -= 1
+            if current.count > 0 {
+                self.pending[key]?[field] = current
+                return nil
+            }
+            self.pending[key]?[field] = nil
+            if self.pending[key]?.isEmpty == true { self.pending[key] = nil }
+            return success ? nil : current.confirmed
+        }
+    }
+
+    func overlay(_ issue: inout Issue) {
+        guard let edits = pending[issue.key] else { return }
+        for edit in edits.values { edit.latest(&issue) }
+    }
+}
+
 /// Everything that belongs to one signed-in account. Every account stays live; there is no "current" one.
 @MainActor @Observable
 final class AccountState: Identifiable {
     nonisolated let id: UUID
+    let writes = IssueWrites()
     var client: JiraClient
     /// As its client signs in, so a new token (`Session.add`) reaches every window holding this state at once.
     var account: Account { client.account }

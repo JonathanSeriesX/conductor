@@ -55,17 +55,80 @@ final class IssueDetailRaceTests: XCTestCase {
 
     /// W pressed twice: the second write waits for the first, however slow that is (CON-310).
     @MainActor func testWritesRunInTheOrderTheyWereMade() async throws {
-        let s = try store()
+        let s = IssueWrites()
         let order = Mutex<[Int]>([])
-        let first = s.inOrder("QA-1") {
+        let first = s.enqueue(["QA-1"]) {
             try? await Task.sleep(for: .milliseconds(80))
             order.withLock { $0.append(1) }
         }
-        let second = s.inOrder("QA-1") { order.withLock { $0.append(2) } }
-        let third = s.inOrder("QA-1") { order.withLock { $0.append(3) } }
+        let second = s.enqueue(["QA-1"]) { order.withLock { $0.append(2) } }
+        let third = s.enqueue(["QA-1"]) { order.withLock { $0.append(3) } }
         // Another issue's write waits for none of them: the preview's store serves one issue after another.
-        let other = s.inOrder("QA-2") { order.withLock { $0.append(0) } }
+        let other = s.enqueue(["QA-2"]) { order.withLock { $0.append(0) } }
         _ = await (first.value, second.value, third.value, other.value)
         XCTAssertEqual(order.withLock { $0 }, [0, 1, 2, 3])
+    }
+}
+
+extension IssueDetailRaceTests {
+    @MainActor func testEveryOutcomeOfThreeRapidEditsKeepsLastSuccess() throws {
+        for mask in 0..<8 {
+            let writes = IssueWrites()
+            var issue = try XCTUnwrap(store().issue)
+            let edits = ["A", "B", "A"]
+            let finishes = edits.map { value in
+                let finish = writes.stage(issue, \.fields.summary, value)
+                issue.fields.summary = value
+                return finish
+            }
+            var expected = "Old"
+            for (i, finish) in finishes.enumerated() {
+                let success = mask & (1 << i) != 0
+                if success { expected = edits[i] }
+                finish(success)?(&issue)
+                XCTAssertEqual(issue.fields.summary, i == 2 ? expected : "A", "mask \(mask), step \(i)")
+            }
+            issue.fields.summary = "From Jira"
+            writes.overlay(&issue)
+            XCTAssertEqual(issue.fields.summary, "From Jira")
+        }
+    }
+
+    @MainActor func testRefreshDuringAssignUnassignPreservesNilAndRollback() throws {
+        let writes = IssueWrites()
+        var issue = try XCTUnwrap(store().issue)
+        let me = try JSONDecoder().decode(JiraUser.self, from: Data(#"{"accountId":"1","displayName":"Me"}"#.utf8))
+        let assign = writes.stage(issue, \.fields.assignee, me)
+        issue.fields.assignee = me
+        let unassign = writes.stage(issue, \.fields.assignee, nil)
+        issue.fields.assignee = nil
+        XCTAssertNil(assign(true))
+        issue.fields.assignee = me
+        issue.fields.summary = "Other field"
+        writes.overlay(&issue)
+        XCTAssertNil(issue.fields.assignee)
+        unassign(false)?(&issue)
+        XCTAssertEqual(issue.fields.assignee, me)
+        XCTAssertEqual(issue.fields.summary, "Other field")
+    }
+}
+
+extension IssueDetailRaceTests {
+    @MainActor func testCommentReceiptsUpdateOnceOnTheRightPage() throws {
+        let s = try store()
+        let c = Comment(
+            id: "1", author: nil, body: .document(markdown: "One"), created: .now, updated: .now, parentId: nil)
+        s.issue?.fields.comment = CommentPage(comments: [], total: 0)
+        s.receive(c, on: twin)
+        XCTAssertEqual(s.issue?.fields.comment?.total, 0)
+        s.receive(c, on: target)
+        s.receive(c, on: target)
+        XCTAssertEqual(s.issue?.fields.comment?.total, 1)
+        XCTAssertEqual(s.issue?.fields.comment?.comments, [c])
+        s.edited(c.id, body: .document(markdown: "Two"), on: target)
+        s.edited(c.id, body: nil, on: twin)
+        XCTAssertEqual(s.issue?.fields.comment?.comments.first?.body, .document(markdown: "Two"))
+        s.edited(c.id, body: nil, on: target)
+        XCTAssertEqual(s.issue?.fields.comment?.total, 0)
     }
 }

@@ -62,10 +62,8 @@ struct Composer: View {
         .onChange(of: text) {
             // An "@name" just before the caret drives the suggestion list; anything else dismisses it. A name just
             // accepted from the list (followed by its space) is complete and must not open the list again.
-            if let m = text[..<range.lowerBound].firstMatch(of: /@([\p{L}\p{N}][\p{L}\p{N} .'-]{0,30})$/),
-                !mentions.keys.contains(where: { String(m.1).hasPrefix($0 + " ") || String(m.1) == $0 })
-            {
-                query = String(m.1)
+            if let q = Self.mentionQuery(before: text[..<range.lowerBound], known: mentions.keys) {
+                query = q
             } else {
                 query = ""
                 candidates = []
@@ -81,6 +79,31 @@ struct Composer: View {
                 candidates = Array(found.filter { $0.active != false }.prefix(5))
             }
         }
+    }
+
+    /// The name typed after an "@" that ends `head` (the text before the caret), unless it is a name already accepted.
+    /// Only the last characters are searched: a match is at most 32 characters, so it starts within them, and the
+    /// same pattern run over the whole text before the caret scanned a 31 000-character description on every
+    /// keystroke (CON-315).
+    nonisolated static func mentionQuery(before head: Substring, known: some Sequence<String>) -> String? {
+        guard let m = head.suffix(64).firstMatch(of: /@([\p{L}\p{N}][\p{L}\p{N} .'-]{0,30})$/) else { return nil }
+        let name = String(m.1)
+        return known.contains(where: { name.hasPrefix($0 + " ") || name == $0 }) ? nil : name
+    }
+
+    /// The text the hidden sizing `Text` lays out. Past `maxHeight` the box stops growing, so a long text is cut after
+    /// enough lines to reach that height (each at least 10 pt in the body font): laying out all of a 31 000-character
+    /// description on every keystroke only to cap its height (CON-315). A text with too few line breaks is kept whole,
+    /// as its wrapped height depends on the width.
+    nonisolated static func sizingText(_ text: String, maxHeight: CGFloat) -> String {
+        let lines = Int(max(maxHeight, 0) / 10) + 1
+        var count = 0
+        for i in text.utf8.indices where text.utf8[i] == 0x0A {
+            count += 1
+            // After a line feed is always a character boundary, also in "\r\n".
+            if count == lines { return String(text[..<text.utf8.index(after: i)]) }
+        }
+        return text
     }
 
     private var suggestions: some View {
@@ -217,7 +240,7 @@ struct Composer: View {
         // A TextEditor inside a ScrollView sizes itself unpredictably, which left the bottom of the comment
         // box unreachable. A hidden Text with the same content sets the height; the editor is an overlay,
         // so it never takes part in layout. Past maxHeight the editor scrolls on its own.
-        Text(text.isEmpty ? " " : text).font(.body).padding(.horizontal, 5).padding(.vertical, 1)
+        Text(text.isEmpty ? " " : Self.sizingText(text, maxHeight: maxHeight)).font(.body).padding(.horizontal, 5).padding(.vertical, 1)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .frame(minHeight: minHeight, maxHeight: maxHeight)
             .fixedSize(horizontal: false, vertical: true)  // ignore whatever height the page proposes

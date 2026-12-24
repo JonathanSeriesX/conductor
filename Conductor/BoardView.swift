@@ -24,6 +24,8 @@ final class BoardStore {
     private var generation = 0
     /// The board pick that owns config, sprints, quick filters and the spinner; `generation` owns only the cards.
     private var boardGeneration = 0
+    /// The board the cards on screen came from: a board picked since still shows the last one's until its own land.
+    @ObservationIgnored private var cardsBoard: Int?
     private var state: AccountState?
     private var projectKey = ""
 
@@ -69,6 +71,36 @@ final class BoardStore {
         }
     }
 
+    /// Each column's cards from `list`, as `issues(in:from:fold:)` gives them, in one pass over the list: with lanes
+    /// it ran once per lane and column for the headers, again for the lane counts, the columns and the subtitle.
+    func columnIssues(from list: [Issue]? = nil, fold: Bool = false) -> [[Issue]] {
+        let columns = columns
+        var at: [String: [Int]] = [:]
+        for (n, c) in columns.enumerated() {
+            for s in Set(c.statuses.map(\.id)) { at[s, default: []].append(n) }
+        }
+        var out = Array(repeating: [Issue](), count: columns.count)
+        for i in list ?? issues {
+            guard let ns = at[moving[i.key] ?? i.fields.status.id] else { continue }
+            if fold, i.fields.issuetype.isSubtask, let p = i.fields.parent, keys.contains(p.key) { continue }
+            for n in ns { out[n].append(i) }
+        }
+        return out
+    }
+
+    /// The board as drawn, each lane with its cards per column: one lane of every card without swimlanes, where
+    /// subtasks fold into their parents as they do in Assignee lanes; Parent lanes draw them on their own.
+    func lanes(_ swimlanes: Swimlanes) -> [Swimlanes.Lane] {
+        guard swimlanes != .none else {
+            return [Swimlanes.Lane(id: "all", title: "", issues: issues, columns: columnIssues(fold: true))]
+        }
+        return swimlanes.lanes(issues).map { lane in
+            var lane = lane
+            lane.columns = columnIssues(from: lane.issues, fold: swimlanes != .parent)
+            return lane
+        }
+    }
+
     /// Last run's board, read on the spot rather than after a hop to another thread: a board window calls this
     /// as it appears, so its first frame has the columns and cards instead of a blank window.
     func restore(_ state: AccountState, project: String) {
@@ -87,6 +119,7 @@ final class BoardStore {
         sprint = snap.sprint
         quickFilters = snap.quickFilters
         issues = snap.issues
+        cardsBoard = snap.board?.id
     }
 
     func load(_ state: AccountState, project: String) async {
@@ -136,8 +169,17 @@ final class BoardStore {
             }
             await loadIssues(client)
         } catch {
-            if gen == boardGeneration, !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            guard gen == boardGeneration else { return }
+            dropOtherBoardsCards(board.id)
+            if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
         }
+    }
+
+    /// A board whose load failed must not go on showing the last board's cards under its name.
+    private func dropOtherBoardsCards(_ id: Int) {
+        guard cardsBoard != id, !issues.isEmpty else { return }
+        issues = []
+        cardsBoard = nil
     }
 
     /// Pages through the whole board, showing cards as each page lands.
@@ -154,8 +196,8 @@ final class BoardStore {
             guard gen == generation else { return }
             all = first.issues
             // The first page lands at once only while the board is empty; a refresh behind cards already on screen
-            // would otherwise shrink the board to its first page and grow it back.
-            if issues.isEmpty { issues = all }
+            // would otherwise shrink the board to its first page and grow it back. Another board's cards go at once.
+            if issues.isEmpty || cardsBoard != id { (issues, cardsBoard) = (all, id) }
             // The first page says how many there are, so the rest go out four at a time rather than one after
             // another: a sprint or quick filter picked on a 1,000-card board waited ten round trips for its cards.
             // ponytail: 2,000 cards at most; past that a board wants server-side filtering
@@ -180,26 +222,62 @@ final class BoardStore {
             }
             truncated = all.count >= 2000 && all.count < first.total
         } catch {
-            // The cards and the snapshot on disk stay as they were; a failed page must not empty them.
-            if gen == generation, !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            // The cards and the snapshot on disk stay as they were; a failed page must not empty them, unless they
+            // are another board's.
+            guard gen == generation else { return }
+            dropOtherBoardsCards(id)
+            if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
             return
         }
         if gen == generation {
-            issues = all
+            (issues, cardsBoard) = (all, id)
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
         }
     }
 
+    @ObservationIgnored private var refreshNumber = 0
+    @ObservationIgnored private var latestRefresh: [String: Int] = [:]
+
     /// Refetches the cards a write touched, in place; the rest of the board stays exactly where it was.
     func refresh(_ keys: [String], client: JiraClient) async {
         guard !keys.isEmpty else { return }
+        // A reload or another board picked since this went out owns the cards: an answer landing after it would put
+        // older copies back, or this board's under the next one's name.
+        let gen = generation
+        refreshNumber += 1
+        let number = refreshNumber
+        for key in keys { latestRefresh[key] = number }
+        defer {
+            for key in keys where latestRefresh[key] == number { latestRefresh[key] = nil }
+        }
+        // A search page holds 50 issues: a larger selection goes out in that many requests, together.
+        let chunks = stride(from: 0, to: keys.count, by: 50).map { Array(keys[$0..<min($0 + 50, keys.count)]) }
         do {
-            // ponytail: one page of 50; a selection larger than that refreshes its first 50 cards.
-            let fresh = try await client.search(jql: "key in (\(keys.joined(separator: ","))) ").issues
-            for f in fresh { if let i = issues.firstIndex(where: { $0.key == f.key }) { issues[i] = f } }
+            let fresh = try await withThrowingTaskGroup(of: [Issue].self) { group in
+                for chunk in chunks {
+                    group.addTask {
+                        try await client.search(jql: "key in (\(chunk.joined(separator: ","))) ", maxResults: 50).issues
+                    }
+                }
+                var got: [String: Issue] = [:]
+                for try await page in group { for f in page { got[f.key] = f } }
+                return got
+            }
+            guard gen == generation else { return }
+            // One write to the cards, not one a card: each went round every view reading them.
+            var updated = issues
+            for i in updated.indices where latestRefresh[updated[i].key] == number {
+                if var f = fresh[updated[i].key] {
+                    state?.writes.overlay(&f)
+                    updated[i] = f
+                }
+            }
+            issues = updated
             saveSnapshot()
-        } catch { if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription } }
+        } catch {
+            if gen == generation, !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     func toggle(_ filter: QuickFilter, client: JiraClient) async {
@@ -270,6 +348,8 @@ enum Swimlanes: String, CaseIterable {
         let id: String
         let title: String
         let issues: [Issue]
+        /// The lane's cards per board column, as drawn; filled by `BoardStore.lanes(_:)`.
+        var columns: [[Issue]] = []
     }
 
     /// Lanes in first-seen order, with the "nobody" lane last.
@@ -323,33 +403,32 @@ struct BoardView: View {
     private var state: AccountState? { session.state(target.accountID) }
 
     var body: some View {
+        // Laid out once a pass and shared by the columns, headers, lane titles and subtitle: each worked the lanes
+        // and columns out again, and the selection once per column (CON-314).
+        let laid = store.lanes(swimlanes)
+        let picked = selected
         ScrollView(.horizontal) {
             if swimlanes == .none {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(store.columns) { column in
+                    ForEach(Array(zip(store.columns, laid.first?.columns ?? [])), id: \.0.id) { column, issues in
                         BoardColumn(
-                            column: column, issues: store.issues(in: column, fold: true), selection: selection,
-                            selected: selected, select: select, onDrop: drop(column), write: write, patch: patch)
+                            column: column, issues: issues, selection: selection,
+                            selected: picked, select: select, onDrop: drop(column), write: write, patch: patch)
                     }
                 }
                 .padding(16)
             } else {
                 // Headers stay put; only the lanes scroll vertically, inside the sideways scroll.
                 VStack(alignment: .leading, spacing: 8) {
-                    let laneList = swimlanes.lanes(store.issues)
                     HStack(spacing: 12) {
-                        ForEach(store.columns) { column in
+                        ForEach(Array(store.columns.enumerated()), id: \.element.id) { n, column in
                             // Counted the way the lanes draw them, so the header agrees with the cards below it.
-                            BoardColumnHeader(
-                                column: column,
-                                count: laneList.reduce(0) {
-                                    $0 + store.issues(in: column, from: $1.issues, fold: swimlanes != .parent).count
-                                }
-                            ).frame(width: 280)
+                            BoardColumnHeader(column: column, count: laid.reduce(0) { $0 + $1.columns[n].count })
+                                .frame(width: 280)
                         }
                     }
                     .padding(.horizontal, 16).padding(.top, 16)
-                    ScrollView(.vertical) { lanes }
+                    ScrollView(.vertical) { lanes(laid, selected: picked) }
                 }
             }
         }
@@ -391,7 +470,7 @@ struct BoardView: View {
             }
         }
         .navigationTitle(store.board?.name ?? projectKey)
-        .navigationSubtitle(subtitle)
+        .navigationSubtitle(subtitle(laid))
         .toolbar(id: "board") {
             ToolbarItem(id: "boardPicker") {
                 // Setters, not onChange: only a user's pick reloads, not the store's own assignments.
@@ -476,21 +555,19 @@ struct BoardView: View {
     }
 
     /// A row of columns per lane; the headers sit above, outside the vertical scroll.
-    private var lanes: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ForEach(swimlanes.lanes(store.issues)) { lane in
+    /// Lazy, so only the lanes in sight are built: fifty Parent lanes of four columns each were all made on the
+    /// switch and laid out again while scrolling (CON-314).
+    private func lanes(_ laid: [Swimlanes.Lane], selected: [Issue]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(laid) { lane in
                 VStack(alignment: .leading, spacing: 8) {
-                    let drawn = store.columns.reduce(0) {
-                        $0 + store.issues(in: $1, from: lane.issues, fold: swimlanes != .parent).count
-                    }
+                    let drawn = lane.columns.reduce(0) { $0 + $1.count }
                     Text("\(lane.title)  ·  \(drawn)").font(.headline).lineLimit(1)
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(store.columns) { column in
+                        ForEach(Array(zip(store.columns, lane.columns)), id: \.0.id) { column, issues in
                             BoardColumn(
-                                column: column,
-                                issues: store.issues(in: column, from: lane.issues, fold: swimlanes != .parent),
-                                showsHeader: false, selection: selection, selected: selected, select: select,
-                                onDrop: drop(column), write: write, patch: patch)
+                                column: column, issues: issues, showsHeader: false, selection: selection,
+                                selected: selected, select: select, onDrop: drop(column), write: write, patch: patch)
                         }
                     }
                 }
@@ -556,29 +633,29 @@ struct BoardView: View {
     /// Changes the cards at once, ahead of Jira's answer, and the pages and list rows showing them in other windows
     /// with them; the refetch after the write confirms it.
     private func patch(_ keys: [String], _ change: @escaping (inout Issue) -> Void) {
-        for i in store.issues.indices where keys.contains(store.issues[i].key) { change(&store.issues[i]) }
+        let selected = Set(keys)
+        var cards = store.issues
+        for i in cards.indices where selected.contains(cards[i].key) { change(&cards[i]) }
+        store.issues = cards
         guard let st = state else { return }
         session.announce(Set(keys.map { IssueTarget(accountID: st.id, key: $0) }), change: change)
     }
 
     /// Runs a card menu's write, then refetches the touched cards so they show the result (or why there is none).
     private func write(_ keys: [String], _ op: @escaping @Sendable () async throws -> Void) {
-        guard let c = state?.client else { return }
-        Task {
+        guard let state else { return }
+        _ = state.writes.enqueue(keys) {
             do { try await op() } catch { store.error = error.localizedDescription }
-            keys.forEach(session.touched)
-            await store.refresh(keys, client: c)
+            keys.forEach { state.writes.committed($0); session.touched($0) }
+            Task { await store.refresh(keys, client: state.client) }
         }
     }
 
     /// The keys per column, top to bottom as drawn: lanes stack, so with lanes a column runs through all of them.
-    private var grid: [[String]] {
-        let lanes = swimlanes.lanes(store.issues)
-        return store.columns.map { column in
-            swimlanes == .none
-                ? store.issues(in: column, fold: true).map(\.key)
-                : lanes.flatMap { store.issues(in: column, from: $0.issues, fold: swimlanes != .parent).map(\.key) }
-        }
+    private var grid: [[String]] { Self.grid(store.lanes(swimlanes), columns: store.columns.count) }
+
+    static func grid(_ laid: [Swimlanes.Lane], columns: Int) -> [[String]] {
+        (0..<columns).map { n in laid.flatMap { $0.columns[n].map(\.key) } }
     }
 
     private func move(rows: Int = 0, columns: Int = 0) -> KeyPress.Result {
@@ -624,18 +701,8 @@ struct BoardView: View {
     }
 
     /// Cards drawn right now: with lanes, subtasks stand on their own; without, they fold into their parent.
-    private var cardCount: Int {
-        if swimlanes == .none { return store.columns.reduce(0) { $0 + store.issues(in: $1, fold: true).count } }
-        let laneList = swimlanes.lanes(store.issues)
-        return store.columns.reduce(0) { sum, column in
-            sum
-                + laneList.reduce(0) {
-                    $0 + store.issues(in: column, from: $1.issues, fold: swimlanes != .parent).count
-                }
-        }
-    }
-
-    private var subtitle: String {
+    private func subtitle(_ laid: [Swimlanes.Lane]) -> String {
+        let cardCount = laid.reduce(0) { $0 + $1.columns.reduce(0) { $0 + $1.count } }
         var s = issues(cardCount)
         if store.truncated { s = String(localized: "\(s) (first 2000)") }
         if let sp = store.sprint { s = sp.name + " · " + s }

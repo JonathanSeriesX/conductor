@@ -151,6 +151,15 @@ private struct HostedEditor: View {
             self.attachments = attachments
         }
         if comments != source || newestFirst != self.newestFirst {
+            // Edited bodies keep their id. Invalidate their measurements, and release text from
+            // issues left behind when the same preview is used for another page.
+            if !strings.isEmpty {
+                let current = Dictionary(comments.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                for (id, cached) in strings where current[id] != cached.comment {
+                    strings[id] = nil
+                    heights[id] = nil
+                }
+            }
             source = comments
             self.newestFirst = newestFirst
             let threads = Comment.threads(comments, newestFirst: newestFirst)
@@ -178,6 +187,10 @@ private struct HostedEditor: View {
             if let v = editorHost?.view, v.superview !== self { addSubview(v) }
         }
         guard changed || editorHeight != editorWas else { return }
+        // Comments that come after the first (the issue brings its newest 100, the pages before them land later)
+        // and text rebuilt for new files are measured off the scroll too: the idle pass that ran as the thread
+        // appeared had finished, and they were measured as they scrolled in, each a frame late (CON-262).
+        if width > 0, window != nil { scheduleIdle() }
         recomputeTops()
         invalidateIntrinsicContentSize()
         needsLayout = true
@@ -247,7 +260,7 @@ private struct HostedEditor: View {
         if n > 0 { estimate = sum / CGFloat(n) }
         let est = estimate
         var y: CGFloat = 0
-        tops = []
+        tops.removeAll(keepingCapacity: true)
         tops.reserveCapacity(comments.count)
         for (i, c) in comments.enumerated() {
             tops.append(y)
@@ -256,6 +269,15 @@ private struct HostedEditor: View {
         }
         total = max(0, y - Self.spacing)
     }
+
+    /// Whether row `i` has its height at the current width (the open editor's row needs none).
+    private func measured(_ i: Int) -> Bool {
+        let c = comments[i]
+        return c.id == editingID || heights[c.id]?.width == textWidth(i)
+    }
+
+    /// The rows still waiting for their height at the current width; for tests.
+    var unmeasured: Int { comments.indices.count { !measured($0) } }
 
     /// Measures row `i` at the current width if it has not been. True when its height changed.
     private func measure(_ i: Int) -> Bool {
@@ -270,7 +292,7 @@ private struct HostedEditor: View {
     }
 
     private func string(for c: Comment) -> NSAttributedString {
-        if let s = strings[c.id], s.comment == c { return s.text }
+        if let s = strings[c.id] { return s.text }
         let text = ADFAttributed.render(c.body, attachments: attachments) { [weak self] a in
             self?.image(for: a, in: c.id)
         }
@@ -315,21 +337,60 @@ private struct HostedEditor: View {
         }
     }
 
+    /// Of the rows still to measure, in ascending order, the place of the one to measure next: the first at or under
+    /// `anchor` (the window's top row), so the rows a scroll down reaches are ready before it does, and once those
+    /// are done the nearest above it. Measuring a row above the window moves the rows in it, so those go last.
+    nonisolated static func nextToMeasure(_ pending: [Int], anchor: Int) -> Int {
+        var lo = 0
+        var hi = pending.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if pending[mid] < anchor { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < pending.count ? lo : pending.count - 1
+    }
+
+    /// The first row in the scroll view's visible area.
+    private var windowTop: Int {
+        let vis = enclosingScrollView.map { convert($0.contentView.bounds, from: $0.contentView) } ?? visibleRect
+        return min(index(at: vis.minY), max(0, comments.count - 1))
+    }
+
     /// Measures the rows not yet measured at this width, a few milliseconds per turn of the run loop, so the
-    /// thread's height is exact soon after it shows without a stall. Restarted by a width change.
+    /// thread's height is exact soon after it shows without a stall. Restarted by a width change and new comments.
+    /// The rows under the window go first, and while the page scrolls it takes a millisecond a frame: in 3 ms
+    /// slices a millisecond apart, two slices fell in one 8 ms frame beside the scroll's own work, and a scroll
+    /// that overtook the pass measured each row in the frame it came into view (CON-262).
     private func scheduleIdle() {
         idle?.cancel()
         idle = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            var i = 0
+            var pending: [Int] = []
             var changed = false
-            while let self, !Task.isCancelled, self.window != nil, i < self.comments.count {
+            while let self, !Task.isCancelled, self.window != nil {
+                if pending.isEmpty { pending = self.comments.indices.filter { !self.measured($0) } }
+                guard !pending.isEmpty else { break }
+                let scrolling = CACurrentMediaTime() - self.scrolled < 0.1
+                let budget = scrolling ? 0.001 : 0.003
+                let anchor = self.windowTop
+                var under = false
                 let start = CACurrentMediaTime()
-                while i < self.comments.count, CACurrentMediaTime() - start < 0.003 {
-                    if self.measure(i) { changed = true }
-                    i += 1
+                repeat {
+                    let i = pending.remove(at: Self.nextToMeasure(pending, anchor: anchor))
+                    if i < self.comments.count, self.measure(i) {
+                        changed = true
+                        if i >= anchor { under = true }
+                    }
+                } while !pending.isEmpty && CACurrentMediaTime() - start < budget
+                // Rows under the window placed at their measured heights now, not at the end of the pass: their
+                // frames took the new height at once while their tops waited, and they overlapped as they scrolled
+                // in. Only the rows' places: the page hears of the height once, at the end.
+                if under {
+                    self.recomputeTops()
+                    self.needsLayout = true
                 }
-                if i < self.comments.count { try? await Task.sleep(for: .milliseconds(1)) }
+                if pending.isEmpty { break }
+                try? await Task.sleep(for: .milliseconds(scrolling ? 8 : 1))
             }
             guard let self, changed, !Task.isCancelled else { return }
             self.recomputeTops()
@@ -415,10 +476,14 @@ private struct HostedEditor: View {
         // Half a window above and below: responsive scrolling draws ahead of the main thread.
         let top = vis.minY - vis.height / 2
         let bottom = vis.maxY + vis.height / 2
+        // The rows in the window and above it are measured now (one measured later would move what is in view); those
+        // under it while the tick has had under 2 ms, and the rest on a later tick or by the idle pass. Opened on a
+        // thread or overtaking the idle pass, a scroll measured the whole half window under the view in one tick.
+        let start = CACurrentMediaTime()
         var changed = false
         var i = index(at: top)
         while i < comments.count, tops[i] < bottom {
-            if measure(i) { changed = true }
+            if tops[i] < vis.maxY || CACurrentMediaTime() - start < 0.002, measure(i) { changed = true }
             i += 1
         }
         if changed {
@@ -438,6 +503,11 @@ private struct HostedEditor: View {
             // A row still outside the window waits its turn: one per tick, since setting a row up lays out and
             // draws its text, and two heavy ones in one tick cost a frame.
             if shown[i] == nil, !frame.intersects(vis) {
+                // Not measured yet (the tick's time ran out): set up once it is, at its height, on its own tick.
+                if !measured(i) {
+                    i += 1
+                    continue
+                }
                 ahead += 1
                 if ahead > 1 {
                     i += 1
@@ -445,10 +515,16 @@ private struct HostedEditor: View {
                 }
             }
             keep.insert(i)
-            let row = shown[i] ?? dequeue()
-            shown[i] = row
+            let row: CommentRowView
+            if let existing = shown[i] {
+                row = existing
+            } else {
+                row = dequeue()
+                shown[i] = row
+            }
             configure(row, comments[i])
-            row.frame = frame
+            // Every row in the band was given its frame again on every tick of a scroll, unchanged.
+            if row.frame != frame { row.frame = frame }
             i += 1
         }
         for (i, row) in shown where !keep.contains(i) {

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @testable import Conductor
@@ -18,5 +19,74 @@ final class ListPatchTests: XCTestCase {
         store.rows = [ListRow(issue: issue, state: a), ListRow(issue: issue, state: b)]
         store.patch([IssueTarget(accountID: b.id, key: "ABC-12")]) { $0.fields.summary = "changed" }
         XCTAssertEqual(store.rows.map(\.issue.fields.summary), ["s", "changed"])
+    }
+
+    /// Flipping the order's direction keeps every row's measured height; another field, or the account tag, does not.
+    @MainActor func testSortDirectionFlipKeepsRowHeights() {
+        typealias C = IssueTable.Coordinator
+        let down = ListFilters.Sort(field: .updated, descending: true)
+        let up = ListFilters.Sort(field: .updated, descending: false)
+        XCTAssertEqual(C.layout(site: false, sort: down), C.layout(site: false, sort: up))
+        XCTAssertNotEqual(
+            C.layout(site: false, sort: down), C.layout(site: false, sort: .init(field: .due, descending: true)))
+        XCTAssertNotEqual(C.layout(site: false, sort: down), C.layout(site: true, sort: down))
+    }
+
+    /// A direction flip on a long list is the whole list reversed: past the move limit, it goes in at once.
+    func testReversedLongListGoesInAtOnce() {
+        let rows = (0..<500).map { "a|QA-\($0)" }
+        XCTAssertNil(IssueTable.Coordinator.steps(from: rows, to: rows.reversed(), moves: 100))
+    }
+
+    /// CON-303: an issue edited far down sorts to the top in one move, and its row leaves its place in sight with
+    /// neither a fade nor a slide, so nothing of it shows over or under its neighbours during the glide.
+    func testFarMoveLeavesWithoutFadeOrSlide() {
+        var rows = (0..<110).map { "a|QA-\($0)" }
+        let old = rows
+        rows.insert(rows.remove(at: 55), at: 0)
+        XCTAssertEqual(IssueTable.Coordinator.steps(from: old, to: rows, moves: 100), [.move(55, 0)])
+        let leaving = IssueTable.Coordinator.leaving([.effectFade, .slideUp])
+        XCTAssertFalse(leaving.contains(.effectFade))
+        XCTAssertFalse(leaving.contains(.slideUp))
+        XCTAssertEqual(leaving, [])
+    }
+}
+extension ListPatchTests {
+
+    /// CON-304: Escape that closed the Recent Searches strip is the strip's, however recent; the app's own presses
+    /// and clicks just before still leave the field as it is.
+    func testStripClosedByEscapeIsNotTheAppsOwn() {
+        XCTAssertFalse(IssueListView.stripClosedByOwnEvent(.keyDown, keyCode: 53, inStrip: false, age: 0.01))
+        XCTAssertFalse(IssueListView.stripClosedByOwnEvent(.keyDown, keyCode: 53, inStrip: true, age: 0.01))
+        XCTAssertTrue(IssueListView.stripClosedByOwnEvent(.keyDown, keyCode: 36, inStrip: false, age: 0.01))  // ↩
+        XCTAssertTrue(IssueListView.stripClosedByOwnEvent(.leftMouseDown, keyCode: nil, inStrip: false, age: 0.1))
+        XCTAssertTrue(IssueListView.stripClosedByOwnEvent(.leftMouseUp, keyCode: nil, inStrip: true, age: 5))
+        XCTAssertFalse(IssueListView.stripClosedByOwnEvent(.keyDown, keyCode: 0, inStrip: false, age: 1))
+        XCTAssertFalse(IssueListView.stripClosedByOwnEvent(.keyUp, keyCode: nil, inStrip: false, age: 0.01))
+    }
+
+    /// CON-313: the strip is fed only while the search field's editor has the keyboard.
+    @MainActor func testSearchFieldEditingNeedsTheSearchFieldsEditor() {
+        let editor = NSTextView()
+        editor.isFieldEditor = true
+        XCTAssertFalse(IssueListView.searchFieldEditing(nil))
+        XCTAssertFalse(IssueListView.searchFieldEditing(NSTableView()))
+        XCTAssertFalse(IssueListView.searchFieldEditing(editor))  // no field: another editor, or none
+        final class Field: NSSearchField, NSTextViewDelegate {}
+        let field = Field()
+        editor.delegate = field
+        XCTAssertTrue(IssueListView.searchFieldEditing(editor))
+        editor.isFieldEditor = false
+        XCTAssertFalse(IssueListView.searchFieldEditing(editor))
+    }
+
+    /// CON-270: the search prompt ends in "…" instead of being clipped mid-word.
+    @MainActor func testSearchPromptTruncatesAtTheTail() {
+        final class Field: NSSearchField, NSTextViewDelegate {}
+        let field = Field()
+        field.placeholderString = "Search, JQL, or paste a Jira link"
+        SearchFieldTruncation.truncateTail(field)
+        XCTAssertEqual(field.cell?.lineBreakMode, .byTruncatingTail)
+        XCTAssertEqual(field.cell?.truncatesLastVisibleLine, true)
     }
 }

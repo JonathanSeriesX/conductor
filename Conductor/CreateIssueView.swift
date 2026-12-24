@@ -474,6 +474,8 @@ struct CreateIssueView: View {
         .frame(width: 640)
         .background(Backdrop())
         .background(NoCloseFade())
+        // Off the other New Issue windows and clear of the Dock, also once a clone has grown it (CON-306).
+        .background(ScreenFit())
         .writingToolsBehavior(.disabled)  // macOS 27 pins a Siri button beside every text view otherwise
         .navigationTitle(title)
         // Signed out of every account, with or without a draft: there is nothing to create an issue in.

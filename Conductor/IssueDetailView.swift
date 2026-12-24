@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// What the cached branch of `IssueDetailStore.load` puts in place for one issue.
 struct PageSeed: Sendable {
     let target: IssueTarget
-    let issue: Issue
+    var issue: Issue
     let children: [Issue]
     let related: [String: Issue]
     let editMeta: EditMeta?
@@ -187,6 +187,9 @@ final class IssueDetailStore {
 
     func load(_ state: AccountState, key: String, full: Bool = true) async {
         LaunchProbe.tick("detail.load")
+        revision += 1
+        let read = revision
+        let version = state.writes.version(key)
         let client = state.client
         var pending: Task<Issue, Error>?
         var gathers = false
@@ -194,7 +197,8 @@ final class IssueDetailStore {
             remember()  // the page this one leaves
             self.key = key
             account = state.id
-            if let seed = Self.recent.last(where: { $0.target == IssueTarget(accountID: state.id, key: key) }) {
+            if var seed = Self.recent.last(where: { $0.target == IssueTarget(accountID: state.id, key: key) }) {
+                state.writes.overlay(&seed.issue)
                 show(seed)
                 (error, gone, allLabels) = (nil, false, [])
             } else {
@@ -240,7 +244,11 @@ final class IssueDetailStore {
                 list = await state.cachedSprints(project: project)  // never Jira: the fresh list comes after
                 guard holds(state, key) else { return }
             }
-            issue = shown
+            issue = shown.map { value in
+                var value = value
+                state.writes.overlay(&value)
+                return value
+            }
             displayed = IssueTarget(accountID: state.id, key: key)
             editMeta = meta
             transitions = shown.flatMap { state.transitionsByWorkflow[AccountState.workflowKey($0)] } ?? []
@@ -268,8 +276,12 @@ final class IssueDetailStore {
             let (sameIssue, sameMeta) = await Task.detached(priority: .userInitiated) {
                 (old == fresh, meta == nil || meta == oldMeta)
             }.value
-            guard holds(state, key) else { return }
-            if !sameIssue { issue = fresh }
+            guard holds(state, key), read == revision, version == state.writes.version(key) else { return }
+            if !sameIssue {
+                var next = fresh
+                state.writes.overlay(&next)
+                issue = next
+            }
             update(\.displayed, IssueTarget(accountID: state.id, key: key))  // a Refresh can land before the first load
             LaunchProbe.once("issue.fresh")
             DiskCache.saveAsync(fresh, account: state.account, name: "issue-\(key)")
@@ -287,10 +299,10 @@ final class IssueDetailStore {
                 if let list = await types { update(\.linkTypes, list) }
                 prefetchRelated(state)
             }
-            if holds(state, key) { remember() }  // as Jira has it now, for a preview that goes before its next issue
+            if holds(state, key), !state.writes.hasEdits(key) { remember() }  // as Jira has it now, for a preview that goes before its next issue
             if let meta { await state.learnEditMeta(meta, of: fresh) }
         } catch {
-            guard holds(state, key) else { return }
+            guard holds(state, key), read == revision, version == state.writes.version(key) else { return }
             if (error as? JiraError)?.status == 404 {
                 gone = true
                 issue = nil
@@ -311,6 +323,23 @@ final class IssueDetailStore {
             if let now, holds(state, key) { update(\.allLabels, now) }
             if let list = await fresh.value, holds(state, key) { update(\.allLabels, list) }
         }
+    }
+
+    /// Use the POST receipt immediately, even when a long thread will take several requests to reload.
+    func receive(_ comment: Comment, on target: IssueTarget) {
+        guard displayed == target, let page = issue?.fields.comment, page.total == page.comments.count,
+            !page.comments.contains(where: { $0.id == comment.id })
+        else { return }
+        issue?.fields.comment = CommentPage(comments: page.comments + [comment], total: page.total + 1)
+    }
+
+    func edited(_ id: String, body: ADFNode?, on target: IssueTarget) {
+        guard displayed == target, let page = issue?.fields.comment,
+            let i = page.comments.firstIndex(where: { $0.id == id })
+        else { return }
+        var comments = page.comments
+        if let body { comments[i].body = body } else { comments.remove(at: i) }
+        issue?.fields.comment = CommentPage(comments: comments, total: max(0, page.total - (body == nil ? 1 : 0)))
     }
 
     /// Takes a change announced from elsewhere (a card moved on a board) before this page's own reload.
@@ -392,56 +421,42 @@ final class IssueDetailStore {
         return found
     }
 
-    /// Each issue's last write from this page, ended or not.
-    private var lastWrite: [String: Task<Void, Never>] = [:]
-    /// Each issue's ordered writes still out, and the issues a write changed with no refresh since.
-    private var writesOut: [String: Int] = [:]
-    private var unrefreshed: Set<String> = []
+    /// Only the latest load can publish its reply. Writes across windows use the account’s version.
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var outstanding: [IssueTarget: Int] = [:]
+    @ObservationIgnored private var changed: Set<IssueTarget> = []
 
-    /// Runs `op` once every write to `key` made before it has ended, so an issue's writes reach Jira in the order
-    /// they were made. Two out at once could land either way round: W pressed twice sends "watch" and "stop
-    /// watching", and applied in the other order Jira kept the issue watched while the page showed it unwatched
-    /// (CON-310). Not a file going up or coming down (`perform`'s `ordered`): it changes no field, and a large one
-    /// held every write made after it.
-    func inOrder<T: Sendable>(_ key: String, _ op: @escaping @Sendable () async -> T) -> Task<T, Never> {
-        let before = lastWrite[key]
-        let task = Task {
-            await before?.value
-            return await op()
-        }
-        lastWrite[key] = Task { _ = await task.value }
-        return task
-    }
-
-    /// Runs a write, then refreshes only what a write can change: the issue, its transitions and editmeta.
-    /// False when the write failed, so the caller can keep the user's draft.
-    @discardableResult
     func perform(
         _ state: AccountState, key: String, ordered: Bool = true,
+        finish: @escaping @MainActor (Bool) -> Void = { _ in },
+        refresh: @escaping @MainActor () -> Void,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
-    ) async -> Bool {
-        working += 1
-        defer { working -= 1 }
+    ) -> Task<Bool, Never> {
+        let target = IssueTarget(accountID: state.id, key: key)
         let client = state.client
-        let write: @Sendable () async -> Error? = {
-            do { try await op(client) } catch { return error }
-            return nil
+        working += 1
+        if ordered { outstanding[target, default: 0] += 1 }
+        let write: @MainActor () async -> Bool = {
+            let ok: Bool
+            do {
+                try await op(client)
+                state.writes.committed(key)
+                self.changed.insert(target)
+                ok = true
+            } catch {
+                if !error.isCancelled { self.error = error.localizedDescription }
+                ok = false
+            }
+            finish(ok)
+            self.working -= 1
+            if ordered { self.outstanding[target, default: 1] -= 1 }
+            if self.outstanding[target, default: 0] == 0 {
+                self.outstanding[target] = nil
+                if self.changed.remove(target) != nil { refresh() }
+            }
+            return ok
         }
-        if ordered { writesOut[key, default: 0] += 1 }
-        let failure = ordered ? await inOrder(key, write).value : await write()
-        if ordered { writesOut[key, default: 1] -= 1 }
-        if let failure {
-            if !failure.isCancelled { error = failure.localizedDescription }
-        } else {
-            unrefreshed.insert(key)
-        }
-        // One refresh for a run of writes, after the last one, failed or not: an earlier write's could be answered
-        // between two writes, and showed the issue as it was before the second (the eye flicked back), or after
-        // the last one's, and left it so.
-        guard writesOut[key, default: 0] == 0, unrefreshed.remove(key) != nil else { return failure == nil }
-        // The page may show another issue by now: refreshing this one would put its body under that key.
-        if holds(state, key) { await load(state, key: key, full: false) }
-        return failure == nil
+        return ordered ? state.writes.enqueue([key], write) : Task { await write() }
     }
 }
 
@@ -560,7 +575,7 @@ struct IssueDetailView: View {
     @AppStorage("commentsNewestFirst") private var newestFirst = true
     /// Refresh Issue is loading: the Refresh button spins meanwhile.
     @State private var refreshing = false
-    /// The load this page's own write would trigger: `perform` has refreshed the issue already.
+    /// Skip the full reload when a write has already scheduled a lighter refresh.
     @State private var ownLoad = ""
     @Environment(\.scenePhase) private var scenePhase
 
@@ -1183,7 +1198,7 @@ struct IssueDetailView: View {
                     Button("No Sprint") { setSprint(nil) }
                     ForEach(store.sprints) { s in
                         Button {
-                            setSprint(s.id)
+                            setSprint(s)
                         } label: {
                             if s.id == issue.activeSprint?.id {
                                 Label(s.name, systemImage: "checkmark")
@@ -1238,9 +1253,11 @@ struct IssueDetailView: View {
         if let pf = store.pointsField(jira?.client) {
             field("Story Points") {
                 Menu {
-                    Button("None") { run { try await $0.editIssue(key, fields: [pf: .null]) } }
+                    Button("None") { set(\.points, nil) { try await $0.editIssue(key, fields: [pf: .null]) } }
                     ForEach([0, 0.5, 1, 2, 3, 5, 8, 13, 21], id: \.self) { (n: Double) in
-                        Button(n.formatted()) { run { try await $0.editIssue(key, fields: [pf: .number(n)]) } }
+                        Button(n.formatted()) {
+                            set(\.points, n) { try await $0.editIssue(key, fields: [pf: .number(n)]) }
+                        }
                     }
                 } label: {
                     Text(issue.points?.formatted() ?? String(localized: "None")).foregroundStyle(
@@ -1667,12 +1684,21 @@ struct IssueDetailView: View {
         return img
     }
 
+    private func postComment(_ doc: ADFNode, parent: String? = nil) async -> Bool {
+        let target = target
+        let store = store
+        return await run { client in
+            guard let comment = try await client.addComment(target.key, body: doc, parentId: parent) else { return }
+            await store.receive(comment, on: target)
+        }.value
+    }
+
     private func commentComposer() -> some View {
         CommentComposer(
-            target: target, disabled: store.isWorking || editingCommentID != nil, focusRequest: commentRequest,
+            target: target, disabled: !live || editingCommentID != nil, focusRequest: commentRequest,
             uploadImage: uploadPasted, focus: $commentFocused
         ) { doc in
-            await run { try await $0.addComment(key, body: doc) }.value
+            await postComment(doc)
         }
         .pageTarget(PageTarget.composer, in: pageReveal)
     }
@@ -1868,9 +1894,9 @@ struct IssueDetailView: View {
         // I and W toggle from the store, so each shows its change at once: a second press then reads the first one's
         // outcome, not the issue from before it, and sends the opposite write rather than the same one again.
         case .assignToMe:
-            let me = jira.me
+            guard let me = jira.me else { return }
             let to =
-                IssueActions.isMine(assignee: store.issue?.fields.assignee?.accountId, me: me?.accountId) ? nil : me
+                IssueActions.isMine(assignee: store.issue?.fields.assignee?.accountId, me: me.accountId) ? nil : me
             optimistic(\.assignee, to) { try await $0.assign(key, to: to?.accountId) }
         case .changeStatus: reveal(.status, .middle) { showStatus = true }
         case .changePriority: reveal(.priority, .middle) { showPriority = true }
@@ -1931,37 +1957,49 @@ struct IssueDetailView: View {
         }
     }
 
-    /// The task resolves to whether the write succeeded, so editors can keep a draft that failed to save.
+    /// Return as soon as Jira accepts the write. A subsequent refresh must not hold up the editor.
     @discardableResult
     private func run(
-        ordered: Bool = true, _ op: @escaping @Sendable (JiraClient) async throws -> Void
+        ordered: Bool = true, finish: @escaping @MainActor (Bool) -> Void = { _ in },
+        _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
-        // Every write comes through here. While the page shows another issue, what the write was built from is that
-        // issue's: refused, as a failure, so editors keep their drafts.
         guard let jira, live else { return Task { false } }
         let key = key
-        return Task {
-            let ok = await store.perform(jira, key: key, ordered: ordered, op)
-            if ok {
-                ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
-                session.touched(key)
+        return store.perform(jira, key: key, ordered: ordered, finish: finish, refresh: {
+            ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
+            session.touched(key)
+            Task {
+                if store.holds(jira, key) { await store.load(jira, key: key, full: false) }
             }
-            return ok
-        }
+        }, op)
     }
 
-    /// Shows `value` in `field` at once and writes it; the page waits for nobody. A failed write takes back that
-    /// field alone (see `undo`): putting the whole issue back undid a later edit that had succeeded.
     @discardableResult
-    private func optimistic<T: Equatable>(
+    private func optimistic<T>(
         _ field: WritableKeyPath<Issue.Fields, T>, _ value: T,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
-        guard live, let old = store.issue?.fields[keyPath: field] else { return Task { false } }
-        store.issue?.fields[keyPath: field] = value
-        let task = run(op)
-        Task { if !(await task.value) { store.undo(field, value, to: old, on: target) } }
-        return task
+        let root: WritableKeyPath<Issue, Issue.Fields> = \.fields
+        return set(root.appending(path: field), value, op)
+    }
+
+    @discardableResult
+    private func set<T>(
+        _ field: WritableKeyPath<Issue, T>, _ value: T,
+        _ op: @escaping @Sendable (JiraClient) async throws -> Void
+    ) -> Task<Bool, Never> {
+        guard live, let issue = store.issue, let jira else { return Task { false } }
+        let finish = jira.writes.stage(issue, field, value)
+        store.issue?[keyPath: field] = value
+        session.announce([target], change: { $0[keyPath: field] = value })
+        return run(finish: { ok in
+            guard let rollback = finish(ok) else { return }
+            if store.displayed == target, var issue = store.issue {
+                rollback(&issue)
+                store.issue = issue
+            }
+            session.announce([target], change: rollback)
+        }, op)
     }
 
     private func transition(_ id: String) {
@@ -1980,7 +2018,13 @@ struct IssueDetailView: View {
         let old = store.issue?.fields.parent?.key
         let subtask = store.issue?.fields.issuetype.isSubtask == true
         let account = target.accountID
-        run {
+        let parent = new.map { key in
+            let cached = jira?.peek[key]
+            let fields = cached?.fields
+            return IssueRef(id: cached?.id ?? key, key: key, fields: .init(
+                summary: fields?.summary ?? "", status: fields?.status, issuetype: fields?.issuetype))
+        }
+        optimistic(\.parent, parent) {
             try await $0.editIssue(key, fields: $0.parentFields(new, subtask: subtask))
             await Bin.shared.put(.parent(old), account: account, key: key)
         }
@@ -2063,14 +2107,15 @@ struct IssueDetailView: View {
     /// instead of dropping it. Empty or too long is dropped: there is no page left to complain on.
     private func commitSummary(of old: IssueTarget) {
         // The old issue's own account: the page may have moved to an issue of another one.
-        guard let client = session.state(old.accountID)?.client,
+        guard let state = session.state(old.accountID),
             let draft = summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty,
             draft.utf16.count <= 255, draft != store.issue?.fields.summary
         else { return }
         let key = old.key
-        Task {
+        _ = state.writes.enqueue([key]) {
             do {
-                try await client.editIssue(key, fields: ["summary": .string(draft)])
+                try await state.client.editIssue(key, fields: ["summary": .string(draft)])
+                state.writes.committed(key)
                 session.touched(key)
             } catch {
                 if !error.isCancelled { store.error = error.localizedDescription }
@@ -2146,9 +2191,12 @@ struct IssueDetailView: View {
         }
     }
 
-    private func setSprint(_ id: Int?) {
+    private func setSprint(_ selected: Sprint?) {
         guard let field = jira?.client.sprintField else { return }
-        run { try await $0.editIssue(key, fields: [field: id.map { .number(Double($0)) } ?? .null]) }
+        let id = selected?.id
+        set(\.sprints, selected.map { [$0] }) {
+            try await $0.editIssue(key, fields: [field: id.map { .number(Double($0)) } ?? .null])
+        }
     }
 
     private func beginCommentEdit(_ c: Comment) {
@@ -2183,9 +2231,9 @@ struct IssueDetailView: View {
         let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let doc = ADFNode.document(markdown: body, mentions: replyMentions)
+        let sent = replyDraft
         Task {
-            guard await run({ try await $0.addComment(key, body: doc, parentId: root) }).value, replyingTo == root
-            else { return }
+            guard await postComment(doc, parent: root), live, replyingTo == root, replyDraft == sent else { return }
             (replyDraft, replyMentions) = ("", [:])
             cancelReply()
         }
@@ -2197,6 +2245,7 @@ struct IssueDetailView: View {
         let account = target.accountID
         run {
             try await $0.deleteComment(key, id: c.id)
+            await store.edited(c.id, body: nil, on: target)
             await Bin.shared.put(.comment(c.body), account: account, key: key)
         }
     }
@@ -2208,7 +2257,10 @@ struct IssueDetailView: View {
         let doc = ADFNode.document(markdown: editDraft, mentions: editMentions)
         let (t, draft, mentions, original) = (target, editDraft, editMentions, editOriginal)
         Task {
-            let saved = await run { try await $0.updateComment(key, id: c.id, body: doc) }.value
+            let saved = await run { client in
+                try await client.updateComment(key, id: c.id, body: doc)
+                await store.edited(c.id, body: doc, on: t)
+            }.value
             // As a failed description save: an editor opened there since keeps its text.
             let open = Drafts.shared[t]
             guard !saved, open.editingComment == nil || open.edit == draft else { return }
@@ -2285,6 +2337,7 @@ struct CommentComposer: View {
     @State private var mentions: [String: String] = [:]
     /// The issue whose draft the box holds.
     @State private var loaded: IssueTarget?
+    @State private var sending: Set<IssueTarget> = []
 
     var body: some View {
         Composer(
@@ -2295,7 +2348,7 @@ struct CommentComposer: View {
                     .glassButton(prominent: true)
                     // Only while this box has focus: the description and comment editors share the shortcut.
                     .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled))
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled || sending.contains(target)))
         )
         .onChange(of: focusRequest) { focus.wrappedValue = true }
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
@@ -2317,10 +2370,11 @@ struct CommentComposer: View {
 
     private func post() {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
+        guard !body.isEmpty, !disabled, sending.insert(target).inserted else { return }
         let doc = ADFNode.document(markdown: body, mentions: mentions)
         let (t, sent) = (target, text)
         Task {
+            defer { sending.remove(t) }
             guard await send(doc) else { return }
             // Only the text sent goes, from its own issue: the box may hold another issue's draft by now, or more.
             if loaded == t, text == sent {

@@ -800,7 +800,11 @@ final class IssueListStore {
             cache: q.cache, size: size)
         // The rows as they are now: the whole list from disk can have landed under them meanwhile.
         guard gen == generation, let now = pages[id] else { return }
-        let new = page.issues.map { ListRow(issue: $0, state: p.state) }
+        let new = page.issues.map { issue in
+            var value = issue
+            p.state.writes.overlay(&value)
+            return ListRow(issue: value, state: p.state)
+        }
         let more = page.token != nil || page.part + 1 < q.parts.count
         if first, more, !now.full, now.fetched > new.count {
             // A download under way (an edit reloaded the list): the top is fresh at once, and the download goes on
@@ -959,7 +963,15 @@ struct IssueListView: View {
                 chipsHeight = $0
             }
         }
-        .overlay { ListOverlay(store: store, filters: $filters, cleared: cleared) }
+        .overlay {
+            // Clear Search does what Escape in the field does: the text goes and the list takes the keyboard, so the
+            // field lets go and no Recent Searches strip opens under it.
+            ListOverlay(store: store, filters: $filters, cleared: cleared) {
+                filters.text = ""
+                searchFocused = false
+                NSApp.keyWindow?.focusList()
+            }
+        }
         .focusedSceneValue(
             \.listActions,
             ListActions(
@@ -977,10 +989,8 @@ struct IssueListView: View {
         .background(ToolbarRelayout())
         .searchable(text: $filters.text, placement: .toolbar, prompt: "Search, JQL, or paste a Jira link")
         // A prompt wider than the field (German, or the window at its 1100 pt minimum) ends in "…" rather than being
-        // cut mid-word (CON-270): the toolbar field takes its line break mode from outside `.searchable`, and keeps it
-        // as SwiftUI updates it. Text truncates at the tail anyway, and the rows are hosted apart, so nothing else
-        // changes.
-        .truncationMode(.tail)
+        // cut mid-word (CON-270); see `SearchFieldTruncation`.
+        .background(SearchFieldTruncation())
         .searchFocused($searchFocused)
         .searchSuggestions {
             // With nothing typed the list is the recent searches, and says so. Nothing at all (not even an
@@ -1085,7 +1095,8 @@ struct IssueListView: View {
             debouncedText = filters.text
             await store.load(filters, session: session)
         }
-        .task(id: filters.text) { await updateSuggestions() }
+        // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
+        .task(id: SuggestionsKey(text: filters.text, focused: searchFocused)) { await updateSuggestions() }
         .task {
             // ponytail: a fixed 3-minute reload; a per-list "updated since" poll would be lighter if it ever matters.
             while !Task.isCancelled {
@@ -1124,8 +1135,10 @@ struct IssueListView: View {
                 NSEvent.pressedMouseButtons == 0, let tv = NSApp.keyWindow?.firstResponder as? NSTextView,
                 tv.isFieldEditor, tv.delegate is NSSearchField
             else { return }
-            if let e = NSApp.currentEvent, [.keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown].contains(e.type),
-                e.window === strip || ProcessInfo.processInfo.systemUptime - e.timestamp < 0.25
+            if let e = NSApp.currentEvent,
+                Self.stripClosedByOwnEvent(
+                    e.type, keyCode: e.type == .keyDown ? e.keyCode : nil, inStrip: e.window === strip,
+                    age: ProcessInfo.processInfo.systemUptime - e.timestamp)
             {
                 return
             }
@@ -1164,7 +1177,10 @@ struct IssueListView: View {
                     else { return e }
                     let row = table.row(at: table.convert(e.locationInWindow, from: nil))
                     if e.type == .leftMouseDown {
-                        if w.firstResponder !== table {
+                        // Not with no rows: the click is the "No matches" card's over the table, and a keyboard
+                        // taken from the search field under the press lost the Clear Search button its first click
+                        // (CON-304). The button gives the list the keyboard itself.
+                        if w.firstResponder !== table, table.numberOfRows > 0 {
                             searchFocused = false
                             w.makeFirstResponder(table)
                         }
@@ -1343,11 +1359,16 @@ struct IssueListView: View {
     /// Runs a write with its rows marked busy, then reloads the list and the open issue so both show the result;
     /// the rows already show what the menu patched in, so the reload only confirms and re-sorts.
     private func act(_ targets: [IssueTarget], _ op: @escaping () async throws -> Void) {
+        guard let id = targets.first?.accountID, targets.allSatisfy({ $0.accountID == id }),
+            let state = session.state(id) else { return }
         store.pending.formUnion(targets)
-        Task {
+        _ = state.writes.enqueue(targets.map(\.key)) {
             do { try await op() } catch { store.error = error.localizedDescription }
             store.pending.subtract(targets)
-            targets.forEach { session.touched($0.key) }
+            targets.forEach {
+                state.writes.committed($0.key)
+                session.touched($0.key)
+            }
         }
     }
 
@@ -1627,7 +1648,40 @@ struct IssueListView: View {
         return top
     }
 
+    /// The event current as the Recent Searches strip went was one of the app's own (a pick, ↩, typing, a click),
+    /// which closed it for a reason of its own. Not Escape: that is the press the strip takes and only closes on, and
+    /// it stays the current event until the next one, so the strip's notification found it there whenever it came
+    /// within the quarter second, and the field kept the keyboard, its ring and ↓ (CON-304). `keyCode`: key events'.
+    nonisolated static func stripClosedByOwnEvent(
+        _ type: NSEvent.EventType, keyCode: UInt16?, inStrip: Bool, age: TimeInterval
+    ) -> Bool {
+        guard [.keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown].contains(type) else { return false }
+        if type == .keyDown, keyCode == 53 { return false }
+        return inStrip || age < 0.25
+    }
+
+    private struct SuggestionsKey: Hashable {
+        let text: String
+        let focused: Bool
+    }
+
+    /// The window's search field is being edited: its field editor has the keyboard.
+    static func searchFieldEditing(_ responder: NSResponder?) -> Bool {
+        guard let tv = responder as? NSTextView else { return false }
+        return tv.isFieldEditor && tv.delegate is NSSearchField
+    }
+
     private func updateSuggestions() async {
+        // Rows only while the field has the keyboard. Fed while it had not, the strip opened under the field all
+        // the same: a sidebar click that cleared the search put the recent searches there, and they stayed while
+        // the sidebar had the keyboard (CON-313). Both the focus state and AppKit's say so: the focus state alone
+        // can lag a click elsewhere.
+        if searchFocused { await Task.yield() }
+        guard !Task.isCancelled else { return }
+        guard searchFocused, Self.searchFieldEditing(NSApp.keyWindow?.firstResponder) else {
+            if !suggestions.isEmpty { suggestions = [] }
+            return
+        }
         let q = filters.text
         if q.isEmpty {
             suggestions = session.recentSearches.map { ($0, $0) }
@@ -1797,6 +1851,8 @@ private struct ListOverlay: View {
     let store: IssueListStore
     @Binding var filters: ListFilters
     let cleared: ListFilters
+    /// Clear Search: the search text goes and the list takes the keyboard.
+    let clearSearch: () -> Void
     @Environment(Session.self) private var session
     @State private var updatingToken: Account?
 
@@ -1841,7 +1897,7 @@ private struct ListOverlay: View {
                 if filters != cleared { Text("Nothing matches these filters.") }
             } actions: {
                 if !filters.text.isEmpty {
-                    Button("Clear Search") { filters.text = "" }
+                    Button("Clear Search", action: clearSearch)
                 } else if filters != cleared {
                     Button("Clear Filters") { filters = cleared }
                 }

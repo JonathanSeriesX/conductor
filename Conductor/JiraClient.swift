@@ -681,13 +681,16 @@ struct JiraClient: Sendable {
 
     /// `parentId` (Cloud only) makes it a reply: Jira takes a top-level comment there, or one deleted with replies
     /// left, and refuses a reply.
-    func addComment(_ key: String, body: ADFNode, parentId: String? = nil) async throws {
+    @discardableResult
+    func addComment(_ key: String, body: ADFNode, parentId: String? = nil) async throws -> Comment? {
         struct Body: Encodable {
             let body: JSONValue
             let parentId: String?
         }
-        _ = try await request(
+        let data = try await request(
             "issue/\(key)/comment", method: "POST", body: Body(body: text(body), parentId: parentId))
+        // A successful post stands even on sites that return no usable comment. Never invite a second post.
+        return try? decoder.decode(Comment.self, from: data)
     }
 
     func updateComment(_ key: String, id: String, body: ADFNode) async throws {

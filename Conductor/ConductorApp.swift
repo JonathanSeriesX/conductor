@@ -103,6 +103,8 @@ struct ConductorApp: App {
         WindowGroup("Issue", id: "issue", for: IssueTarget.self) { $target in
             if let t = target {
                 IssueWindow(target: Binding($target, or: t)).environment(session).frame(minWidth: 640, minHeight: 480)
+                    // A cascade step could leave the window's bottom under the Dock (CON-306).
+                    .background(ScreenFit(minContentHeight: 480))
             }
         }
         .defaultSize(width: 980, height: 820)
@@ -163,6 +165,110 @@ struct ConductorApp: App {
 
         Settings {
             SettingsView().environment(session)
+        }
+    }
+}
+
+/// Where an issue or New Issue window may lie: inside its screen's visible frame, clear of the menu bar and the Dock,
+/// whose part of the screen takes no clicks for the window (CON-306: Create under the Dock did nothing). Frames are
+/// AppKit's, y up.
+enum WindowFit {
+    /// `frame` inside `visible`: below the menu bar; above the Dock by shrinking, keeping the top, down to `minHeight`,
+    /// then by moving up. Taller than `visible`, the title bar stays reachable rather than the bottom; wider, the left
+    /// edge with the window's buttons.
+    static func fitted(_ frame: CGRect, in visible: CGRect, minHeight: CGFloat) -> CGRect {
+        guard !visible.isEmpty else { return frame }
+        var r = frame
+        if r.maxX > visible.maxX { r.origin.x = visible.maxX - r.width }
+        if r.minX < visible.minX { r.origin.x = visible.minX }
+        if r.maxY > visible.maxY { r.origin.y = visible.maxY - r.height }
+        if r.minY < visible.minY {
+            let height = max(r.maxY - visible.minY, min(minHeight, r.height))
+            r = CGRect(x: r.minX, y: r.maxY - height, width: r.width, height: height)
+            if r.minY < visible.minY { r.origin.y = visible.minY }
+        }
+        if r.maxY > visible.maxY { r.origin.y = visible.maxY - r.height }
+        return r
+    }
+
+    /// Whether a window at `frame` lies on one of `others`: their top-left corners within 2 pt.
+    static func covers(_ frame: CGRect, _ others: [CGRect]) -> Bool {
+        others.contains { abs($0.minX - frame.minX) < 2 && abs($0.maxY - frame.maxY) < 2 }
+    }
+
+    /// `frame`, fitted, stepped right and down by `step` off the windows it would lie on, as document windows cascade.
+    /// A step that would leave `visible` starts over at its top left. Bounded: every spot may be taken.
+    static func cascaded(
+        _ frame: CGRect, from others: [CGRect], in visible: CGRect, step: CGFloat, minHeight: CGFloat
+    ) -> CGRect {
+        var r = fitted(frame, in: visible, minHeight: minHeight)
+        for _ in 0...others.count + 1 {
+            guard covers(r, others) else { break }
+            var next = r.offsetBy(dx: step, dy: -step)
+            if next.maxX > visible.maxX || next.minY < visible.minY {
+                next.origin = CGPoint(x: visible.minX, y: visible.maxY - next.height)
+            }
+            r = fitted(next, in: visible, minHeight: minHeight)
+        }
+        return r
+    }
+}
+
+/// Keeps its window on the screen's free area (`WindowFit`) when it opens and whenever it is resized other than by
+/// the user: a New Issue window grew downwards, under the Dock, after a clone filled it (CON-306). A window the user
+/// moves or resizes there stays there.
+struct ScreenFit: NSViewRepresentable {
+    /// The content's least height, down to which the window may shrink to fit; nil for a window as tall as its
+    /// content, which is moved instead, and cascaded off the other New Issue windows: SwiftUI opened every one of a
+    /// ⌘N burst at the same spot.
+    var minContentHeight: CGFloat?
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.minContentHeight = minContentHeight  // before the probe meets its window
+        return probe
+    }
+    func updateNSView(_ view: Probe, context: Context) { view.minContentHeight = minContentHeight }
+
+    final class Probe: NSView {
+        var minContentHeight: CGFloat?
+        private var observer: (any NSObjectProtocol)?
+        private weak var placed: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResizeNotification, object: window, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.fit(placing: false) } }
+            guard placed !== window else { return }
+            placed = window
+            fit(placing: true)
+            // Again after the issue window's cascade (`WindowCascader`) and SwiftUI's own placement, later in this pass.
+            DispatchQueue.main.async { [weak self] in self?.fit(placing: true) }
+        }
+
+        private func fit(placing: Bool) {
+            guard let window, !window.inLiveResize, !window.styleMask.contains(.fullScreen),
+                let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+            else { return }
+            let frame: CGRect
+            if let minContentHeight {
+                let least = window.frameRect(forContentRect: CGRect(x: 0, y: 0, width: 0, height: minContentHeight))
+                frame = WindowFit.fitted(window.frame, in: visible, minHeight: least.height)
+            } else if placing {
+                let others = NSApp.windows.filter {
+                    $0 !== window && $0.isVisible && $0.identifier?.rawValue.hasPrefix("create") == true
+                }
+                let titleBar = window.frame.height - window.contentLayoutRect.height
+                frame = WindowFit.cascaded(
+                    window.frame, from: others.map(\.frame), in: visible, step: titleBar > 0 ? titleBar : 28,
+                    minHeight: window.frame.height)
+            } else {
+                frame = WindowFit.fitted(window.frame, in: visible, minHeight: window.frame.height)
+            }
+            if frame != window.frame { window.setFrame(frame, display: true) }
         }
     }
 }

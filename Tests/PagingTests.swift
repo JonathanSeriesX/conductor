@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -26,8 +28,23 @@ final class PagingStub: URLProtocol {
         let start = query.first { $0.name == "startAt" }?.value.flatMap(Int.init) ?? 0
         let last = url.lastPathComponent
         Self.asked.withLock { $0.append("\(last) \(start)") }
+        let path = url.path()
+        // Board 8 answers nothing; board 9 its configuration but not its cards.
+        if path.contains("/board/8/") || (path.contains("/board/9/") && last == "issue") { return answer(500, "{}") }
         let body: String
         switch last {
+        case "configuration":
+            body = #"{"type":"kanban","columnConfig":{"columns":[{"name":"To Do","statuses":[{"id":"1"}]}]}}"#
+        case "jql":  // a refresh: the keys asked for, summarised "fresh", a little later
+            let jql = query.first { $0.name == "jql" }?.value ?? ""
+            let inside = jql.split(separator: "(").last?.split(separator: ")").first ?? ""
+            let page = inside.split(separator: ",").map {
+                Self.issue(String($0)).replacingOccurrences(of: #""summary":"s""#, with: #""summary":"fresh""#)
+            }
+            let me = Unchecked(value: self)
+            let reply = #"{"issues":[\#(page.joined(separator: ","))],"isLast":true}"#
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { me.value.answer(200, reply) }
+            return
         case "comment":
             let page = (start..<min(start + 100, 250)).map { Self.comment($0 + 1) }.joined(separator: ",")
             body = #"{"comments":[\#(page)],"total":250,"startAt":\#(start),"maxResults":100}"#
@@ -38,13 +55,21 @@ final class PagingStub: URLProtocol {
             let page = (start..<min(start + 100, 250)).map { Self.issue("P-\($0 + 1)") }.joined(separator: ",")
             body = #"{"issues":[\#(page)],"total":250,"startAt":\#(start),"maxResults":100}"#
         }
+        answer(200, body)
+    }
+
+    private func answer(_ status: Int, _ body: String) {
         client?.urlProtocol(
-            self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+            self,
+            didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
             cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }
+
+/// Carries the stub across to the queue that answers it late.
+private struct Unchecked<T>: @unchecked Sendable { let value: T }
 
 final class PagingTests: XCTestCase {
     private let client = JiraClient(
@@ -76,5 +101,151 @@ final class PagingTests: XCTestCase {
         XCTAssertFalse(store.truncated)
         XCTAssertNil(store.error)
         XCTAssertEqual(PagingStub.asked.withLock { $0.sorted() }, ["issue 0", "issue 100", "issue 200"])
+    }
+
+    @MainActor private func boardSeven() async -> BoardStore {
+        let store = BoardStore()
+        store.board = Board(id: 7, name: "7", type: "kanban")
+        await store.loadIssues(client)
+        XCTAssertEqual(store.issues.count, 250)
+        return store
+    }
+
+    /// CON-330: a board picked whose configuration fails no longer shows the last board's cards under its name.
+    @MainActor func testABoardWhoseConfigurationFailsDropsTheLastBoardsCards() async {
+        let store = await boardSeven()
+        store.board = Board(id: 8, name: "8", type: "kanban")
+        await store.loadBoard(client)
+        XCTAssertTrue(store.issues.isEmpty)
+        XCTAssertNotNil(store.error)
+        XCTAssertFalse(store.isLoading)
+    }
+
+    /// CON-330: nor one whose cards fail after its configuration came.
+    @MainActor func testABoardWhoseCardsFailDropsTheLastBoardsCards() async {
+        let store = await boardSeven()
+        store.board = Board(id: 9, name: "9", type: "kanban")
+        await store.loadBoard(client)
+        XCTAssertTrue(store.issues.isEmpty)
+        XCTAssertEqual(store.columns.map(\.name), ["To Do"])
+        XCTAssertNotNil(store.error)
+    }
+
+    /// CON-330: a menu's write over more than one search page refreshes every card it touched, 50 a request.
+    @MainActor func testARefreshTakesEveryCardOfALargeSelection() async {
+        let store = await boardSeven()
+        await store.refresh((1...120).map { "P-\($0)" }, client: client)
+        XCTAssertEqual(store.issues.prefix(120).map(\.fields.summary), Array(repeating: "fresh", count: 120))
+        XCTAssertEqual(store.issues[120].fields.summary, "s")
+        XCTAssertEqual(store.issues.count, 250)
+        XCTAssertEqual(PagingStub.asked.withLock { $0.filter { $0.hasPrefix("jql") }.count }, 3)
+        XCTAssertNil(store.error)
+    }
+
+    /// CON-330: a refresh that lands after a reload went out leaves the reload's cards alone.
+    @MainActor func testARefreshLandingAfterAReloadIsDropped() async throws {
+        let store = await boardSeven()
+        let client = client
+        let refresh = Task { await store.refresh(["P-1"], client: client) }
+        for _ in 0..<200 where !PagingStub.asked.withLock({ $0.contains("jql 0") }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await store.loadIssues(client)  // done well before the refresh's answer, 300 ms after it was asked
+        await refresh.value
+        XCTAssertEqual(store.issues.first?.fields.summary, "s")
+        XCTAssertEqual(store.issues.count, 250)
+    }
+
+    private func card(_ key: String, status: String = "1", parent: String? = nil, subtask: Bool = false) throws
+        -> Issue
+    {
+        let up = parent.map { #","parent":{"id":"0","key":"\#($0)","fields":{"summary":"p"}}"# } ?? ""
+        let json = #"""
+            {"id":"\#(key)","key":"\#(key)","fields":{"summary":"s",\#
+            "status":{"id":"\#(status)","name":"S","statusCategory":{"key":"new","name":"To Do"}},\#
+            "issuetype":{"id":"1","name":"T","subtask":\#(subtask)}\#(up)}}
+            """#
+        return try client.decoder.decode(Issue.self, from: Data(json.utf8))
+    }
+
+    /// CON-314: the board laid out once a pass gives each lane and column the cards the column filter gives them.
+    @MainActor func testLanesHoldEachColumnsCardsAsTheColumnFilterDoes() throws {
+        let store = BoardStore()
+        let columns = [
+            BoardConfiguration.Column(name: "To Do", statuses: [.init(id: "1")], min: nil, max: nil),
+            BoardConfiguration.Column(name: "Done", statuses: [.init(id: "3")], min: nil, max: nil),
+        ]
+        store.config = BoardConfiguration(type: "kanban", columnConfig: .init(columns: columns))
+        XCTAssertEqual(store.lanes(.none).first?.columns.count, 2, "an empty board still draws its columns")
+        XCTAssertTrue(store.lanes(.parent).isEmpty)
+        store.issues = try [
+            card("E-1"), card("A-1", parent: "E-1"), card("A-2", status: "3", parent: "E-1"),
+            card("A-3", parent: "A-1", subtask: true), card("B-1", status: "9"),
+        ]
+        for s in Swimlanes.allCases {
+            let laid = store.lanes(s)
+            let fold = s != .parent
+            let keys = laid.map { $0.columns.map { $0.map(\.key) } }
+            let filtered =
+                s == .none
+                ? [store.columns.map { store.issues(in: $0, fold: true).map(\.key) }]
+                : s.lanes(store.issues).map { lane in
+                    store.columns.map { store.issues(in: $0, from: lane.issues, fold: fold).map(\.key) }
+                }
+            XCTAssertEqual(keys, filtered, "\(s)")
+        }
+        let parent = store.lanes(.parent)
+        XCTAssertEqual(parent.map(\.id), ["E-1", "A-1", "none"])
+        XCTAssertEqual(parent.map { $0.columns.map { $0.map(\.key) } }, [[["A-1"], ["A-2"]], [["A-3"], []], [["E-1"], []]])
+        XCTAssertEqual(BoardView.grid(parent, columns: 2), [["A-1", "A-3", "E-1"], ["A-2"]])
+        XCTAssertEqual(BoardView.grid(store.lanes(.none), columns: 2), [["E-1", "A-1"], ["A-2"]], "A-3 folds")
+    }
+    /// The idle pass measures the rows under the window first, in order, then those above it, nearest first.
+    func testTheThreadMeasuresUnderTheWindowFirst() {
+        var pending = Array(0..<10)
+        var order: [Int] = []
+        while !pending.isEmpty { order.append(pending.remove(at: CommentThreadView.nextToMeasure(pending, anchor: 4))) }
+        XCTAssertEqual(order, [4, 5, 6, 7, 8, 9, 3, 2, 1, 0])
+        XCTAssertEqual(CommentThreadView.nextToMeasure([1, 3], anchor: 9), 1)
+        XCTAssertEqual(CommentThreadView.nextToMeasure([5, 7], anchor: 0), 0)
+    }
+
+    /// The comment pages that land after the issue's newest 100 are measured off the scroll, as the first ones are,
+    /// not as each comes into view (CON-262).
+    @MainActor func testCommentsLandingLaterAreMeasuredBeforeTheyScrollIn() async throws {
+        func comments(_ n: Int) -> [Comment] {
+            (1...n).map { i in
+                let text = ADFNode(type: "text", text: String(repeating: "word ", count: i % 40 + 1))
+                return Comment(
+                    id: "\(i)", author: nil,
+                    body: ADFNode(type: "doc", version: 1, content: [ADFNode(type: "paragraph", content: [text])]),
+                    created: Date(timeIntervalSince1970: 0), updated: Date(timeIntervalSince1970: 0), parentId: nil)
+            }
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let thread = CommentThreadView(frame: NSRect(x: 0, y: 0, width: 600, height: 4000))
+        scroll.documentView = thread
+        window.contentView = scroll
+        func show(_ c: [Comment]) {
+            thread.update(
+                comments: c, newestFirst: false, attachments: [], meID: nil, editingID: nil, replyingTo: nil,
+                editor: { _, _ in AnyView(EmptyView()) }, replier: { _, _ in AnyView(EmptyView()) })
+            thread.layoutSubtreeIfNeeded()
+        }
+        func settled() async throws -> Int {
+            for _ in 0..<250 where thread.unmeasured > 0 { try await Task.sleep(for: .milliseconds(20)) }
+            return thread.unmeasured
+        }
+        show(Array(comments(250).suffix(100)))
+        let first = try await settled()
+        XCTAssertEqual(first, 0)
+        show(comments(250))
+        XCTAssertGreaterThan(thread.unmeasured, 0)
+        let all = try await settled()
+        XCTAssertEqual(all, 0)
+        withExtendedLifetime(window) {}
     }
 }

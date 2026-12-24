@@ -171,12 +171,12 @@ struct RemoteImage: View {
     /// The whole image inside the frame (a thumbnail) rather than the frame filled with it (an avatar, an icon).
     var fit = false
     @Environment(Session.self) private var session
-    @State private var loaded: NSImage?
+    @State private var loaded: (url: URL, image: NSImage)?
 
     // Memory and disk hits resolve in `body`, so a cached icon draws in the first frame instead of after a task hop.
     private var image: NSImage? {
-        if let loaded { return loaded }
         guard let url else { return nil }
+        if let loaded, loaded.url == url { return loaded.image }
         if let hit = ImageCache.shared.object(forKey: url as NSURL) { return hit }
         // A thumbnail (`fit`) is drawn far larger than any icon size: it keeps its vector.
         guard let data = DiskCache.imageDataNow(for: url),
@@ -206,7 +206,7 @@ struct RemoteImage: View {
             guard let img = decoded else { return }
             DiskCache.saveImage(data, for: url)
             ImageCache.shared.setObject(img, forKey: url as NSURL)
-            loaded = img
+            if !Task.isCancelled { loaded = (url, img) }
         }
     }
 }
@@ -699,6 +699,51 @@ struct ToolbarRelayout: NSViewRepresentable {
     return nil
 }
 
+/// The toolbar search field's prompt ends in "…" when it is wider than the field (German, or the main window at its
+/// 1100 pt minimum) instead of being cut mid-word (CON-270). The cell draws the prompt with its own line break mode,
+/// which AppKit's search field leaves at clipping, and `.truncationMode` never reaches it: the field is AppKit's, in
+/// the toolbar, outside the SwiftUI tree. Set on the window's search items as they are, and as the toolbar adds one.
+struct SearchFieldTruncation: NSViewRepresentable {
+    func makeNSView(context: Context) -> Applier { Applier() }
+    func updateNSView(_ view: Applier, context: Context) { view.apply() }
+
+    final class Applier: NSView {
+        nonisolated(unsafe) private var observer: (any NSObjectProtocol)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard window != nil else { return }
+            apply()
+            // SwiftUI fills the toolbar in after the content joins the window; the item is added a turn later.
+            observer = NotificationCenter.default.addObserver(
+                forName: NSToolbar.willAddItemNotification, object: nil, queue: .main
+            ) { [weak self] n in
+                guard n.userInfo?["item"] is NSSearchToolbarItem, let self else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.apply() } }
+            }
+        }
+
+        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+        func apply() {
+            for case let item as NSSearchToolbarItem in window?.toolbar?.items ?? [] {
+                SearchFieldTruncation.truncateTail(item.searchField)
+            }
+        }
+    }
+
+    /// Once per field: a field already set is left alone.
+    @MainActor static func truncateTail(_ field: NSSearchField) {
+        guard let cell = field.cell, cell.lineBreakMode != .byTruncatingTail else { return }
+        cell.lineBreakMode = .byTruncatingTail
+        cell.truncatesLastVisibleLine = true
+    }
+}
+
 extension NSWindow {
     /// Puts the keyboard on the issue list (the window's table), or on nothing when there is none.
     func focusList() { makeFirstResponder(contentView.flatMap(firstTable)) }
@@ -1014,10 +1059,13 @@ struct PageKeys: NSViewRepresentable {
 /// each target is (`pageTarget`); a class, so neither that nor scrolling redraws the page.
 @MainActor final class PageReveal {
     /// The page's coordinate space, set on the page that `PageKeys` sits behind.
-    static let space = "page"
+    nonisolated static let space = "page"
     /// The margin a target keeps from the toolbar and the window's bottom.
     nonisolated static let room: CGFloat = 48
     fileprivate var frames: [AnyHashable: CGRect] = [:]
+    /// Where each target was laid out last, kept when it leaves the screen: far down a long page (a thread of 250
+    /// comments) the comment box had no frame, M focused it where it was and the page stood still (CON-300).
+    fileprivate var lastFrames: [AnyHashable: CGRect] = [:]
     fileprivate weak var page: PageKeyView? {
         didSet {
             guard let page, let y = opening else { return }
@@ -1057,12 +1105,22 @@ struct PageKeys: NSViewRepresentable {
         return abs(y - visible.minY) < 1 ? nil : y
     }
 
+    /// The first of `targets` that is laid out, else where the first that ever was was last: a target off screen can
+    /// have left its frame (a row in a lazy grid, whose grid comes after it in `targets`).
+    nonisolated static func frame(
+        of targets: [AnyHashable], laidOut: [AnyHashable: CGRect], last: [AnyHashable: CGRect]
+    ) -> CGRect? {
+        targets.lazy.compactMap { laidOut[$0] }.first ?? targets.lazy.compactMap { last[$0] }.first
+    }
+
     /// Scrolls the first of `targets` that is laid out into view and then runs `action`; runs it at once when that is
-    /// in view with room around it already, or none is on the page. A row in a lazy grid is laid out only on screen, so
-    /// the grid itself comes after it.
+    /// in view with room around it already, or none was ever on the page. Where the scroll lands the target is looked
+    /// for again (see `PageKeyView.reveal`).
     func reveal(_ targets: [AnyHashable], _ placement: Placement, then action: @escaping @MainActor () -> Void) {
-        guard let rect = targets.lazy.compactMap({ self.frames[$0] }).first, let page else { return action() }
-        page.reveal(rect, placement, then: action)
+        guard let page, Self.frame(of: targets, laidOut: frames, last: lastFrames) != nil else { return action() }
+        page.reveal(
+            { [weak self] in self.flatMap { Self.frame(of: targets, laidOut: $0.frames, last: $0.lastFrames) } },
+            placement, then: action)
     }
 
     /// The page on the issue it now shows: at its top, in the same frame (see `PageKeyView.toTop`), or `y` down it,
@@ -1082,6 +1140,7 @@ extension View {
             $0.frame(in: .named(PageReveal.space))
         } action: {
             reveal.frames[key] = $0
+            reveal.lastFrames[key] = $0
         }
         .onDisappear { reveal.frames[key] = nil }
     }
@@ -1233,23 +1292,37 @@ final class PageKeyView: NSView {
         sv.glide(to: -sv.contentInsets.top, animated: false)
     }
 
-    /// `rect` is in the page's coordinates. See `PageReveal`.
-    func reveal(_ rect: CGRect, _ placement: PageReveal.Placement, then action: @escaping @MainActor () -> Void) {
+    /// `rect` is in the page's coordinates, read again where each scroll lands: there what came on screen is laid out
+    /// and the comment thread has measured the rows it scrolled past (its new height reaches SwiftUI 100 ms after the
+    /// scroll stops), so a target far down a long page, at a stale or estimated place, is found where it now is. At
+    /// most `tries` scrolls, then `action`. See `PageReveal`.
+    func reveal(
+        _ rect: @escaping @MainActor () -> CGRect?, _ placement: PageReveal.Placement, tries: Int = 3,
+        then action: @escaping @MainActor () -> Void
+    ) {
         opening = nil
-        guard let sv = enclosingScrollView, let doc = sv.documentView,
+        guard tries > 0, let r = rect(), let sv = enclosingScrollView, let doc = sv.documentView,
             let y = PageReveal.destination(
-                showing: convert(rect, to: doc), placement, visible: sv.contentView.bounds, top: sv.contentInsets.top,
+                showing: convert(r, to: doc), placement, visible: sv.contentView.bounds, top: sv.contentInsets.top,
                 bottom: sv.contentInsets.bottom, page: doc.frame.height)
         else { return action() }
         let clip = sv.contentView
+        // From afar, as `glide`: a screen short of where it lands, not every screen of the page on the way.
+        let far = y - clip.bounds.minY
+        let isFar = abs(far) > 2 * clip.bounds.height
+        if isFar {
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y - (far > 0 ? clip.bounds.height : -clip.bounds.height)))
+        }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.3
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             ctx.allowsImplicitAnimation = true
             clip.animator().setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
-        } completionHandler: {
-            MainActor.assumeIsolated {
-                action()
+        } completionHandler: { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (isFar ? 0.15 : 0)) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.reveal(rect, placement, tries: tries - 1, then: action)
+                }
             }
         }
         sv.reflectScrolledClipView(clip)

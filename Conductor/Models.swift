@@ -316,7 +316,7 @@ struct Issue: Codable, Hashable, Sendable, Identifiable {
     let id: String
     let key: String
     var fields: Fields
-    let sprints: [Sprint]?
+    var sprints: [Sprint]?
     /// Every comment is here: a search result carries Jira's first 20, an issue of its own the newest 100.
     var hasAllComments: Bool { fields.comment.map { $0.comments.count >= $0.total } ?? false }
     /// Every work log is here: a search result and an issue of its own both carry only Jira's oldest 20.
@@ -324,7 +324,7 @@ struct Issue: Codable, Hashable, Sendable, Identifiable {
     /// A full record a page can show as it is, with nothing to add afterwards.
     var isComplete: Bool { hasAllComments && hasAllWorklogs }
     /// Story points from whichever of the site's points fields this issue has.
-    let points: Double?
+    var points: Double?
 
     /// `sprints` and `points` are the cache's own keys: Jira keeps them in per-site custom fields that only the
     /// client's decoder knows, and a cached copy must carry them too or a page opened from disk shows "None".

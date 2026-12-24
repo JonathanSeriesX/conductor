@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @testable import Conductor
@@ -1607,6 +1608,47 @@ final class PageRevealTests: XCTestCase {
 
     func testScrollStopsAtThePageEnd() {
         XCTAssertEqual(y(CGRect(x: 0, y: 2980, width: 600, height: 20), .middle, from: -52), 3000 - 700)
+    }
+
+    /// CON-300: the comment box far down a long thread had left its frame, and M scrolled nowhere.
+    func testATargetOffScreenIsSoughtWhereItWasLast() {
+        let box = CGRect(x: 0, y: 27462, width: 600, height: 80)
+        let card = CGRect(x: 0, y: 900, width: 600, height: 200)
+        XCTAssertEqual(PageReveal.frame(of: ["composer"], laidOut: [:], last: ["composer": box]), box)
+        XCTAssertNil(PageReveal.frame(of: ["composer"], laidOut: [:], last: [:]))
+        // Laid out wins over last seen, the target over its card, and a laid-out card over the target's old place.
+        let moved = box.offsetBy(dx: 0, dy: 400)
+        XCTAssertEqual(PageReveal.frame(of: ["composer"], laidOut: ["composer": moved], last: ["composer": box]), moved)
+        XCTAssertEqual(
+            PageReveal.frame(of: ["status", "fields"], laidOut: ["status": box, "fields": card], last: [:]), box)
+        XCTAssertEqual(
+            PageReveal.frame(of: ["status", "fields"], laidOut: ["fields": card], last: ["status": box]), card)
+        XCTAssertEqual(PageReveal.frame(of: ["status", "fields"], laidOut: [:], last: ["fields": card]), card)
+    }
+
+    /// From the page's top the box 27 000 points down is scrolled to, not focused where it stands.
+    func testTheCommentBoxFarDownIsScrolledTo() {
+        let box = CGRect(x: 0, y: 27462, width: 600, height: 80)
+        let to = PageReveal.destination(
+            showing: box, .middle, visible: CGRect(x: 0, y: -52, width: 600, height: 700), top: 52, bottom: 0,
+            page: 28000)
+        XCTAssertEqual(to, box.midY - 324 - 52)
+    }
+}
+
+/// CON-300: a click on the description's or a comment's text left the single keys dead.
+final class ShortcutTypingTests: XCTestCase {
+    @MainActor func testTextBeingReadLeavesTheSingleKeysTheirs() {
+        XCTAssertFalse(Shortcuts.isTyping(in: CommentTextView()))
+        XCTAssertFalse(Shortcuts.isTyping(in: nil))
+        XCTAssertFalse(Shortcuts.isTyping(in: NSView()))
+    }
+
+    @MainActor func testTextBeingWrittenKeepsItsLetters() {
+        XCTAssertTrue(Shortcuts.isTyping(in: NSTextView()))
+        let greyed = NSTextView()
+        greyed.isEditable = false  // a comment box while its comment goes out
+        XCTAssertTrue(Shortcuts.isTyping(in: greyed))
     }
 }
 

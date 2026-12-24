@@ -81,7 +81,7 @@ struct IssueTable: NSViewRepresentable {
         sv.backgroundColor = .controlBackgroundColor
         sv.horizontalScrollElasticity = .none
         sv.verticalScrollElasticity = .allowed
-        sv.verticalLineScroll = IssueTable.estimate
+        sv.verticalLineScroll = 24
         sv.clipsToBounds = true
         context.coordinator.watch(sv)
         return sv
@@ -102,8 +102,8 @@ struct IssueTable: NSViewRepresentable {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 10, height: 10))
     }
 
-    /// The height of a row not measured yet, the List's.
-    static let estimate: CGFloat = 24
+    /// Start at a single-line issue’s height so most rows can enter without a table height correction.
+    static let estimate: CGFloat = 56
 }
 
 /// Where the reader left each list, by `ListKey`, so that it opens there again: the first row in sight and the two
@@ -476,6 +476,11 @@ extension IssueTable {
                 depth: d.depth, folds: !d.children.isEmpty, row: d.row)
         }
 
+        /// What every row's height depends on (`layout`): the account tag, and the field the order is by, which picks the
+        /// date at the row's end and how it reads. Not the direction: flipped, the rows are the same rows, and every one
+        /// measured again (all visible rows at once, the rest between frames) for heights that cannot have changed.
+        nonisolated static func layout(site: Bool, sort: ListFilters.Sort) -> [AnyHashable] { [site, sort.field] }
+
         private var pull: PullToRefresh?
         /// The list the rows are of (see `IssueTable.list`).
         private var rowsOf: ListKey?
@@ -497,8 +502,10 @@ extension IssueTable {
             parent = p
             guard let outline else { return }
             var relaid = false
-            if let r = p.rows.first.map({ _ in p.content(0) }), [r.site, r.sort] != layout {
-                layout = [r.site, r.sort]
+            if let r = p.rows.first.map({ _ in p.content(0) }), case let l = Self.layout(site: r.site, sort: r.sort),
+                l != layout
+            {
+                layout = l
                 heights = heights.mapValues { ($0.key, -1, $0.height) }
                 relaid = true
             }
@@ -608,10 +615,21 @@ extension IssueTable {
                 }, room: 12, animated: true)
         }
 
-        /// `keep`, once the window has stood still a moment.
+        /// `keep`, once the window has stood still a moment. One request out at a time, put off to the last move's
+        /// moment: cancelled and asked anew on every scroll step, it went through the run loop's timers twice a frame.
         private func keepSoon() {
-            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(keep), object: nil)
-            perform(#selector(keep), with: nil, afterDelay: 0.3)
+            keepAt = CACurrentMediaTime() + 0.3
+            guard !keepAsked else { return }
+            keepAsked = true
+            perform(#selector(keepDue), with: nil, afterDelay: 0.3)
+        }
+        private var keepAt: CFTimeInterval = 0
+        private var keepAsked = false
+        @objc private func keepDue() {
+            let wait = keepAt - CACurrentMediaTime()
+            guard wait <= 0.01 else { return perform(#selector(keepDue), with: nil, afterDelay: wait) }
+            keepAsked = false
+            keep()
         }
 
         /// Keeps the place the window stands on (see `ScrollMemory`): the first row in sight and the two under it with
@@ -686,12 +704,12 @@ extension IssueTable {
                 where before[items[from].id]?.intersects(outline.visibleRect) == true
                     && outline.rect(ofRow: from).minY - outline.rect(ofRow: to).minY > outline.visibleRect.height:
                     // A row in sight that passes more than a screen of rows (edited far down, it sorts to the top)
-                    // fades out as a removed row does while the rows above glide into its place, and goes in there
-                    // unseen: moved, its view had nowhere in sight to glide to and was gone after one torn frame
-                    // (CON-253). A row stepping up a few places still glides, as does each row that one coming down
-                    // from far above passes, one place up.
+                    // leaves its place while the rows above glide into it, and goes in there unseen: moved, its view
+                    // had nowhere in sight to glide to and was gone after one torn frame (CON-253). A row stepping up a
+                    // few places still glides, as does each row that one coming down from far above passes, one place
+                    // up.
                     let row = items.remove(at: from)
-                    outline.removeItems(at: [from], inParent: nil, withAnimation: gone)
+                    outline.removeItems(at: [from], inParent: nil, withAnimation: Self.leaving(gone))
                     items.insert(row, at: to)
                     outline.insertItems(at: [to], inParent: nil, withAnimation: come)
                 case .move(let from, let to):
@@ -730,6 +748,14 @@ extension IssueTable {
                 }
                 if let v = prepared.removeValue(forKey: id), spare.count < 40 { spare.append(v) }
             }
+        }
+
+        /// How a row in sight that leaves for a place more than a screen up goes, of `gone`, a removed row's: with no
+        /// effect. Faded and slid, its view stayed half seen for the glide, over the row under it ('QA-42 To Do' through
+        /// 'QA-41 To Do') and behind the rows coming down over it (CON-303); the rows above, opaque, glide into its
+        /// place and close it.
+        nonisolated static func leaving(_ gone: NSTableView.AnimationOptions) -> NSTableView.AnimationOptions {
+            gone.subtracting([.effectFade, .slideUp, .slideDown, .slideLeft, .slideRight])
         }
 
         /// One change to the rows; each counts its rows as the steps before it left them.
@@ -1175,8 +1201,12 @@ extension IssueTable {
                 y += holds(i, id, width) ? heights[id]!.height : take(i, id, width, keep: true)
                 i += 1
             }
-            // Rows set up ahead that the table did not take go back to the spares, but at the list's ends.
-            for (id, v) in prepared where !(first..<i).contains(rowOf[id] ?? -1) && !atEnds(rowOf[id]) {
+            // Rows set up ahead that the table did not take go back to the spares, but at the list's ends. Most passes,
+            // a scroll step's, have none: the ends' bounds are found only when there are.
+            guard !prepared.isEmpty else { return }
+            let rows = rowOf
+            let ends = atEnds()
+            for (id, v) in prepared where !(first..<i).contains(rows[id] ?? -1) && !ends(rows[id]) {
                 prepared[id] = nil
                 if spare.count < 40 { spare.append(v) }
             }
@@ -1186,12 +1216,20 @@ extension IssueTable {
         /// there (see `glide`) and the table asks for a screen of rows at once. Their views keep their rows (see
         /// `didRemove`), so those come back as they were: as pooled views, each set up anew, the frames after Home
         /// came 45–53 ms apart.
-        private func atEnds(_ i: Int?) -> Bool {
-            guard let i, let outline, let clip = outline.enclosingScrollView?.contentView, i < items.count else {
-                return false
+        private func atEnds(_ i: Int?) -> Bool { atEnds()(i) }
+
+        /// `atEnds` for any number of rows, the list's end and the reach found once.
+        private func atEnds() -> (Int?) -> Bool {
+            guard let outline, let clip = outline.enclosingScrollView?.contentView, !items.isEmpty else {
+                return { _ in false }
             }
-            let (row, reach) = (outline.rect(ofRow: i), 2 * clip.bounds.height)
-            return row.minY < reach || row.maxY > outline.rect(ofRow: items.count - 1).maxY - reach
+            let (count, reach) = (items.count, 2 * clip.bounds.height)
+            let end = outline.rect(ofRow: count - 1).maxY - reach
+            return { i in
+                guard let i, i < count else { return false }
+                let row = outline.rect(ofRow: i)
+                return row.minY < reach || row.maxY > end
+            }
         }
 
         /// Before the table takes `new`: its rows that will be in the window, on `anchor` as `restore` puts it back, by
@@ -1239,8 +1277,10 @@ extension IssueTable {
 
         private func holds(_ i: Int, _ id: String, _ width: CGFloat) -> Bool {
             guard let had = heights[id], had.width == width, let key = had.key else { return false }
-            guard let p = parent, i < p.rows.count else { return key == RowKey() }
-            let d = p.rows[i]
+            // The rows alone, not the whole `IssueTable` with its closures and binding copied for every row of every
+            // pass.
+            guard let rows = parent?.rows, i < rows.count else { return key == RowKey() }
+            let d = rows[i]
             if key.row === d.row, key.depth == d.depth, key.folds == !d.children.isEmpty { return true }
             guard key == Self.key(d) else { return false }
             heights[id]?.key?.row = d.row  // a new row of the same content (a list opened again): found above next time
@@ -1348,10 +1388,16 @@ extension IssueTable {
             // table's own animator calls turn implicit animation on for the change's group, and a frame set plainly
             // in it glided too, from the view's last place.
             let frame = before[id] ?? outlineView.rect(ofRow: row)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0
-                ctx.allowsImplicitAnimation = false
+            if before.isEmpty, !NSAnimationContext.current.allowsImplicitAnimation {
+                // A scroll's row: nothing animates, and a group of its own for each row that comes in is a
+                // transaction more per row of every frame.
                 view.frame = frame
+            } else {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0
+                    ctx.allowsImplicitAnimation = false
+                    view.frame = frame
+                }
             }
             view.show(c, id: id)
             return view
