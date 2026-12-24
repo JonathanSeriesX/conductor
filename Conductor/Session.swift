@@ -77,6 +77,37 @@ struct IssueTarget: Hashable, Codable, Sendable {
         }
     }
 
+    /// One immediate update for a whole selection. Jira can accept some rows and reject others.
+    /// Each answer settles just its own field, in the same queue as keyboard and inspector edits.
+    func batch<T: Sendable>(
+        _ issues: [Issue], _ field: WritableKeyPath<Issue, T>, to value: (Issue) -> T,
+        publish: @escaping @MainActor ([String], @escaping Patch) -> Void,
+        send: @escaping @Sendable (String, T) async throws -> Void
+    ) -> @Sendable () async throws -> Void {
+        var patches: [String: Patch] = [:]
+        let jobs: [@Sendable () async throws -> Void] = issues.map { issue in
+            let key = issue.key
+            let old = issue[keyPath: field]
+            let new = value(issue)
+            let finish = stage(issue, field, new)
+            patches[key] = { $0[keyPath: field] = new }
+            let settle: @MainActor @Sendable (Bool) -> Void = { success in
+                if let undo = finish(success) { publish([key], undo) }
+            }
+            return {
+                do {
+                    try await send(key, old)
+                    await settle(true)
+                } catch {
+                    await settle(false)
+                    throw error
+                }
+            }
+        }
+        publish(issues.map(\.key)) { [patches] issue in patches[issue.key]?(&issue) }
+        return { try await parallel(jobs) }
+    }
+
     /// Only a current network response may replace a rollback value. Cached copies pass
     /// through overlay too and may be older than a successful write.
     func rebase(_ fresh: Issue) {

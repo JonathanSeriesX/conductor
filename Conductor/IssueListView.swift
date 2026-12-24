@@ -1003,12 +1003,7 @@ struct IssueListView: View {
                 guard let state = rows.first?.state, rows.allSatisfy({ $0.state === state }) else { return nil }
                 return NSHostingMenu(
                     rootView: IssueMenu(
-                        issues: rows.map(\.issue), state: state, write: { act(rows.map(\.target), $0) },
-                        // A unified list can hold the same key from two sites: only this account's row changes.
-                        patch: { keys, change in
-                            store.patch(keys.map { IssueTarget(accountID: state.id, key: $0) }, change)
-                        }
-                    )
+                        issues: rows.map(\.issue), state: state, write: { act(rows.map(\.target), $0) })
                     // Titles alone, as the List's context menu had: a hosting menu draws the icons too.
                     .labelStyle(.titleOnly)
                     .environment(session))
@@ -2192,10 +2187,19 @@ struct IssueMenu: View {
     let state: AccountState
     /// Runs a write and refreshes whatever the owner shows.
     var write: (@escaping @Sendable () async throws -> Void) -> Void
-    /// Applies what the write will do to the owner's copies of `keys` at once, before Jira answers.
-    var patch: (_ keys: [String], _ change: @escaping (inout Issue) -> Void) -> Void = { _, _ in }
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
+
+    private func edit<T: Sendable>(
+        _ selected: [Issue], _ field: WritableKeyPath<Issue, T>, to value: (Issue) -> T,
+        send: @escaping @Sendable (JiraClient, String, T) async throws -> Void
+    ) {
+        let client = state.client
+        let account = state.id
+        write(state.writes.batch(selected, field, to: value, publish: { [session] keys, patch in
+            session.announce(Set(keys.map { IssueTarget(accountID: account, key: $0) }), change: patch)
+        }, send: { key, previous in try await send(client, key, previous) }))
+    }
 
     var body: some View {
         let keys = issues.map(\.key)
@@ -2239,16 +2243,10 @@ struct IssueMenu: View {
                             get: { t.to.id == issues.first?.fields.status.id },
                             set: { on in
                                 guard on else { return }
-                                let (old, account) = (issues.map(\.fields.status), state.id)
-                                patch(keys) { $0.fields.status = t.to }
-                                write {
-                                    try await parallel(
-                                        zip(keys, old).map { key, status in
-                                            {
-                                                try await state.client.transition(key, to: t.id)
-                                                await Bin.shared.put(.status(status), account: account, key: key)
-                                            }
-                                        })
+                                let account = state.id
+                                edit(issues, \.fields.status, to: { _ in t.to }) { client, key, old in
+                                    try await client.transition(key, to: t.id)
+                                    await Bin.shared.put(.status(old), account: account, key: key)
                                 }
                             })
                     ) { Text(t.name) }
@@ -2262,25 +2260,27 @@ struct IssueMenu: View {
             }
         }
         // Greyed rather than gone when there is nothing to do, as in the Issue menu.
-        let notMine = issues.filter { $0.fields.assignee?.accountId != me }.map(\.key)
+        let notMine = issues.filter { $0.fields.assignee?.accountId != me }
         Button("Assign to Me", systemImage: "person.crop.circle.badge.checkmark") {
             guard let me else { return }
-            patch(notMine) { $0.fields.assignee = state.me }
-            write { try await parallel(notMine.map { key in { try await state.client.assign(key, to: me) } }) }
+            edit(notMine, \.fields.assignee, to: { _ in state.me }) { client, key, _ in
+                try await client.assign(key, to: me)
+            }
         }
         .disabled(me == nil || notMine.isEmpty)
-        let assigned = issues.filter { $0.fields.assignee != nil }.map(\.key)
+        let assigned = issues.filter { $0.fields.assignee != nil }
         Button("Unassign", systemImage: "person.crop.circle.badge.minus") {
-            patch(assigned) { $0.fields.assignee = nil }
-            write { try await parallel(assigned.map { key in { try await state.client.assign(key, to: nil) } }) }
+            edit(assigned, \.fields.assignee, to: { _ in nil }) { client, key, _ in
+                try await client.assign(key, to: nil)
+            }
         }
         .disabled(assigned.isEmpty)
         Button(watching ? "Unwatch" : "Watch", systemImage: watching ? "eye.slash" : "eye") {
-            patch(keys) {
-                let n = $0.fields.watches?.watchCount ?? 0
-                $0.fields.watches = Watches(watchCount: max(0, n + (watching ? -1 : 1)), isWatching: !watching)
-            }
-            write { try await parallel(keys.map { key in { try await state.client.watch(key, !watching, me: me) } }) }
+            let changed = issues.filter { ($0.fields.watches?.isWatching == true) == watching }
+            edit(changed, \.fields.watches, to: { issue in
+                let n = issue.fields.watches?.watchCount ?? 0
+                return Watches(watchCount: max(0, n + (watching ? -1 : 1)), isWatching: !watching)
+            }) { client, key, _ in try await client.watch(key, !watching, me: me) }
         }
     }
 }

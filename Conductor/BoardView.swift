@@ -239,6 +239,20 @@ final class BoardStore {
     @ObservationIgnored private var refreshNumber = 0
     @ObservationIgnored private var latestRefresh: [String: Int] = [:]
 
+    /// Menus, issue windows and the preview use the same staged values. Invalidate any older
+    /// per-card request so its response cannot undo a later edit after that edit has settled.
+    func apply(_ change: Session.IssueChange, account: UUID) {
+        let touched = Set(change.targets.filter { $0.accountID == account }.map(\.key))
+        guard !keys.isDisjoint(with: touched) else { return }
+        var cards = issues
+        for i in cards.indices where touched.contains(cards[i].key) {
+            latestRefresh[cards[i].key] = nil
+            if let fresh = change.issue, fresh.key == cards[i].key { cards[i] = fresh }
+            else { change.change?(&cards[i]) }
+        }
+        issues = cards
+    }
+
     /// Refetches the cards a write touched, in place; the rest of the board stays exactly where it was.
     func refresh(_ keys: [String], client: JiraClient) async {
         guard !keys.isEmpty else { return }
@@ -289,45 +303,64 @@ final class BoardStore {
         await loadIssues(client)
     }
 
-    /// Moves a card by firing the first transition that lands in the column. The issue as Jira has it afterwards
-    /// (only its new status, when the refetch fails), or nil when it did not move.
+    /// The status Jira accepted, even when a later drop already shows another column.
+    @ObservationIgnored private var landed: [String: Status] = [:]
+
+    /// Reserve a move synchronously, including a drop back into the original column before the
+    /// first request completes. Only the last drop releases the card and refreshes it.
     @discardableResult
-    func move(_ key: String, to column: BoardConfiguration.Column, client: JiraClient) async -> Issue? {
+    func move(
+        _ issue: Issue, to column: BoardConfiguration.Column, state: AccountState,
+        publish: @escaping (Status) -> Void, finish: @escaping () -> Void,
+        transfer: @escaping (Status) async throws -> Status
+    ) -> Task<Void, Never>? {
+        let key = issue.key
         let targets = Set(column.statuses.map(\.id))
-        guard let issue = issues.first(where: { $0.key == key }), !targets.contains(issue.fields.status.id) else {
-            return nil
-        }
-        // The card sits in its new column from the drop on, while Jira works; a failure puts it back. Only it is
-        // fetched afterwards, so the rest of the board stays exactly where it was instead of reloading page by page.
-        moving[key] = column.statuses.first?.id
-        // A second drop of the card while this move is out owns its place from then on.
+        guard let destination = column.statuses.first?.id,
+            !targets.contains(moving[key] ?? issue.fields.status.id)
+        else { return nil }
+        if landed[key] == nil { landed[key] = issue.fields.status }
         let turn = (turns[key] ?? 0) + 1
         turns[key] = turn
-        defer { if turns[key] == turn { (moving[key], turns[key]) = (nil, nil) } }
-        let t: Transition
-        do {
-            let transitions = try await client.transitions(key)
-            guard let found = transitions.first(where: { targets.contains($0.to.id) }) else {
-                error = String(
-                    localized: "No transition from \(issue.fields.status.name) to \(column.name) is allowed for \(key)."
-                )
-                return nil
-            }
-            t = found
-            if turns[key] == turn { moving[key] = t.to.id }
-            try await client.transition(key, to: t.id)
-        } catch {
-            self.error = error.localizedDescription
-            return nil
+        moving[key] = destination
+        if let status = state.transitionsByWorkflow[AccountState.workflowKey(issue)]?.first(where: {
+            targets.contains($0.to.id)
+        })?.to {
+            publish(status)
         }
-        Bin.shared.put(.status(issue.fields.status), account: state?.id, key: key)
-        // Jira has moved it: a failed refetch keeps the card in its new column, and the next reload brings the rest.
-        var fresh = issue
-        fresh.fields.status = t.to
-        if let got = try? await client.issue(key) { fresh = got }
-        if let i = issues.firstIndex(where: { $0.key == key }) { issues[i] = fresh }
-        saveSnapshot()
-        return fresh
+        return state.writes.enqueue([key]) { [self] in
+            guard var confirmed = landed[key] else { return }
+            if !targets.contains(confirmed.id) {
+                do {
+                    confirmed = try await transfer(confirmed)
+                    state.writes.committed(key)
+                    landed[key] = confirmed
+                } catch {
+                    if !error.isCancelled { self.error = error.localizedDescription }
+                }
+            }
+            guard turns[key] == turn else { return }
+            (moving[key], turns[key], landed[key]) = (nil, nil, nil)
+            publish(confirmed)
+            saveSnapshot()
+            finish()
+        }
+    }
+
+    /// The transition must be looked up after the previous move has landed. Its id depends on
+    /// the starting status, which may have changed since the drag began.
+    func transfer(_ key: String, from old: Status, to column: BoardConfiguration.Column, client: JiraClient) async throws
+        -> Status
+    {
+        let targets = Set(column.statuses.map(\.id))
+        let transitions = try await client.transitions(key)
+        guard let t = transitions.first(where: { targets.contains($0.to.id) }) else {
+            error = String(localized: "No transition from \(old.name) to \(column.name) is allowed for \(key).")
+            throw CancellationError()
+        }
+        try await client.transition(key, to: t.id)
+        Bin.shared.put(.status(old), account: client.account.id, key: key)
+        return t.to
     }
 }
 
@@ -413,7 +446,7 @@ struct BoardView: View {
                     ForEach(Array(zip(store.columns, laid.first?.columns ?? [])), id: \.0.id) { column, issues in
                         BoardColumn(
                             column: column, issues: issues, selection: selection,
-                            selected: picked, select: select, onDrop: drop(column), write: write, patch: patch)
+                            selected: picked, select: select, onDrop: drop(column), write: write)
                     }
                 }
                 .padding(16)
@@ -545,6 +578,9 @@ struct BoardView: View {
                 .help("Refresh (⌘R)")
             }
         }
+        .onReceive(session.issueChanges) { change in
+            if let state { store.apply(change, account: state.id) }
+        }
         .onAppear { if let state { store.restore(state, project: projectKey) } }
         // Re-runs once sign-in completes after a restored launch.
         .task(id: "\(projectKey)|\(state?.id.uuidString ?? "")") {
@@ -567,7 +603,7 @@ struct BoardView: View {
                         ForEach(Array(zip(store.columns, lane.columns)), id: \.0.id) { column, issues in
                             BoardColumn(
                                 column: column, issues: issues, showsHeader: false, selection: selection,
-                                selected: selected, select: select, onDrop: drop(column), write: write, patch: patch)
+                                selected: selected, select: select, onDrop: drop(column), write: write)
                         }
                     }
                 }
@@ -630,17 +666,6 @@ struct BoardView: View {
         anchor = key
     }
 
-    /// Changes the cards at once, ahead of Jira's answer, and the pages and list rows showing them in other windows
-    /// with them; the refetch after the write confirms it.
-    private func patch(_ keys: [String], _ change: @escaping (inout Issue) -> Void) {
-        let selected = Set(keys)
-        var cards = store.issues
-        for i in cards.indices where selected.contains(cards[i].key) { change(&cards[i]) }
-        store.issues = cards
-        guard let st = state else { return }
-        session.announce(Set(keys.map { IssueTarget(accountID: st.id, key: $0) }), change: change)
-    }
-
     /// Runs a card menu's write, then refetches the touched cards so they show the result (or why there is none).
     private func write(_ keys: [String], _ op: @escaping @Sendable () async throws -> Void) {
         guard let state else { return }
@@ -682,20 +707,14 @@ struct BoardView: View {
         { key in
             guard let st = state, let issue = store.issues.first(where: { $0.key == key }) else { return }
             let target = IssueTarget(accountID: st.id, key: key)
-            // Pages and list rows showing the card take its new status at the drop, from the workflow's known
-            // transitions; the issue as Jira has it follows, or the old one back if the move failed.
-            let statuses = Set(column.statuses.map(\.id))
-            if let to = st.transitionsByWorkflow[AccountState.workflowKey(issue)]?.first(where: {
-                statuses.contains($0.to.id)
-            })?.to,
-                to != issue.fields.status
-            {
-                session.announce([target]) { $0.fields.status = to }
-            }
-            Task {
-                let fresh = await store.move(key, to: column, client: st.client)
-                session.announce([target], issue: fresh ?? issue)
+            let client = st.client
+            store.move(issue, to: column, state: st) { status in
+                session.announce([target]) { $0.fields.status = status }
+            } finish: {
                 session.touched(key)
+                Task { await store.refresh([key], client: client) }
+            } transfer: { old in
+                try await store.transfer(key, from: old, to: column, client: client)
             }
         }
     }
@@ -746,8 +765,6 @@ struct BoardColumn: View {
     var onDrop: (String) -> Void
     /// Runs a card menu's write and refreshes the touched cards, as `IssueMenu` expects it.
     let write: ([String], @escaping @Sendable () async throws -> Void) -> Void
-    /// Changes the cards at once, ahead of Jira's answer.
-    let patch: ([String], @escaping (inout Issue) -> Void) -> Void
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
     @State private var targeted = false
@@ -789,7 +806,7 @@ struct BoardColumn: View {
                         if let jira {
                             let issues = selection.contains(issue.key) ? selected : [issue]
                             IssueMenu(
-                                issues: issues, state: jira, write: { write(issues.map(\.key), $0) }, patch: patch)
+                                issues: issues, state: jira, write: { write(issues.map(\.key), $0) })
                         }
                     }
             }

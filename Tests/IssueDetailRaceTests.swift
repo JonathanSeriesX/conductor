@@ -147,3 +147,69 @@ extension IssueDetailRaceTests {
         XCTAssertEqual(issue.fields.summary, "Remote edit")
     }
 }
+
+extension IssueDetailRaceTests {
+    @MainActor func testPartialBatchRollsBackOnlyTheFailedRow() async throws {
+        let writes = IssueWrites()
+        let first = try XCTUnwrap(store().issue)
+        let second = try JSONDecoder().decode(Issue.self, from: Data(
+            #"{"id":"2","key":"QA-2","fields":{"summary":"Two","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#.utf8))
+        var rows = [first, second]
+        let job = writes.batch(rows, \.fields.summary, to: { _ in "Provisional" }, publish: { keys, patch in
+            for i in rows.indices where keys.contains(rows[i].key) { patch(&rows[i]) }
+        }, send: { key, _ in
+            if key == "QA-2" { throw URLError(.timedOut) }
+        })
+        XCTAssertEqual(rows.map(\.fields.summary), ["Provisional", "Provisional"])
+        var fresh = first
+        writes.overlay(&fresh)
+        XCTAssertEqual(fresh.fields.summary, "Provisional")
+        do {
+            try await job()
+            XCTFail("Expected the second request to fail")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        XCTAssertEqual(rows.map(\.fields.summary), ["Provisional", "Two"])
+        XCTAssertFalse(writes.hasEdits(first.key))
+        XCTAssertFalse(writes.hasEdits(second.key))
+    }
+
+    @MainActor func testDropBackToTheFirstColumnWhileAMoveIsPending() async throws {
+        let board = BoardStore()
+        let state = AccountState(account: Account(site: URL(string: "https://moves.atlassian.net")!, email: "e", token: "t"))
+        let issue = try XCTUnwrap(store().issue)
+        let a = issue.fields.status
+        let b = Status(id: "2", name: "Open", statusCategory: a.statusCategory)
+        func column(_ s: Status) -> BoardConfiguration.Column {
+            .init(name: s.name, statuses: [.init(id: s.id)], min: nil, max: nil)
+        }
+        for lastFails in [false, true] {
+            board.issues = [issue]
+            var starts: [Status] = []
+            var finishes = 0
+            let gate = WriteGate()
+            func publish(_ status: Status) {
+                board.apply(.init(targets: [.init(accountID: state.id, key: issue.key)], change: { $0.fields.status = status }), account: state.id)
+            }
+            let first = board.move(issue, to: column(b), state: state, publish: publish, finish: { finishes += 1 }) { old in
+                starts.append(old)
+                await gate.wait()
+                return b
+            }
+            XCTAssertEqual(board.issues(in: column(b)).count, 1)
+            let second = board.move(issue, to: column(a), state: state, publish: publish, finish: { finishes += 1 }) { old in
+                starts.append(old)
+                if lastFails { throw URLError(.timedOut) }
+                return a
+            }
+            XCTAssertNotNil(second)
+            XCTAssertEqual(board.issues(in: column(a)).count, 1)
+            await gate.open()
+            await first?.value
+            await second?.value
+            XCTAssertEqual(starts, [a, b])
+            XCTAssertEqual(finishes, 1)
+            XCTAssertEqual(board.issues.first?.fields.status, lastFails ? b : a)
+            XCTAssertEqual(board.issues(in: column(lastFails ? b : a)).count, 1)
+        }
+    }
+}
