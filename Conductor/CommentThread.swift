@@ -134,7 +134,11 @@ private struct HostedEditor: View {
     ) {
         // Laid out again only for a change here: the page updates the thread on every keystroke in its editors, and
         // each update had the whole page laid out again around it. (The client is the account's and never changes.)
-        var changed = meID != self.meID
+        // Resolving the site's type parses its host. Check it once per update,
+        // outside the per-row layout and scroll loops.
+        let cloud = client?.account.isServer == false
+        var changed = meID != self.meID || canReply != cloud
+        canReply = cloud
         self.meID = meID
         if attachments != self.attachments {
             self.attachments = attachments
@@ -235,7 +239,8 @@ private struct HostedEditor: View {
 
     private func buttons(on c: Comment) -> Bool { meID != nil && c.author?.accountId == meID && editingID == nil }
     /// Reply on every comment while no editor is open; Server has no replies.
-    private var replies: Bool { client?.account.isServer == false && editingID == nil }
+    private var canReply = false
+    private var replies: Bool { canReply && editingID == nil }
 
     private func rowHeight(_ c: Comment, estimate: CGFloat) -> CGFloat {
         let body = c.id == editingID ? max(editorHeight, 100) : heights[c.id]?.height ?? estimate
