@@ -804,7 +804,9 @@ final class Session {
     static func prepare() {
         let accounts = Keychain.load()
         launchAccounts = accounts
-        let previewed = IssueDetailStore.lastPreviewed
+        let preview = IssueDetailStore.lastPreviewed
+        let targets = [preview].compactMap { $0 } + IssueWindows.lastTargets.filter { $0 != preview }
+        IssueDetailStore.prepare(Set(targets))
         // The list shown last, when its place is past its first page (see `ScrollMemory`): its whole list too, account
         // by account, so that its first frame stands on the row.
         decodingWhole.enter()
@@ -824,12 +826,16 @@ final class Session {
                 let c = CachedAccount(account)
                 prepared.withLock { $0[account.id] = c }
                 preparing.leave()
+                // Build restored pages beside the icon warm-up. Waiting for all the project's
+                // icons first could miss the window's only chance to take its page.
+                let pages = targets.filter { $0.accountID == account.id }
+                if !pages.isEmpty, c.me != nil {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        IssueDetailStore.seed(pages, account: account, cached: c)
+                    }
+                }
                 ImageCache.warm(
                     AccountState.imageURLs(Array(c.lists.values.joined()), projects: c.projects, me: c.me))
-                // Only for an account that shows at once: one waiting on the network would open on an older page.
-                if let previewed, previewed.accountID == account.id, c.me != nil {
-                    IssueDetailStore.seed(previewed, account: account, cached: c)
-                }
             }
         }
     }
@@ -1089,7 +1095,9 @@ final class Session {
     /// setting nor re-sorting the list must unname it. A saved filter matches only as saved, status and sort with
     /// it: one saved from a project with another status took the project's own list, and its highlight (CON-296).
     func preset(matching f: ListFilters) -> Preset? {
-        Self.preset(matching: f, in: presets(account: nil) + states.flatMap { presets(account: $0) })
+        // Every match, even one ignoring the status or sort, has this exact account.
+        if let id = f.account, state(id) == nil { return nil }
+        return Self.preset(matching: f, in: presets(account: f.account.flatMap(state)))
     }
 
     static func preset(matching f: ListFilters, in all: [Preset]) -> Preset? {

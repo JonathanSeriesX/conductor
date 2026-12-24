@@ -13,7 +13,6 @@ struct PageSeed: Sendable {
     let editMeta: EditMeta?
     let transitions: [Transition]
     let sprints: [Sprint]
-    var built = ProcessInfo.processInfo.systemUptime
 }
 
 @MainActor @Observable
@@ -135,50 +134,63 @@ final class IssueDetailStore {
         }
     }
 
-    /// The page `seed` built at launch, until the first preview takes it; once taken, a late seed is not kept.
-    private nonisolated static let seeded = Mutex<(page: PageSeed?, taken: Bool)>((nil, false))
+    /// One handoff per restored window. A late read cannot replace a page already opened, and
+    /// cached pages for windows the system did not reopen are released after launch.
+    private nonisolated static let seeded = Mutex((waiting: Set<IssueTarget>(), pages: [IssueTarget: PageSeed]()))
 
-    /// The launch's page for `target`, to the first preview only: whatever it shows, the seed goes, so a page opened
-    /// later never starts from what the disk held at launch. ponytail: a launch whose window restores no preview
-    /// leaves it to a first preview within 3 s; past that the network may have rewritten the disk, so it is dropped.
-    static func takeSeed(_ target: IssueTarget) -> PageSeed? {
-        seeded.withLock { s in
-            defer { s = (nil, true) }
-            guard let page = s.page, page.target == target, ProcessInfo.processInfo.systemUptime - page.built < 3
-            else { return nil }
-            return page
+    static func prepare(_ targets: Set<IssueTarget>) {
+        guard !targets.isEmpty else { return }
+        seeded.withLock { $0.waiting.formUnion(targets) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+            seeded.withLock { state in
+                state.waiting.subtract(targets)
+                for target in targets { state.pages[target] = nil }
+            }
         }
     }
 
-    /// Builds `target`'s page from its account's launch decode and the disk, on the calling thread, as the cached
-    /// branch of `load` would: so the preview restored at launch draws the issue in its first pass, not a spinner and
-    /// then the issue. Nothing for an issue that branch would first complete or fetch from Jira.
-    nonisolated static func seed(_ target: IssueTarget, account: Account, cached c: CachedAccount) {
-        let key = target.key
+    static func takeSeed(_ target: IssueTarget, writes: IssueWrites) -> PageSeed? {
+        let page = seeded.withLock {
+            $0.waiting.remove(target)
+            return $0.pages.removeValue(forKey: target)
+        }
+        guard var page, writes.version(target.key) == 0 else { return nil }
+        writes.overlay(&page.issue)
+        return page
+    }
+
+    nonisolated static func seed(_ targets: [IssueTarget], account: Account, cached c: CachedAccount) {
         // `AccountState.apply`'s peek: each row's first copy across the cached lists, in that dictionary's order.
         var peek: [String: Issue] = [:]
         for issues in c.lists.values { for i in issues where peek[i.key] == nil { peek[i.key] = i } }
-        guard let issue = pick(DiskCache.load(account: account, name: "issue-\(key)"), peek[key]), issue.isComplete
-        else { return }
-        let children: [Issue] = DiskCache.load(account: account, name: "children-\(key)") ?? []
-        // As `known`: memory first, then each issue's own file.
-        let keys = relatedKeys(of: issue, children: children)
-        var related: [String: Issue] = [:]
-        for k in keys { related[k] = peek[k] }
-        for k in keys.filter({ related[$0] == nil }) {
-            if let i = DiskCache.load(Issue.self, account: account, name: "issue-\(k)") { related[i.key] = i }
+        let workflows = DiskCache.load([String: EditMeta].self, account: account, name: "workflows-editmeta")
+        var icons = Set<URL>()
+        for target in targets where target.accountID == account.id {
+            guard seeded.withLock({ $0.waiting.contains(target) }) else { continue }
+            let key = target.key
+            guard let issue = pick(DiskCache.load(account: account, name: "issue-\(key)"), peek[key]), issue.isComplete
+            else { continue }
+            let children: [Issue] = DiskCache.load(account: account, name: "children-\(key)") ?? []
+            // As `known`: memory first, then each issue's own file.
+            let keys = relatedKeys(of: issue, children: children)
+            var related: [String: Issue] = [:]
+            for k in keys { related[k] = peek[k] }
+            for k in keys.filter({ related[$0] == nil }) {
+                if let i = DiskCache.load(Issue.self, account: account, name: "issue-\(k)") { related[i.key] = i }
+            }
+            let workflow = AccountState.workflowKey(issue)
+            let meta = workflows?[workflow]
+            var sprints: [Sprint] = []
+            if let project = issue.fields.project?.key, let field = c.sprintField, meta?.fields[field] != nil {
+                sprints = DiskCache.load(account: account, name: "sprints-\(project)") ?? []
+            }
+            let page = PageSeed(
+                target: target, issue: issue, children: children, related: related, editMeta: meta,
+                transitions: c.transitions[workflow] ?? [], sprints: sprints)
+            seeded.withLock { if $0.waiting.remove(target) != nil { $0.pages[target] = page } }
+            icons.formUnion(AccountState.imageURLs([issue] + children + Array(related.values), projects: [], me: nil))
         }
-        let workflow = AccountState.workflowKey(issue)
-        let meta = DiskCache.load([String: EditMeta].self, account: account, name: "workflows-editmeta")?[workflow]
-        var sprints: [Sprint] = []
-        if let project = issue.fields.project?.key, let field = c.sprintField, meta?.fields[field] != nil {
-            sprints = DiskCache.load(account: account, name: "sprints-\(project)") ?? []
-        }
-        let page = PageSeed(
-            target: target, issue: issue, children: children, related: related, editMeta: meta,
-            transitions: c.transitions[workflow] ?? [], sprints: sprints)
-        seeded.withLock { if !$0.taken { $0.page = page } }
-        ImageCache.warm(AccountState.imageURLs([issue] + children + Array(related.values), projects: [], me: nil))
+        ImageCache.warm(icons)
     }
 
     /// Memory's copy when it is full, no less complete than the disk's and at least as new; else the disk's.
@@ -502,7 +514,8 @@ struct IssueDetailView: View {
     private var key: String { target.key }
 
     init(
-        target: IssueTarget, open: @escaping (IssueTarget) -> Void, back: (() -> Void)? = nil, embedded: Bool = false,
+        target: IssueTarget, writes: IssueWrites, open: @escaping (IssueTarget) -> Void, back: (() -> Void)? = nil,
+        embedded: Bool = false,
         forward: Bool = true
     ) {
         self.target = target
@@ -510,8 +523,8 @@ struct IssueDetailView: View {
         self.back = back
         self.embedded = embedded
         self.forward = forward
-        // The preview restored at launch starts on the page built behind its account's decode, when it is ready.
-        _store = State(initialValue: IssueDetailStore(seed: embedded ? IssueDetailStore.takeSeed(target) : nil))
+        // An issue restored at launch starts on the page built behind its account's decode, when it is ready.
+        _store = State(initialValue: IssueDetailStore(seed: IssueDetailStore.takeSeed(target, writes: writes)))
     }
     /// Keys from subtasks, links and parents live in the same account as this issue.
     private func open(_ key: String) {

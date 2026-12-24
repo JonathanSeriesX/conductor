@@ -29,6 +29,38 @@ final class IssueDetailRaceTests: XCTestCase {
                 target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
     }
 
+    @MainActor func testLaunchPagesAreIndependentAndCannotReplaceEditsOrRefillAfterOpening() throws {
+        let host = "seed-\(UUID().uuidString.lowercased()).test"
+        let account = Account(site: try XCTUnwrap(URL(string: "https://\(host)")), email: "e", token: "t")
+        let folder = URL.applicationSupportDirectory.appending(path: "Conductor/cache/\(host)|e")
+        defer { _ = rmdir(folder.path) }
+        let targets = (1...4).map { IssueTarget(accountID: account.id, key: "QA-\($0)") }
+        let other = IssueTarget(accountID: UUID(), key: targets[0].key)
+        let issues = try targets.map { t in
+            try JSONDecoder().decode(
+                Issue.self,
+                from: Data(
+                    #"{"id":"\#(t.key)","key":"\#(t.key)","fields":{"summary":"Original","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}"#
+                        .utf8))
+        }
+        let writes = IssueWrites()
+        var cache = CachedAccount(account)
+        cache.lists = ["list-test": issues]
+        IssueDetailStore.prepare(Set(targets + [other]))
+        XCTAssertNil(IssueDetailStore.takeSeed(targets[2], writes: writes))
+        IssueDetailStore.seed(targets + [other], account: account, cached: cache)
+        let finish = writes.stage(issues[0], \.fields.summary, "Pending")
+        writes.committed(targets[3].key)
+        XCTAssertNil(IssueDetailStore.takeSeed(other, writes: writes))
+        XCTAssertEqual(IssueDetailStore.takeSeed(targets[1], writes: writes)?.issue, issues[1])
+        XCTAssertNil(IssueDetailStore.takeSeed(targets[2], writes: writes))
+        XCTAssertNil(IssueDetailStore.takeSeed(targets[3], writes: writes))
+        XCTAssertEqual(IssueDetailStore.takeSeed(targets[0], writes: writes)?.issue.fields.summary, "Pending")
+        _ = finish(false)
+        IssueDetailStore.seed(targets, account: account, cached: cache)
+        XCTAssertNil(IssueDetailStore.takeSeed(targets[0], writes: writes))
+    }
+
     @MainActor func testAChangeForTheSameKeyOnAnotherSiteLeavesThePageAlone() throws {
         let s = try store()
         XCTAssertEqual(s.displayed, target)

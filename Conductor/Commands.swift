@@ -290,7 +290,7 @@ struct IssueWindow: View {
         Group {
             if let st = session.state(target.accountID) {
                 IssueDetailView(
-                    target: target,
+                    target: target, writes: st.writes,
                     open: {
                         trail.append(target)
                         navigating = true
@@ -340,7 +340,10 @@ struct IssueWindow: View {
         // lets the same issue go. Steps along this window's trail are not openings and leave the preview alone.
         .onAppear { if !embedded { session.announceWindow(target) } }
         .onChange(of: scenePhase) { old, new in
-            if !embedded, old == .background, new != .background { session.announceWindow(target) }
+            if !embedded, old == .background, new != .background {
+                IssueWindows.remember(opening: target)
+                session.announceWindow(target)
+            }
         }
         // The main window's monitor covers the preview column; a window of its own needs one.
         .background(
@@ -432,6 +435,34 @@ private struct WindowCascader: NSViewRepresentable {
 @MainActor enum IssueWindows {
     private struct Weak { weak var window: NSWindow? }
     private static var shown: [IssueTarget: Weak] = [:]
+    /// Only a hint for reading cached pages. AppKit still decides which windows reopen.
+    static var lastTargets: [IssueTarget] {
+        UserDefaults.standard.data(forKey: "lastIssueWindows").flatMap {
+            try? JSONDecoder().decode([IssueTarget].self, from: $0)
+        } ?? []
+    }
+
+    /// SwiftUI can show a closed window again without registering it. Closing removes
+    /// the prefetch hint only. The weak entry still resolves whenever that window is visible.
+    static func remember(opening: IssueTarget? = nil, closing: NSWindow? = nil) {
+        let others = shown.compactMap { target, entry -> (IssueTarget, Int)? in
+            guard target != opening, let w = entry.window, w !== closing, w.isVisible else { return nil }
+            return (target, w.orderedIndex)
+        }.sorted { $0.1 < $1.1 }
+        let targets = [opening].compactMap { $0 } + others.map(\.0)
+        UserDefaults.standard.set(try? JSONEncoder().encode(Array(targets.prefix(5))), forKey: "lastIssueWindows")
+    }
+
+    private static let closing = NotificationCenter.default.addObserver(
+        forName: NSWindow.willCloseNotification, object: nil, queue: .main
+    ) { note in
+        let window = note.object as? NSWindow
+        MainActor.assumeIsolated {
+            guard let window, shown.values.contains(where: { $0.window === window }) else { return }
+            remember(closing: window)
+        }
+    }
+
     /// The windows AppKit put back at launch; nil while it is still putting them back.
     private static var restored: [Weak]?
 
@@ -446,6 +477,8 @@ private struct WindowCascader: NSViewRepresentable {
     /// `window` shows `target` now (a step along its trail moves it to another issue). True when it is a new window
     /// that stays, to be placed: not restored, not shown before, not a second window of its issue.
     static func show(_ target: IssueTarget, in window: NSWindow) -> Bool {
+        _ = closing
+        defer { remember(opening: target) }
         let first = !shown.values.contains { $0.window === window }
         shown = shown.filter { $0.value.window != nil && $0.value.window !== window }
         if let other = self.window(for: target), other !== window {
