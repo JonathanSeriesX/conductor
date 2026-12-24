@@ -1383,6 +1383,40 @@ final class ServerTests: XCTestCase {
         XCTAssertNil(Account.plainHTTPSite("localhost:8080", after: JiraError(status: 401, data: Data())))
     }
 
+    /// The token link goes over http only for a Server typed without a scheme whose HTTPS probe failed at the TLS handshake; the
+    /// probe goes to the HTTPS site itself, and a typed scheme or Cloud is never probed (CON-324).
+    func testTokenPageFallsBackToHTTPOnlyWhenTypedWithoutSchemeAndNoTLS() async {
+        let tab = "?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens"
+        let noTLS: @Sendable (URL) async throws -> Void = {
+            XCTAssertEqual($0.absoluteString, "https://localhost:8080/jira")
+            throw URLError(.secureConnectionFailed)
+        }
+        let never: @Sendable (URL) async throws -> Void = { XCTFail("probed \($0)") }
+        let page = { (raw: String, probe: @escaping @Sendable (URL) async throws -> Void) in
+            await Account.tokenPage(for: raw, probe: probe)?.absoluteString
+        }
+        var got = await page(" localhost:8080/jira ", noTLS)
+        XCTAssertEqual(got, "http://localhost:8080/jira/secure/ViewProfile.jspa" + tab)
+        got = await page("localhost:8080/jira", { _ in })
+        XCTAssertEqual(got, "https://localhost:8080/jira/secure/ViewProfile.jspa" + tab)
+        got = await page("localhost:8080", { _ in throw URLError(.serverCertificateUntrusted) })
+        XCTAssertEqual(got, "https://localhost:8080/secure/ViewProfile.jspa" + tab)
+        got = await page("localhost:8080", { _ in throw URLError(.timedOut) })
+        XCTAssertEqual(got, "https://localhost:8080/secure/ViewProfile.jspa" + tab)
+        got = await page("https://localhost:8080/jira", never)
+        XCTAssertEqual(got, "https://localhost:8080/jira/secure/ViewProfile.jspa" + tab)
+        got = await page("http://localhost:8080/jira", never)
+        XCTAssertEqual(got, "http://localhost:8080/jira/secure/ViewProfile.jspa" + tab)
+        got = await page("team", never)
+        XCTAssertEqual(got, "https://team.atlassian.net/secure/ViewProfile.jspa" + tab)
+        got = await page("user:secret@localhost:8080", never)
+        XCTAssertNil(got)
+        got = await page("file://localhost/path", never)
+        XCTAssertNil(got)
+        got = await page("  ", never)
+        XCTAssertNil(got)
+    }
+
     /// A link on a Server's base URL goes to the account signed in through another address; a site no account is
     /// on finds none, rather than the first account (CON-295).
     @MainActor func testALinkFindsItsAccountByHostOrServerBaseURL() {

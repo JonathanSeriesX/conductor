@@ -65,6 +65,47 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
         comps.scheme = "http"
         return comps.url
     }
+
+    /// A Server's own page for a new personal access token.
+    static func tokenPage(on site: URL) -> URL {
+        site.appending(path: "secure/ViewProfile.jspa").appending(queryItems: [
+            URLQueryItem(name: "selectedTab", value: "com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens")
+        ])
+    }
+
+    /// The token page for the site as typed, worked out when its link is clicked, never while typing: a Server typed
+    /// without a scheme gets one HTTPS probe, and the page over http only where `plainHTTPSite` would sign in
+    /// over it (no TLS there). A typed scheme, a path, Cloud and a bad certificate stay as they are.
+    static func tokenPage(
+        for raw: String, probe: @Sendable (URL) async throws -> Void = Account.probeHTTPS
+    ) async -> URL? {
+        guard let site = normalizeSite(raw), ["http", "https"].contains(site.scheme?.lowercased()),
+            site.user == nil, site.password == nil
+        else { return nil }
+        guard !raw.contains("://"), Account(site: site, email: "", token: "").isServer else {
+            return tokenPage(on: site)
+        }
+        do { try await probe(site) } catch {
+            if let http = plainHTTPSite(raw, after: error) { return tokenPage(on: http) }
+        }
+        return tokenPage(on: site)
+    }
+
+    /// A HEAD to the site over https that carries nothing of the user's: no token, no cookies or stored credentials,
+    /// no cache, and no redirect followed. Only whether TLS answered counts; the system's certificate checks stand.
+    static func probeHTTPS(_ site: URL) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 5
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        var req = URLRequest(url: site)
+        req.httpMethod = "HEAD"
+        _ = try await session.data(for: req, delegate: StopAtRedirect())
+    }
 }
 
 struct JiraError: LocalizedError, Sendable {

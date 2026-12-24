@@ -17,6 +17,8 @@ struct LoginView: View {
     @State private var error: String?
 
     @State private var busy = false
+    @State private var openingTokenPage = false
+    @Environment(\.openURL) private var openURL
     @FocusState private var editingSite: Bool
     @FocusState private var editingToken: Bool
     private var server: Bool {
@@ -93,15 +95,18 @@ struct LoginView: View {
                 .keyboardShortcut(.defaultAction)
             }
 
-            if server, let url = Account.normalizeSite(site) {
-                Link(
-                    "Create a personal access token in your Jira profile",
-                    destination: url.appending(path: "secure/ViewProfile.jspa").appending(queryItems: [
-                        URLQueryItem(
-                            name: "selectedTab",
-                            value: "com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens")
-                    ])
-                )
+            if server {
+                // A site typed without a scheme is tried over https on the click, not while typed (CON-324).
+                Button("Create a personal access token in your Jira profile") {
+                    let typed = site
+                    openingTokenPage = true
+                    Task {
+                        defer { openingTokenPage = false }
+                        if let page = await Account.tokenPage(for: typed), site == typed { openURL(page) }
+                    }
+                }
+                .buttonStyle(.link)
+                .disabled(openingTokenPage)
                 .font(.footnote)
             } else {
                 Link(
