@@ -331,6 +331,7 @@ struct RootView: View {
                     IssueListView(
                         filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore
                     )
+                    .id(ObjectIdentifier(listStore))
                         // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window
                         // on a 13" MacBook Air, after the sidebar. And never narrower than its toolbar: the
                         // title never truncates, so a long "sorted by" (German) would otherwise push the
@@ -393,7 +394,17 @@ struct RootView: View {
             BinUndo.openBin = { openWindow(id: "bin") }
             restoreOnce()
         }
-        .onChange(of: session.states.count) { restoreOnce() }
+        .onChange(of: session.states.map(\.id)) { old, current in
+            let remaining = Set(current)
+            if !remaining.isSuperset(of: old) {
+                // A unified query can stay identical across sign-out. Neither its cached
+                // pages nor its in-flight loads may keep the removed account visible.
+                listStore.stopLoading()
+                listStore = IssueListStore()
+                selection = selection.filter { remaining.contains($0.accountID) }
+            }
+            restoreOnce()
+        }
         .onChange(of: session.isRestoring) { restoreOnce() }
         .onChange(of: session.windowsRestored) { restoreOnce() }
         .onChange(of: filters) { old, new in

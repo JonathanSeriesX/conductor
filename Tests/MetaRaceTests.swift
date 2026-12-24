@@ -38,6 +38,17 @@ final class MetaRaceTests: XCTestCase {
     override func setUp() { URLProtocol.registerClass(BoardStub.self) }
     override func tearDown() { URLProtocol.unregisterClass(BoardStub.self) }
 
+    @MainActor func testRetryAfterAccountRemovalCannotSignItInOrRestoreItsError() async {
+        let session = Session()
+        let removed = client.account
+        // A retry scheduled from the sidebar can start after Remove Account has run.
+        XCTAssertFalse(session.accounts.contains { $0.id == removed.id })
+        await session.retry(removed)
+        XCTAssertNil(session.unreachable[removed.id])
+        XCTAssertNil(session.state(removed.id))
+        XCTAssertFalse(session.accounts.contains { $0.id == removed.id })
+    }
+
     /// Picks board `first`, then `second` while the first's configuration is still out, as the toolbar menu does.
     @MainActor private func pick(_ first: Int, then second: Int) async -> (
         BoardStore, Task<Void, Never>, Task<Void, Never>

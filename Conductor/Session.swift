@@ -894,6 +894,8 @@ final class Session {
         for (st, task) in pending {
             let failure = await task.value
             let account = st.account
+            // A cached account could be removed while its launch check was still in flight.
+            guard stored.contains(account) else { continue }
             if failure == nil {
                 attach(st)
                 isRestoring = false
@@ -954,7 +956,20 @@ final class Session {
     }
 
     func retry(_ account: Account) async {
-        do { try await add(account) } catch { unreachable[account.id] = error }
+        // Retry verifies an existing account. It must never save credentials or add back
+        // a site removed while this task was queued or waiting on the network.
+        guard stored.contains(account) else { return }
+        let st = state(account.id) ?? AccountState(account: account)
+        guard st.account == account else { return }
+        do {
+            try await st.load()
+            guard stored.contains(account), st.account == account else { return }
+            attach(st)
+            unreachable[account.id] = nil
+            reloadTick += 1
+        } catch {
+            if stored.contains(account), st.account == account { unreachable[account.id] = error }
+        }
     }
 
     func remove(_ account: Account) {
