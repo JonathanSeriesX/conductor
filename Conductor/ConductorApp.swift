@@ -461,7 +461,7 @@ struct RootView: View {
             dismissWindow(id: "main")
         }
         .onOpenURL {
-            #if DEBUG
+            #if DEBUG || PROBES
                 FrameProbe.shared.input("url")
             #endif
             session.open(url: $0)
@@ -581,7 +581,8 @@ struct RootView: View {
     }
 }
 
-#if DEBUG
+// PROBES: a Release build that keeps the frame probe, for timing what ships (qa/QA-SPEC-PERF.md).
+#if DEBUG || PROBES
     /// With CONDUCTOR_FRAMES set: once a second, how many display-link ticks the main thread answered late (over
     /// one and a half refreshes apart, a dropped frame) and the longest gap, on stderr. For scroll tests; the screen
     /// recorder counts the window server's drops too.
