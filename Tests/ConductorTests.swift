@@ -1097,6 +1097,21 @@ final class FilterAndDurationTests: XCTestCase {
     }
 }
 
+
+    func testAServersOwnLinksAreFetchedWhereItIsSignedIn() {
+        // Icons and avatars carry the base URL; they go to the address signed in through, under its path (CON-344).
+        let (base, site) = (
+            URL(string: "https://jira.tailnet.example/jira")!, URL(string: "http://127.0.0.1:8080/jira/")!
+        )
+        XCTAssertEqual(
+            Session.moved(
+                URL(string: "https://jira.tailnet.example/jira/secure/viewavatar?size=xsmall&avatarId=10318")!,
+                from: base, to: site
+            ).absoluteString, "http://127.0.0.1:8080/jira/secure/viewavatar?size=xsmall&avatarId=10318")
+        let other = URL(string: "https://secure.gravatar.com/avatar/abc?d=mm")!
+        XCTAssertEqual(Session.moved(other, from: base, to: site), other)
+        XCTAssertEqual(Session.moved(base.appending(path: "images/a.svg"), from: base, to: base).host(), base.host())
+    }
 final class BoardTests: XCTestCase {
     private func issue(_ key: String, assignee: String?) throws -> Issue {
         let who = assignee.map { #"{"accountId":"\#($0)","displayName":"\#($0.capitalized)"}"# } ?? "null"

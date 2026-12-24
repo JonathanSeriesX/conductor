@@ -769,6 +769,26 @@ final class Session {
     }
     /// The client that can fetch a given URL with the right credentials; any client for public hosts.
     func client(for url: URL) -> JiraClient? { state(host: url.host() ?? "")?.client ?? states.first?.client }
+    /// Where to fetch a URL: a Server's own links (its type, priority and project icons, its avatars) carry its base
+    /// URL, which need not be the address signed in through, nor one this Mac reaches (CON-344). Any other as it is.
+    func reachable(_ url: URL) -> URL {
+        guard let st = state(host: url.host() ?? ""), let base = st.baseURL else { return url }
+        return Self.moved(url, from: base, to: st.client.account.site)
+    }
+    /// `url` under `base`, as the same path under `site`.
+    nonisolated static func moved(_ url: URL, from base: URL, to site: URL) -> URL {
+        guard url.host() == base.host(), (base.scheme, base.host(), base.port) != (site.scheme, site.host(), site.port),
+            var c = URLComponents(url: site, resolvingAgainstBaseURL: false),
+            let u = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url }
+        let under = URLComponents(url: base, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        var rest = u.percentEncodedPath
+        if under.count > 1, rest.hasPrefix(under) { rest.removeFirst(under.count) }
+        while c.percentEncodedPath.hasSuffix("/") { c.percentEncodedPath.removeLast() }
+        c.percentEncodedPath += rest.hasPrefix("/") ? rest : "/" + rest
+        c.percentEncodedQuery = u.percentEncodedQuery
+        return c.url ?? url
+    }
 
     // MARK: Lifecycle
 

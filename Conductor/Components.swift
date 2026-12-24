@@ -201,7 +201,9 @@ struct RemoteImage: View {
             Image(nsImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill).inactiveDim()
         } else if let url {
             fallback.task(id: url) {
-                guard let client = session.client(for: url), let data = try? await client.data(for: url) else { return }
+                guard let client = session.client(for: url),
+                    let data = try? await client.data(for: session.reachable(url))
+                else { return }
                 var decoded: NSImage?
                 // Rasterized off the main thread: a new icon's dozen bitmaps cost a page's scroll a frame.
                 if !fit { decoded = await Task.detached(priority: .userInitiated) { ImageCache.svg(data) }.value }

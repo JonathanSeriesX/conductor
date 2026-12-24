@@ -1729,7 +1729,7 @@ struct IssueDetailView: View {
             ImageCache.shared.setObject(img, forKey: url as NSURL)
             return img
         }
-        guard let client = session.client(for: url), let data = try? await client.data(for: url),
+        guard let client = session.client(for: url), let data = try? await client.data(for: session.reachable(url)),
             let img = await DiskCache.decodeImage(data, maxPixels: maxPixels)
         else { return nil }
         DiskCache.saveImage(data, for: url)
