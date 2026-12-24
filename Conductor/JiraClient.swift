@@ -219,10 +219,14 @@ struct JiraClient: Sendable {
 
     private func request(
         _ path: String, query: [String: String] = [:], method: String = "GET", body: (any Encodable)? = nil,
-        base: URL? = nil
+        base: URL? = nil, reconcile: [String] = []
     ) async throws -> Data {
         var comps = URLComponents(url: (base ?? api).appending(path: path), resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        if !query.isEmpty {
+            comps.queryItems =
+                query.map { URLQueryItem(name: $0.key, value: $0.value) }
+                + reconcile.map { URLQueryItem(name: "reconcileIssues", value: $0) }
+        }
         var req = URLRequest(url: comps.url!)
         req.httpShouldHandleCookies = false
         req.httpMethod = method
@@ -261,8 +265,10 @@ struct JiraClient: Sendable {
         }
     }
 
-    private func get<T: Decodable>(_ path: String, query: [String: String] = [:], base: URL? = nil) async throws -> T {
-        try decoder.decode(T.self, from: try await request(path, query: query, base: base))
+    private func get<T: Decodable>(
+        _ path: String, query: [String: String] = [:], base: URL? = nil, reconcile: [String] = []
+    ) async throws -> T {
+        try decoder.decode(T.self, from: try await request(path, query: query, base: base, reconcile: reconcile))
     }
 
     private func send<T: Decodable>(_ path: String, method: String, body: some Encodable) async throws -> T {
@@ -423,9 +429,12 @@ struct JiraClient: Sendable {
     var largestPage: Int { server ? 1000 : 100 }
 
     /// Server pages by offset; its `nextPageToken` is the next offset, so callers page the same way.
-    func search(jql: String, nextPageToken: String? = nil, fields: String? = nil, maxResults: Int = 50) async throws
-        -> SearchPage
-    {
+    /// `written`: ids of issues just written (`IssueWrites.recent`). Cloud's search index runs seconds behind a write:
+    /// the list reloaded right after one still held the issue it had lost, or had it in its old place (CON-342). Cloud
+    /// checks the issues named as they are now, 50 at most; Server's index does not lag.
+    func search(
+        jql: String, nextPageToken: String? = nil, fields: String? = nil, maxResults: Int = 50, written: [String] = []
+    ) async throws -> SearchPage {
         var q = ["jql": jql, "maxResults": "\(maxResults)", "fields": fields ?? listFields]
         if server {
             q["jql"] = Self.serverJQL(jql)
@@ -438,13 +447,20 @@ struct JiraClient: Sendable {
                 issues: await serverDetails(page.issues), nextPageToken: more ? "\(end)" : nil, isLast: !more,
                 total: page.total)
         }
-        if let nextPageToken { q["nextPageToken"] = nextPageToken }
-        return try await get("search/jql", query: q)
+        // Every page of a search must name the same issues, whatever was written since: its token carries them.
+        let carried = nextPageToken?.split(separator: "|").map(String.init)
+        if let token = carried?.first { q["nextPageToken"] = token }
+        let ids = carried.map { Array($0.dropFirst()) } ?? written
+        let page: SearchPage = try await get("search/jql", query: q, reconcile: ids)
+        return SearchPage(
+            issues: page.issues, nextPageToken: page.nextPageToken.map { ([$0] + ids).joined(separator: "|") },
+            isLast: page.isLast)
     }
 
     /// The keys a query matches, in its order, up to `limit`, and whether it matches more: a list's rows and their
-    /// order without the rows. Asked for keys alone, Cloud serves 5,000 a request, Server 1,000.
-    func keys(jql: String, limit: Int) async throws -> (keys: [String], more: Bool) {
+    /// order without the rows. Asked for keys alone, Cloud serves 5,000 a request, Server 1,000. `written`: as `search`
+    /// takes it.
+    func keys(jql: String, limit: Int, written: [String] = []) async throws -> (keys: [String], more: Bool) {
         struct Page: Decodable {
             struct Key: Decodable { let key: String }
             let issues: [Key]
@@ -463,7 +479,7 @@ struct JiraClient: Sendable {
                 guard !page.issues.isEmpty, keys.count < page.total ?? 0 else { return (keys, false) }
             } else {
                 if let token { q["nextPageToken"] = token }
-                let page: Page = try await get("search/jql", query: q)
+                let page: Page = try await get("search/jql", query: q, reconcile: written)
                 keys += page.issues.map(\.key)
                 guard page.isLast != true, let next = page.nextPageToken, !page.issues.isEmpty else {
                     return (keys, false)

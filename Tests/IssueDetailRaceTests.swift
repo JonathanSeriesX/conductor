@@ -50,7 +50,7 @@ final class IssueDetailRaceTests: XCTestCase {
         XCTAssertNil(IssueDetailStore.takeSeed(targets[2], writes: writes))
         IssueDetailStore.seed(targets + [other], account: account, cached: cache)
         let finish = writes.stage(issues[0], \.fields.summary, "Pending")
-        writes.committed(targets[3].key)
+        writes.committed(targets[3].key, id: nil)
         XCTAssertNil(IssueDetailStore.takeSeed(other, writes: writes))
         XCTAssertEqual(IssueDetailStore.takeSeed(targets[1], writes: writes)?.issue, issues[1])
         XCTAssertNil(IssueDetailStore.takeSeed(targets[2], writes: writes))
@@ -184,14 +184,20 @@ extension IssueDetailRaceTests {
     @MainActor func testPartialBatchRollsBackOnlyTheFailedRow() async throws {
         let writes = IssueWrites()
         let first = try XCTUnwrap(store().issue)
-        let second = try JSONDecoder().decode(Issue.self, from: Data(
-            #"{"id":"2","key":"QA-2","fields":{"summary":"Two","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#.utf8))
+        let second = try JSONDecoder().decode(
+            Issue.self,
+            from: Data(
+                #"{"id":"2","key":"QA-2","fields":{"summary":"Two","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+                    .utf8))
         var rows = [first, second]
-        let job = writes.batch(rows, \.fields.summary, to: { _ in "Provisional" }, publish: { keys, patch in
-            for i in rows.indices where keys.contains(rows[i].key) { patch(&rows[i]) }
-        }, send: { key, _ in
-            if key == "QA-2" { throw URLError(.timedOut) }
-        })
+        let job = writes.batch(
+            rows, \.fields.summary, to: { _ in "Provisional" },
+            publish: { keys, patch in
+                for i in rows.indices where keys.contains(rows[i].key) { patch(&rows[i]) }
+            },
+            send: { key, _ in
+                if key == "QA-2" { throw URLError(.timedOut) }
+            })
         XCTAssertEqual(rows.map(\.fields.summary), ["Provisional", "Provisional"])
         var fresh = first
         writes.overlay(&fresh)
@@ -207,7 +213,8 @@ extension IssueDetailRaceTests {
 
     @MainActor func testDropBackToTheFirstColumnWhileAMoveIsPending() async throws {
         let board = BoardStore()
-        let state = AccountState(account: Account(site: URL(string: "https://moves.atlassian.net")!, email: "e", token: "t"))
+        let state = AccountState(
+            account: Account(site: URL(string: "https://moves.atlassian.net")!, email: "e", token: "t"))
         let issue = try XCTUnwrap(store().issue)
         let a = issue.fields.status
         let b = Status(id: "2", name: "Open", statusCategory: a.statusCategory)
@@ -220,15 +227,19 @@ extension IssueDetailRaceTests {
             var finishes = 0
             let gate = WriteGate()
             func publish(_ status: Status) {
-                board.apply(.init(targets: [.init(accountID: state.id, key: issue.key)], change: { $0.fields.status = status }), account: state.id)
+                board.apply(
+                    .init(targets: [.init(accountID: state.id, key: issue.key)], change: { $0.fields.status = status }),
+                    account: state.id)
             }
-            let first = board.move(issue, to: column(b), state: state, publish: publish, finish: { finishes += 1 }) { old in
+            let first = board.move(issue, to: column(b), state: state, publish: publish, finish: { finishes += 1 }) {
+                old in
                 starts.append(old)
                 await gate.wait()
                 return b
             }
             XCTAssertEqual(board.issues(in: column(b)).count, 1)
-            let second = board.move(issue, to: column(a), state: state, publish: publish, finish: { finishes += 1 }) { old in
+            let second = board.move(issue, to: column(a), state: state, publish: publish, finish: { finishes += 1 }) {
+                old in
                 starts.append(old)
                 if lastFails { throw URLError(.timedOut) }
                 return a
@@ -254,7 +265,7 @@ extension IssueDetailRaceTests {
         let finish = writes.stage(old, \.fields.summary, "Pending")
         let visible = writes.reconcile([old], since: start, current: [old])
         XCTAssertEqual(visible.first?.fields.summary, "Pending")
-        writes.committed(old.key)
+        writes.committed(old.key, id: nil)
         XCTAssertNil(finish(true))
         var confirmed = old
         confirmed.fields.summary = "Confirmed"

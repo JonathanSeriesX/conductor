@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import XCTest
 
 @testable import Conductor
@@ -2264,5 +2265,161 @@ final class SortWordsAndSignInTests: XCTestCase {
                 XCTAssertEqual(e.errorDescription, "Invalid personal access token.", name)
             }
         }
+    }
+}
+
+/// Sixty open issues, L-1 the latest updated, of which L-55 was just written: lag.atlassian.net answers as Cloud, whose
+/// index has not seen the write (CON-342: L-55 set to Done is still listed, on top; L-55 assigned is still in its old
+/// place and not among the changed) unless the search names the issue to reconcile; lag.example.com as Server, which
+/// has seen it. The fields an answer carries are fresh either way.
+final class LagStub: URLProtocol {
+    enum Write { case none, done, assigned }
+    static let write = Mutex(Write.none)
+    /// The page token of each search and the issues it named to reconcile.
+    static let asked = Mutex<[(token: String?, named: [String])]>([])
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host()?.hasPrefix("lag.") == true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    private static func issue(_ n: Int, _ write: Write) -> String {
+        let written = n == 55 && write != .none
+        let updated =
+            written ? "2026-12-24T09:00:00.000+0000" : String(format: "2026-10-05T09:%02d:00.000+0000", 60 - n)
+        let status =
+            written && write == .done
+            ? #"{"id":"3","name":"Done","statusCategory":{"key":"done","name":"Done"}}"#
+            : #"{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}}"#
+        return
+            #"{"id":"\#(n)","key":"L-\#(n)","fields":{"summary":"s","updated":"\#(updated)","status":\#(status),"issuetype":{"id":"1","name":"Task"}}}"#
+    }
+
+    override func startLoading() {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in query.first { $0.name == name }?.value }
+        let last = request.url!.lastPathComponent
+        var body = last == "approximate-count" ? #"{"count":60}"# : "{}"
+        if ["jql", "search"].contains(last) {
+            let named = query.filter { $0.name == "reconcileIssues" }.compactMap(\.value)
+            let search = (token: value("nextPageToken"), named: named)
+            Self.asked.withLock { $0.append(search) }
+            let (write, jql) = (Self.write.withLock { $0 }, value("jql") ?? "")
+            let others = (1...60).filter { $0 != 55 }
+            var (found, changed) = (Array(1...60), [Int]())
+            switch (write, last == "search" || named.contains("55")) {
+            case (.none, _), (.assigned, false): break
+            case (.assigned, true), (.done, false): (found, changed) = ([55] + others, [55])
+            case (.done, true): found = others
+            }
+            if jql.contains("updated >=") { found = changed }
+            if jql.contains("issuekey in") { found = (1...60).filter { jql.contains("\"L-\($0)\"") } }
+            let start = (value("nextPageToken") ?? value("startAt")).flatMap(Int.init) ?? 0
+            let end = min(start + (value("maxResults").flatMap(Int.init) ?? 50), found.count)
+            let page = found[min(start, end)..<end].map {
+                value("fields") == "key" ? #"{"key":"L-\#($0)"}"# : Self.issue($0, write)
+            }
+            let next = end < found.count ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
+            body = #"{"issues":[\#(page.joined(separator: ","))],"total":\#(found.count),\#(next)}"#
+        }
+        client?.urlProtocol(
+            self,
+            didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// CON-342: the reload right after a write, on a Cloud site whose search has not caught up with it.
+final class SearchLagTests: XCTestCase {
+    override func setUp() {
+        URLProtocol.registerClass(LagStub.self)
+        LagStub.asked.withLock { $0 = [] }
+    }
+    override func tearDown() { URLProtocol.unregisterClass(LagStub.self) }
+
+    /// The list with L-55 selected, reloaded once after `write` to it; `places` is each place the row had on screen.
+    @MainActor private func reload(after write: LagStub.Write, host: String) async throws -> (
+        store: IssueListStore, target: IssueTarget, places: [Int?]
+    ) {
+        let state = AccountState(account: Account(site: URL(string: "https://\(host)")!, email: "e", token: "t"))
+        let store = IssueListStore()
+        var typed = ListFilters()
+        typed.text = "project = L AND statusCategory != Done ORDER BY updated DESC"
+        let filters = typed
+        LagStub.write.withLock { $0 = .none }
+        await store.load(filters, accounts: [state])
+        XCTAssertEqual(store.rows.map(\.issue.key), (1...60).map { "L-\($0)" })
+        let target = IssueTarget(accountID: state.id, key: "L-55")
+        store.keep([target])
+        LagStub.write.withLock { $0 = write }
+        state.writes.committed(target.key, id: "55")
+        var places: [Int?] = []
+        func look() {
+            let place = store.displayRows(expanded: []).firstIndex { $0.row.target == target }
+            if places.last != .some(place) { places.append(place) }
+        }
+        look()
+        let load = Task { await store.load(filters, accounts: [state]) }
+        while !store.isLoading { await Task.yield() }
+        while store.isLoading {
+            look()
+            await Task.yield()
+        }
+        await load.value
+        look()
+        return (store, target, places)
+    }
+
+    /// A row set to Done far down greys where it stands, on Cloud as on Server, and goes with the selection.
+    @MainActor func testARowSetToDoneStaysInItsPlaceUntilTheSelectionLeavesIt() async throws {
+        for host in ["lag.atlassian.net", "lag.example.com"] {
+            let (store, target, places) = try await reload(after: .done, host: host)
+            XCTAssertEqual(places, [54], host)
+            XCTAssertEqual(store.stale, ["\(target.accountID)|L-55"], host)
+            store.keep([])
+            for _ in 0..<200 where store.rows.count == 60 { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(store.rows.map(\.issue.key), (1...60).filter { $0 != 55 }.map { "L-\($0)" }, host)
+        }
+    }
+
+    /// A row edited far down goes to the top of a list sorted by update, once, with its new date.
+    @MainActor func testAnEditedRowGoesStraightToTheTop() async throws {
+        for host in ["lag.atlassian.net", "lag.example.com"] {
+            let (store, _, places) = try await reload(after: .assigned, host: host)
+            XCTAssertEqual(places, [54, 0], host)
+            XCTAssertTrue(store.stale.isEmpty, host)
+            XCTAssertEqual(store.rows.count, 60, host)
+            XCTAssertEqual(
+                store.rows.first?.issue.fields.updated, JiraClient.fastDate("2026-12-24T09:00:00.000+0000"), host)
+        }
+    }
+
+    /// Server, whose index does not lag, is never asked to reconcile.
+    @MainActor func testServerIsNotAskedToReconcile() async throws {
+        _ = try await reload(after: .done, host: "lag.example.com")
+        XCTAssertTrue(LagStub.asked.withLock { $0.allSatisfy { $0.named.isEmpty } })
+    }
+
+    /// Jira wants the same issues named on every page of a search: a write between two pages does not join them.
+    func testEveryPageOfASearchNamesTheIssuesTheFirstDid() async throws {
+        let client = JiraClient(
+            account: Account(site: URL(string: "https://lag.atlassian.net")!, email: "e", token: "t"))
+        for first in [[], ["55", "7"]] {
+            LagStub.asked.withLock { $0 = [] }
+            let page = try await client.search(jql: "project = L", written: first)
+            _ = try await client.search(jql: "project = L", nextPageToken: page.nextPageToken, written: ["9"])
+            let asked = LagStub.asked.withLock { $0 }
+            XCTAssertEqual(asked.map { $0.token }, [nil, "50"])
+            XCTAssertEqual(asked.map { $0.named }, [first, first])
+        }
+    }
+
+    /// The last 50 written, the newest last, each once: what Jira reconciles in one search.
+    @MainActor func testTheIssuesToReconcileAreTheLastFiftyWritten() {
+        let writes = IssueWrites()
+        for n in (1...60) + [20] { writes.committed("L-\(n)", id: "\(n)") }
+        writes.committed("L-61", id: nil)
+        XCTAssertEqual(writes.recent, ((11...60).filter { $0 != 20 } + [20]).map(String.init))
     }
 }

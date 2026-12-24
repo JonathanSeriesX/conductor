@@ -16,7 +16,18 @@ struct IssueTarget: Hashable, Codable, Sendable {
     /// Loads on any page of this account can recognise an answer from before a successful write.
     private(set) var versions: [String: Int] = [:]
     func version(_ key: String) -> Int { versions[key, default: 0] }
-    func committed(_ key: String) { versions[key, default: 0] += 1 }
+    func committed(_ key: String, id: String?) {
+        versions[key, default: 0] += 1
+        guard let id else { return }
+        written.removeAll { $0.id == id }
+        written.append((id, .now))
+        // ponytail: Jira reconciles 50 issues a search; of a larger bulk write the first ones wait for a later reload.
+        if written.count > 50 { written.removeFirst() }
+    }
+    private var written: [(id: String, at: Date)] = []
+    /// Ids of the issues written in the last five minutes, for a list's searches to name (see `JiraClient.search`):
+    /// Atlassian puts the lag of Cloud's index at a few seconds to minutes.
+    var recent: [String] { written.filter { $0.at.timeIntervalSinceNow > -300 }.map { $0.id } }
     func hasEdits(_ key: String) -> Bool { pending[key] != nil }
     var hasPending: Bool { !pending.isEmpty }
 

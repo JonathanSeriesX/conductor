@@ -262,8 +262,11 @@ final class BoardStore {
         var cards = issues
         for i in cards.indices where touched.contains(cards[i].key) {
             latestRefresh[cards[i].key] = nil
-            if let fresh = change.issue, fresh.key == cards[i].key { cards[i] = fresh }
-            else { change.change?(&cards[i]) }
+            if let fresh = change.issue, fresh.key == cards[i].key {
+                cards[i] = fresh
+            } else {
+                change.change?(&cards[i])
+            }
         }
         issues = cards
     }
@@ -348,7 +351,7 @@ final class BoardStore {
             if !targets.contains(confirmed.id) {
                 do {
                     confirmed = try await transfer(confirmed)
-                    state.writes.committed(key)
+                    state.writes.committed(key, id: issue.id)
                     landed[key] = confirmed
                 } catch {
                     if !error.isCancelled { self.error = error.localizedDescription }
@@ -364,7 +367,8 @@ final class BoardStore {
 
     /// The transition must be looked up after the previous move has landed. Its id depends on
     /// the starting status, which may have changed since the drag began.
-    func transfer(_ key: String, from old: Status, to column: BoardConfiguration.Column, client: JiraClient) async throws
+    func transfer(_ key: String, from old: Status, to column: BoardConfiguration.Column, client: JiraClient)
+        async throws
         -> Status
     {
         let targets = Set(column.statuses.map(\.id))
@@ -686,7 +690,10 @@ struct BoardView: View {
         guard let state else { return }
         _ = state.writes.enqueue(keys) {
             do { try await op() } catch { store.error = error.localizedDescription }
-            keys.forEach { state.writes.committed($0); session.touched($0) }
+            for key in keys {
+                state.writes.committed(key, id: store.issues.first { $0.key == key }?.id)
+                session.touched(key)
+            }
             Task { await store.refresh(keys, client: state.client) }
         }
     }

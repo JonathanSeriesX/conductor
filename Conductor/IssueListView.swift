@@ -233,7 +233,8 @@ final class IssueListStore {
         jql: String, state: AccountState, nextPageToken: String? = nil, cache: Bool, size: Int = 50,
         remembers: Bool = true
     ) async throws -> SearchPage {
-        let page = try await state.client.search(jql: jql, nextPageToken: nextPageToken, maxResults: size)
+        let page = try await state.client.search(
+            jql: jql, nextPageToken: nextPageToken, maxResults: size, written: state.writes.recent)
         // The rows' icons and avatars from disk into memory on other threads, before any row is made: a row's first
         // layout read and decoded each on the main thread. One not on disk yet is still the row's to fetch.
         let urls = AccountState.imageURLs(page.issues, projects: [], me: nil)
@@ -746,7 +747,8 @@ final class IssueListStore {
     ) {
         var keys: [String] = []
         for (n, part) in parts.enumerated() {
-            let got = try await state.client.keys(jql: part, limit: limit - keys.count)
+            let got = try await state.client.keys(
+                jql: part, limit: limit - keys.count, written: state.writes.recent)
             keys += got.keys
             if got.more || keys.count >= limit { return (keys, got.more || n + 1 < parts.count) }
         }
@@ -1137,7 +1139,7 @@ struct IssueListView: View {
                 guard let state = rows.first?.state, rows.allSatisfy({ $0.state === state }) else { return nil }
                 return NSHostingMenu(
                     rootView: IssueMenu(
-                        issues: rows.map(\.issue), state: state, write: { act(rows.map(\.target), $0) }
+                        issues: rows.map(\.issue), state: state, write: { act(rows, $0) }
                     )
                     // Titles alone, as the List's context menu had: a hosting menu draws the icons too.
                     .labelStyle(.titleOnly)
@@ -1562,16 +1564,15 @@ struct IssueListView: View {
 
     /// Runs a write with its rows marked busy, then reloads the list and the open issue so both show the result;
     /// the rows already show what the menu patched in, so the reload only confirms and re-sorts.
-    private func act(_ targets: [IssueTarget], _ op: @escaping () async throws -> Void) {
-        guard let id = targets.first?.accountID, targets.allSatisfy({ $0.accountID == id }),
-            let state = session.state(id)
+    private func act(_ rows: [ListRow], _ op: @escaping () async throws -> Void) {
+        guard let id = rows.first?.state.id, rows.allSatisfy({ $0.state.id == id }), let state = session.state(id)
         else { return }
-        store.begin(targets)
-        _ = state.writes.enqueue(targets.map(\.key)) {
+        store.begin(rows.map(\.target))
+        _ = state.writes.enqueue(rows.map(\.issue.key)) {
             do { try await op() } catch { store.error = error.localizedDescription }
-            for target in targets {
-                state.writes.committed(target.key)
-                if store.end(target) { session.touched(target.key) }
+            for row in rows {
+                state.writes.committed(row.issue.key, id: row.issue.id)
+                if store.end(row.target) { session.touched(row.issue.key) }
             }
         }
     }

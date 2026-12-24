@@ -173,6 +173,7 @@ final class Bin {
         case .preset: break
         }
         remove(item)
+        st.writes.committed(item.key, id: st.peek[item.key]?.id)
         session.touched(item.key)
     }
 

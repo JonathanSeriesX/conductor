@@ -585,6 +585,7 @@ struct CreateIssueView: View {
             do {
                 let created = try await c.createIssue(fields: try m.payload())
                 UserDefaults.standard.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
+                st.writes.committed(created.key, id: created.id)  // or the lists reload before Jira's search has it
                 session.listTick += 1
                 // The parent's page lists its new subtask or child.
                 let parent = m.parentKey.trimmingCharacters(in: .whitespaces).uppercased()

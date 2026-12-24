@@ -481,13 +481,14 @@ final class IssueDetailStore {
     ) -> Task<Bool, Never> {
         let target = IssueTarget(accountID: state.id, key: key)
         let client = state.client
+        let id = displayed == target ? issue?.id : nil  // now: the page may show another issue when Jira answers
         working += 1
         if ordered { outstanding[target, default: 0] += 1 }
         let write: @MainActor () async -> Bool = {
             let ok: Bool
             do {
                 try await op(client)
-                state.writes.committed(key)
+                state.writes.committed(key, id: id)
                 self.changed.insert(target)
                 ok = true
             } catch {
@@ -2176,10 +2177,11 @@ struct IssueDetailView: View {
             draft.utf16.count <= 255, draft != store.issue?.fields.summary
         else { return }
         let key = old.key
+        let id = store.issue?.id
         _ = state.writes.enqueue([key]) {
             do {
                 try await state.client.editIssue(key, fields: ["summary": .string(draft)])
-                state.writes.committed(key)
+                state.writes.committed(key, id: id)
                 session.touched(key)
             } catch {
                 if !error.isCancelled { store.error = error.localizedDescription }
