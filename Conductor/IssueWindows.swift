@@ -1,0 +1,289 @@
+import SwiftUI
+
+/// The issue windows, by the issue each shows: a request raises the window there is rather than opening a second. They
+/// are AppKit's own. A SwiftUI `WindowGroup` made one for every issue opened and tore it down as it closed, toolbar
+/// and glass with it, 200 and 130 ms of the main thread. Here a closed window is kept, and the next issue goes into
+/// it out of sight, so it comes up with its page in its first frame.
+@MainActor enum IssueWindows {
+    static weak var session: Session?
+    /// Open ones and spares, the oldest first.
+    fileprivate static var all: [IssueWindowController] = []
+
+    /// Only a hint for reading cached pages. AppKit still decides which windows reopen.
+    static var lastTargets: [IssueTarget] {
+        UserDefaults.standard.data(forKey: "lastIssueWindows").flatMap {
+            try? JSONDecoder().decode([IssueTarget].self, from: $0)
+        } ?? []
+    }
+
+    /// `front` is not on screen yet, or not in front.
+    fileprivate static func remember(front: IssueWindowController? = nil) {
+        let open = all.filter { $0.isOpen && $0 !== front }.sorted { $0.window.orderedIndex < $1.window.orderedIndex }
+        let targets = ([front].compactMap { $0 } + open).prefix(5).map(\.page.target)
+        UserDefaults.standard.set(try? JSONEncoder().encode(targets), forKey: "lastIssueWindows")
+    }
+
+    private static func controller(for target: IssueTarget) -> IssueWindowController? {
+        all.first { $0.isOpen && $0.page.target == target }
+    }
+
+    static func window(for target: IssueTarget) -> NSWindow? { controller(for: target)?.window }
+
+    /// The windows on their way up: each waits for the one before it, so that the last one asked for ends in front.
+    private static var opening: Task<Void, Never>?
+
+    /// Shows `target` in its window, or in a new one. `activate`: asked for from outside the app.
+    static func open(_ target: IssueTarget, activate: Bool = false) {
+        guard let session else { return }
+        let shown = controller(for: target)
+        let c = shown ?? spare(session, for: target)
+        if shown == nil { c.show(target) }
+        opening = Task { [opening] in
+            await opening?.value
+            await c.ready()
+            guard c.isOpen else { return }  // closed again meanwhile
+            c.comeForward(placing: shown == nil)
+            if activate { NSApp.activate() }
+            if shown == nil { session.announceWindow(target) }
+            remember(front: c)
+            keepSpare()
+        }
+    }
+
+    /// A closed window, the one that showed `target` last if there is one; a new one before the first was made, or with
+    /// every one open.
+    fileprivate static func spare(_ session: Session, for target: IssueTarget? = nil) -> IssueWindowController {
+        let closed = all.filter { !$0.isOpen }
+        if let c = closed.first(where: { $0.page.target == target }) ?? closed.first { return c }
+        let c = IssueWindowController(session, number: (1...).first { n in !all.contains { $0.number == n } }!)
+        all.append(c)
+        return c
+    }
+
+    private static var making: Task<Void, Never>?
+
+    /// Has a window ready for the next issue. Making one takes the main thread some 200 ms, so it waits until the user
+    /// has left keyboard, mouse and trackpad alone for two seconds.
+    static func keepSpare() {
+        guard making == nil, all.allSatisfy(\.isOpen) else { return }
+        making = Task {
+            defer { making = nil }
+            let any = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
+            while CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) < 2 {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            // Its toolbar and glass, that is: a page to warm up with cost 500 ms when it was a long one.
+            if let session, session.isSignedIn { spare(session).layOut() }
+        }
+    }
+
+    /// The window's issue moves to another (a step along its trail). One that has a window already comes forward there
+    /// instead, and this window closes.
+    fileprivate static func move(_ c: IssueWindowController, to target: IssueTarget) {
+        if let other = controller(for: target), other !== c {
+            // Not inside the update that asks for it.
+            DispatchQueue.main.async {
+                other.window.makeKeyAndOrderFront(nil)
+                c.window.close()
+            }
+            return
+        }
+        c.page.target = target
+        c.window.invalidateRestorableState()
+        remember(front: c)
+    }
+
+    fileprivate static func drop(_ c: IssueWindowController) { all.removeAll { $0 === c } }
+}
+
+/// One issue window, for one issue after another.
+@MainActor final class IssueWindowController: NSObject, NSWindowDelegate, NSWindowRestoration {
+    /// What the window's page is drawn from.
+    @MainActor @Observable final class Page {
+        fileprivate(set) var target: IssueTarget
+        /// A store of its own for every opening: nothing of the last issue (its page, a write still out, its error)
+        /// reaches the next one's, and the page knows an opening from a step along the trail by it.
+        fileprivate(set) var store = IssueDetailStore()
+        fileprivate init(_ target: IssueTarget) { self.target = target }
+    }
+
+    let page: Page
+    let number: Int
+    let window: NSWindow
+    private(set) var isOpen = false
+    private let session: Session
+
+    /// On no issue yet.
+    fileprivate init(_ session: Session, number: Int) {
+        self.session = session
+        self.number = number
+        page = Page(IssueTarget(accountID: session.states.first?.id ?? UUID(), key: ""))
+        // As SwiftUI made them: `defaultSize`, and the frame its window of this number had last.
+        window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 980, height: 820),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
+            defer: false)
+        super.init()
+        page.store.paused = true
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.restorationClass = Self.self
+        // AppKit pictures a restorable window for the next launch, on a thread of its own: as one was ordered in, the
+        // two waited for each other until the window server gave up, half a second, in one opening of five.
+        window.disableSnapshotRestoration()
+        window.collectionBehavior = [.primary, .fullScreenPrimary]
+        window.tabbingIdentifier = "issue"
+        window.identifier = NSUserInterfaceItemIdentifier("issue-AppWindow-\(number)")
+        window.center()
+        window.setFrameUsingName("issue-AppWindow-\(number)")
+        window.setFrameAutosaveName("issue-AppWindow-\(number)")
+        window.delegate = self
+    }
+
+    /// Lays out the page and the toolbar, made on the first call: a window restored at launch goes to AppKit without,
+    /// or making them held up the main window's first frame.
+    fileprivate func layOut() {
+        if window.contentViewController == nil {
+            let host = NSHostingController(
+                rootView: IssueWindowRoot(page: page, session: session) { [weak self] in
+                    if let self { IssueWindows.move(self, to: $0) }
+                })
+            host.sceneBridgingOptions = .all
+            // The least size as constraints: SwiftUI measures the page for it on every pass, and with no sizing option it
+            // takes the window's `contentMinSize` back to zero.
+            host.sizingOptions = []
+            NSLayoutConstraint.activate([
+                host.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 640),
+                host.view.safeAreaLayoutGuide.heightAnchor.constraint(greaterThanOrEqualToConstant: 480),
+            ])
+            let frame = window.frame
+            window.contentViewController = host  // takes the size of an empty page
+            window.setFrame(frame, display: false)
+        }
+        window.layoutIfNeeded()
+    }
+
+    /// Puts `target` in the window, still out of sight.
+    fileprivate func show(_ target: IssueTarget) {
+        isOpen = true
+        let seed = session.state(target.accountID).flatMap {
+            IssueDetailStore.takeSeed(target, writes: $0.writes)
+                ?? IssueDetailStore.recentSeed(target, writes: $0.writes)
+        }
+        let store = IssueDetailStore(seed: seed)
+        if page.target == target { store.content = page.store.content }
+        page.store = store
+        page.target = target
+        window.isRestorable = true
+        window.invalidateRestorableState()
+        layOut()
+        window.makeFirstResponder(nil)
+    }
+
+    /// The page is in place: at once for an issue shown lately, a few frames later for one read from the disk. One
+    /// that has to come from Jira is not waited for.
+    fileprivate func ready() async {
+        for _ in 0..<15 where page.store.displayed != page.target { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    fileprivate func comeForward(placing: Bool) {
+        if placing {
+            place()
+            commit()
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The new page to the window server before the window: shown first, it had the last page for a frame.
+    private func commit() {
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+    }
+
+    /// Offsets the window from the one opened before it, as document windows do: it comes back where it closed, which
+    /// could be exactly on another (CON-260).
+    private func place() {
+        let others = IssueWindows.all.filter { $0 !== self && $0.window.isVisible }.map(\.window)
+        let covered = { others.first { WindowFit.covers($0.frame, [self.window.frame]) } }
+        // From the window it would cover, else the frontmost, until it covers none. Bounded: at the screen's
+        // edge the cascade starts over and can come back to a covered spot.
+        var from = covered() ?? others.min(by: { $0.orderedIndex < $1.orderedIndex })
+        for _ in others {
+            guard let f = from?.frame else { break }
+            window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: f.minX, y: f.maxY)))
+            from = covered()
+        }
+        fit()
+    }
+
+    /// Clear of the Dock, also after a cascade step (CON-306), other than where the user puts it.
+    private func fit() {
+        guard !window.inLiveResize, !window.styleMask.contains(.fullScreen),
+            let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+        else { return }
+        let least = window.frameRect(forContentRect: CGRect(x: 0, y: 0, width: 0, height: 480))
+        let frame = WindowFit.fitted(window.frame, in: visible, minHeight: least.height)
+        if frame != window.frame { window.setFrame(frame, display: true) }
+    }
+
+    func windowDidResize(_ notification: Notification) { if isOpen { fit() } }
+
+    func windowWillClose(_ notification: Notification) {
+        isOpen = false
+        page.store.paused = true
+        // A turn later, which a quit never reaches: AppKit closes the windows on the way out, and the next launch is to
+        // bring them back and read their pages ahead.
+        DispatchQueue.main.async { [self] in
+            guard !isOpen else { return }
+            window.isRestorable = false
+            IssueWindows.remember()
+        }
+        // Not worth taking back out of its screen or tabs. (Not `tabGroup`: asked for, AppKit makes one, 30 ms.)
+        if window.styleMask.contains(.fullScreen) || (window.tabbedWindows?.count ?? 0) > 1 { IssueWindows.drop(self) }
+    }
+
+    // MARK: Restoration
+
+    func window(_ window: NSWindow, willEncodeRestorableState state: NSCoder) {
+        state.encode((try? JSONEncoder().encode(page.target)) as NSData?, forKey: "issue")
+    }
+
+    /// AppKit gives the window its frame, order and keyboard back; it only needs its issue. Its page is read behind
+    /// the launch (see `IssueDetailStore.prepare`), and until it is there, half a second at most, the window is
+    /// transparent: it stood blank. AppKit shows no window, the main one either, before it has this one.
+    static func restoreWindow(
+        withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder,
+        completionHandler: @escaping (NSWindow?, (any Error)?) -> Void
+    ) {
+        guard let session = IssueWindows.session,
+            let data = state.decodeObject(of: NSData.self, forKey: "issue"),
+            let target = try? JSONDecoder().decode(IssueTarget.self, from: data as Data)
+        else { return completionHandler(nil, nil) }
+        let c = IssueWindows.spare(session)
+        c.isOpen = true  // a link to the same issue finds it
+        c.page.target = target
+        c.window.alphaValue = 0
+        completionHandler(c.window, nil)
+        Task {
+            for _ in 0..<50 where IssueDetailStore.isSeeding(target) { try? await Task.sleep(for: .milliseconds(10)) }
+            if c.isOpen, c.page.target == target {  // not closed meanwhile
+                c.show(target)
+                c.commit()
+                session.announceWindow(target)
+            }
+            c.window.alphaValue = 1
+        }
+    }
+}
+
+private struct IssueWindowRoot: View {
+    let page: IssueWindowController.Page
+    let session: Session
+    let move: @MainActor @Sendable (IssueTarget) -> Void
+
+    var body: some View {
+        IssueWindow(target: Binding(get: { page.target }, set: move), store: page.store).environment(session)
+    }
+}

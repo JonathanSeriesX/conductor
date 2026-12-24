@@ -100,15 +100,6 @@ struct ConductorApp: App {
             AppCommands(session: session)
         }
 
-        WindowGroup("Issue", id: "issue", for: IssueTarget.self) { $target in
-            if let t = target {
-                IssueWindow(target: Binding($target, or: t)).environment(session).frame(minWidth: 640, minHeight: 480)
-                    // A cascade step could leave the window's bottom under the Dock (CON-306).
-                    .background(ScreenFit(minContentHeight: 480))
-            }
-        }
-        .defaultSize(width: 980, height: 820)
-
         WindowGroup("Board", id: "board", for: BoardTarget.self) { $target in
             if let target {
                 BoardView(target: target).environment(session)
@@ -214,24 +205,15 @@ enum WindowFit {
     }
 }
 
-/// Keeps its window on the screen's free area (`WindowFit`) when it opens and whenever it is resized other than by
-/// the user: a New Issue window grew downwards, under the Dock, after a clone filled it (CON-306). A window the user
-/// moves or resizes there stays there.
+/// Keeps a New Issue window on the screen's free area (`WindowFit`) when it opens and whenever it is resized other than
+/// by the user: it grew downwards, under the Dock, after a clone filled it (CON-306). Moved, not shrunk: it is as tall
+/// as its content. And cascaded off the other New Issue windows: SwiftUI opened every one of a ⌘N burst at the same
+/// spot. A window the user moves stays there.
 struct ScreenFit: NSViewRepresentable {
-    /// The content's least height, down to which the window may shrink to fit; nil for a window as tall as its
-    /// content, which is moved instead, and cascaded off the other New Issue windows: SwiftUI opened every one of a
-    /// ⌘N burst at the same spot.
-    var minContentHeight: CGFloat?
-
-    func makeNSView(context: Context) -> Probe {
-        let probe = Probe()
-        probe.minContentHeight = minContentHeight  // before the probe meets its window
-        return probe
-    }
-    func updateNSView(_ view: Probe, context: Context) { view.minContentHeight = minContentHeight }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
 
     final class Probe: NSView {
-        var minContentHeight: CGFloat?
         private var observer: (any NSObjectProtocol)?
         private weak var placed: NSWindow?
 
@@ -245,7 +227,7 @@ struct ScreenFit: NSViewRepresentable {
             guard placed !== window else { return }
             placed = window
             fit(placing: true)
-            // Again after the issue window's cascade (`WindowCascader`) and SwiftUI's own placement, later in this pass.
+            // Again after SwiftUI's own placement, later in this pass.
             DispatchQueue.main.async { [weak self] in self?.fit(placing: true) }
         }
 
@@ -254,10 +236,7 @@ struct ScreenFit: NSViewRepresentable {
                 let visible = (window.screen ?? NSScreen.main)?.visibleFrame
             else { return }
             let frame: CGRect
-            if let minContentHeight {
-                let least = window.frameRect(forContentRect: CGRect(x: 0, y: 0, width: 0, height: minContentHeight))
-                frame = WindowFit.fitted(window.frame, in: visible, minHeight: least.height)
-            } else if placing {
+            if placing {
                 let others = NSApp.windows.filter {
                     $0 !== window && $0.isVisible && $0.identifier?.rawValue.hasPrefix("create") == true
                 }
@@ -406,7 +385,6 @@ struct RootView: View {
             restoreOnce()
         }
         .onChange(of: session.isRestoring) { restoreOnce() }
-        .onChange(of: session.windowsRestored) { restoreOnce() }
         .onChange(of: filters) { old, new in
             // Another list: the preview would otherwise show an issue that is not in it. A list the window has been
             // on comes back as it was left, as a tab does: its issue in the preview, the list and the issue's page
@@ -452,7 +430,6 @@ struct RootView: View {
                 session.navigationRequest = nil
             }
         }
-        .onChange(of: session.pendingOpens) { openPending() }
         // Signed out of every account (at launch with a restored window, or after the last sign-out): the sign-in
         // card takes over and this window goes.
         .onChange(of: [session.isRestoring, session.isSignedIn], initial: true) {
@@ -481,7 +458,7 @@ struct RootView: View {
                 while !session.isSignedIn { try? await Task.sleep(for: .milliseconds(200)) }
                 try? await Task.sleep(for: .seconds(1))
                 if let key = env["CONDUCTOR_OPEN"], let st = session.state(forKey: key) {
-                    openWindow(id: "issue", value: IssueTarget(accountID: st.id, key: key))
+                    IssueWindows.open(IssueTarget(accountID: st.id, key: key))
                 }
                 if env["CONDUCTOR_SHOW"] == "create" { session.createIssueRequested = true }
                 if env["CONDUCTOR_SHOW"] == "settings" { openSettings() }
@@ -521,25 +498,6 @@ struct RootView: View {
         return nil
     }
 
-    /// Requests from Spotlight, notifications and links land in an issue window. A link that launched the app ran
-    /// before the restored windows were up and opened a second window of an issue that had one (CON-249): at launch
-    /// the requests wait in `pendingOpens` until AppKit has restored them (`restoreOnce` runs them then), and a window
-    /// already showing the issue comes forward (`IssueWindows`) rather than through `openWindow`. All of them, in
-    /// order: links fired faster than one view update apart arrive together (CON-317).
-    private func openPending() {
-        guard session.windowsRestored, !session.pendingOpens.isEmpty else { return }
-        let targets = session.pendingOpens
-        session.pendingOpens = []
-        for target in targets {
-            if let w = IssueWindows.window(for: target) {
-                w.makeKeyAndOrderFront(nil)
-            } else {
-                openWindow(id: "issue", value: target)
-            }
-        }
-        NSApp.activate()
-    }
-
     /// Puts the previewed issue back, one turn of the run loop later: the list restored in the same pass clears
     /// the selection (see onChange(of: filters)), and this has to land after that.
     private func restoreSelection() {
@@ -575,7 +533,6 @@ struct RootView: View {
             filters = req
             session.navigationRequest = nil
         }
-        openPending()
         // An account that signed out takes its list with it.
         if let id = filters.account, session.state(id) == nil, let f = session.filters(for: .assigned) { filters = f }
     }

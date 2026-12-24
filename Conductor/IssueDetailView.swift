@@ -80,6 +80,11 @@ final class IssueDetailStore {
     private(set) var displayed: IssueTarget?
     /// The issue a full load is asking Jira for now: its window coming on screen need not ask again.
     @ObservationIgnored private(set) var asking: IssueTarget?
+    /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
+    var paused = false
+    /// What the page's content is, to SwiftUI: a window opened on another issue draws its page anew, as a new window
+    /// did. Moved over from the last issue's, some lines of its comments stood a pixel off.
+    @ObservationIgnored var content = UUID()
 
     /// A store already holding the seed's page: `load` then goes straight to the network, as for an issue it shows.
     init(seed: PageSeed? = nil) {
@@ -157,6 +162,9 @@ final class IssueDetailStore {
             }
         }
     }
+
+    /// `target`'s page is still being read; one that is not on the disk stays so until `prepare` gives up.
+    static func isSeeding(_ target: IssueTarget) -> Bool { seeded.withLock { $0.waiting.contains(target) } }
 
     static func takeSeed(_ target: IssueTarget, writes: IssueWrites) -> PageSeed? {
         let page = seeded.withLock {
@@ -511,6 +519,12 @@ final class IssueDetailStore {
     }
 }
 
+/// The issue on a page and the opening of its window it belongs to.
+private struct Shown: Equatable {
+    let target: IssueTarget
+    let store: ObjectIdentifier
+}
+
 struct IssueDetailView: View {
     let target: IssueTarget
     var open: (IssueTarget) -> Void
@@ -523,13 +537,16 @@ struct IssueDetailView: View {
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
     @Environment(\.openWindow) private var openWindow
-    @State private var store: IssueDetailStore
+    /// Its window's (see `IssueWindows`), else the page's own.
+    private let given: IssueDetailStore?
+    @State private var own: IssueDetailStore
+    private var store: IssueDetailStore { given ?? own }
     private var key: String { target.key }
 
     init(
         target: IssueTarget, writes: IssueWrites, open: @escaping (IssueTarget) -> Void, back: (() -> Void)? = nil,
         embedded: Bool = false,
-        forward: Bool = true
+        forward: Bool = true, store: IssueDetailStore? = nil
     ) {
         self.target = target
         self.open = open
@@ -538,19 +555,18 @@ struct IssueDetailView: View {
         self.forward = forward
         // An issue restored at launch starts on the page built behind its account's decode, when it is ready; one
         // shown lately, on that page: left to `load`, the window was built and laid out empty first.
-        _store = State(
-            initialValue: IssueDetailStore(
-                seed: IssueDetailStore.takeSeed(target, writes: writes)
-                    ?? IssueDetailStore.recentSeed(target, writes: writes)))
+        given = store
+        _own = State(
+            initialValue: store
+                ?? IssueDetailStore(
+                    seed: IssueDetailStore.takeSeed(target, writes: writes)
+                        ?? IssueDetailStore.recentSeed(target, writes: writes)))
     }
     /// Keys from subtasks, links and parents live in the same account as this issue.
     private func open(_ key: String) {
         let t = IssueTarget(accountID: target.accountID, key: key)
         // ⌘-click opens beside, as links do in a browser.
-        if NSEvent.modifierFlags.contains(.command) { openWindow(id: "issue", value: t) } else { open(t) }
-    }
-    private func openWindow(_ key: String) {
-        openWindow(id: "issue", value: IssueTarget(accountID: target.accountID, key: key))
+        if NSEvent.modifierFlags.contains(.command) { IssueWindows.open(t) } else { open(t) }
     }
 
     // Editing state
@@ -641,7 +657,7 @@ struct IssueDetailView: View {
         Group {
             let _ = LaunchProbe.tick(store.issue == nil ? "detail.body.empty" : "detail.body")
             if let issue = store.issue {
-                content(issue)
+                content(issue).id(store.content)
             } else if store.gone {
                 ContentUnavailableView(
                     "Can't find \(key) in Jira", systemImage: "magnifyingglass",
@@ -665,9 +681,16 @@ struct IssueDetailView: View {
         .onCopyCommand { keyItems([key]) }
         .background(PageLoader(target: target, store: store, ownLoad: $ownLoad))
         // The same view serves one issue after another (a fresh view would take the toolbar with it for a frame).
-        .onChange(of: target) { old, _ in
-            pageReveal.keep()  // the page still shows the issue it leaves, where the reader has it
-            commitSummary(of: old)
+        // So does an issue window, closed and opened on another: what was open or typed there went with it, unsaved.
+        .onChange(of: Shown(target: target, store: ObjectIdentifier(store))) { old, new in
+            if old.store == new.store {
+                pageReveal.keep()  // the page still shows the issue it leaves, where the reader has it
+                commitSummary(of: old.target)
+            } else {
+                pageReveal.open(at: nil)
+                folded = Folds.load()
+                (refreshing, ownLoad) = (false, "")
+            }
             summarySession += 1
             summaryDraft = nil
             caretPending = false
@@ -684,8 +707,8 @@ struct IssueDetailView: View {
         .onChange(of: descriptionDraft) { stash() }
         .onChange(of: editDraft) { stash() }
         .onChange(of: editingCommentID) { stash() }
-        .errorAlert($store.error)
-        .quickLookPreview($store.previewURL)
+        .errorAlert(Bindable(store).error)
+        .quickLookPreview(Bindable(store).previewURL)
         .dropDestination(for: URL.self) { urls, _ in
             upload(urls: urls)
             return true
@@ -1213,7 +1236,9 @@ struct IssueDetailView: View {
                         Button("Open", systemImage: "arrow.forward") {
                             open(IssueTarget(accountID: target.accountID, key: p.key))
                         }
-                        Button("Open in New Window", systemImage: "macwindow.badge.plus") { openWindow(p.key) }
+                        Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                            IssueWindows.open(IssueTarget(accountID: target.accountID, key: p.key))
+                        }
                         if store.canEdit("parent") {
                             Divider()
                             Button("Replace…", systemImage: "arrow.triangle.2.circlepath") { showParent = true }
@@ -1755,6 +1780,7 @@ struct IssueDetailView: View {
         ) { doc in
             await postComment(doc)
         }
+        .id(ObjectIdentifier(store))  // reads its draft afresh: written elsewhere since, for the same issue
         .pageTarget(PageTarget.composer, in: pageReveal)
     }
 
@@ -1783,7 +1809,9 @@ struct IssueDetailView: View {
                 // A new window has no issue yet: the list's copy names the parent and type, so the title is whole
                 // from the first frame instead of growing a parent half a second later.
                 WindowTitle(
-                    issue: store.issue ?? jira?.peek[key], key: key, back: back, forward: forward, open: open)
+                    issue: store.issue ?? jira?.peek[key], key: key, back: back, forward: forward, open: open
+                )
+                .id(ObjectIdentifier(store))  // a window opening has its title at once, no step from the last one's
             }
             .glassTitle()
         }
@@ -1943,7 +1971,7 @@ struct IssueDetailView: View {
         let summary = store.issue?.fields.summary ?? ""
         switch action {
         case .openInBrowser: NSWorkspace.shared.open(jira.client.browseURL(key))
-        case .openInWindow: openWindow(id: "issue", value: target)
+        case .openInWindow: IssueWindows.open(target)
         case .copyLink: copyToPasteboard(jira.client.browseURL(key).absoluteString)
         case .assign: reveal(.assignee, .middle) { showAssign = true }
         // I and W toggle from the store, so each shows its change at once: a second press then reads the first one's
@@ -2503,8 +2531,9 @@ private struct PageLoader: View {
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
     @Environment(\.scenePhase) private var scenePhase
-    private var loadID: String {
-        "\(target.accountID)|\(target.key)|\(session.reloadTick)|\(session.writeTicks[target.key] ?? 0)"
+    private var loadID: String? {
+        store.paused
+            ? nil : "\(target.accountID)|\(target.key)|\(session.reloadTick)|\(session.writeTicks[target.key] ?? 0)"
     }
 
     var body: some View {
@@ -2513,14 +2542,13 @@ private struct PageLoader: View {
                 if c.targets.contains(target) { store.apply(c) }
             }
             // A write to this issue in another window bumps its tick, so this page follows it.
-            .task(id: loadID) {
-                if let jira, !store.holds(jira, target.key) || loadID != ownLoad {
+            .task(id: [loadID, "\(ObjectIdentifier(store))"]) {
+                if let loadID, let jira, !store.holds(jira, target.key) || loadID != ownLoad {
                     await store.load(jira, key: target.key)
                 }
             }
-            // SwiftUI keeps a closed issue window with its state and shows that same one for the next open of the
-            // issue, with no appear or task; its scene comes back from .background, and the page refreshes itself as
-            // Refresh Issue does. (An AppKit observer on the window for this kept about 8 MB per closed window alive.)
+            // SwiftUI keeps a closed main window with its state and shows that same one next time, with no appear or
+            // task; its scene comes back from .background, and the page refreshes itself as Refresh Issue does.
             // A new window's scene comes up from .background too, its own load already asking: not a second time.
             .onChange(of: scenePhase) { old, new in
                 if old == .background, new != .background, store.issue != nil, store.asking != target, let jira {
@@ -2575,7 +2603,9 @@ extension IssueDetailView: @MainActor Equatable {
     /// (three per step along the trail) rebuilt the whole page. The closures reach only `@State` and bindings, which
     /// an older copy still reads and writes live. `forward` and `back` change only with the target, but a pass
     /// before it: the window's own state updates first, its scene value a pass later.
-    static func == (a: Self, b: Self) -> Bool { a.target == b.target && a.embedded == b.embedded }
+    static func == (a: Self, b: Self) -> Bool {
+        a.target == b.target && a.embedded == b.embedded && a.given === b.given
+    }
 }
 
 /// Parent → key. A click on the parent opens it (⌘-click beside); a click on the key copies it. Not selectable

@@ -119,7 +119,8 @@ final class WriteQueueRaceTests: XCTestCase {
     override func setUp() { URLProtocol.registerClass(OfflineWriteStub.self) }
     override func tearDown() { URLProtocol.unregisterClass(OfflineWriteStub.self) }
 
-    private let me = try! JSONDecoder().decode(JiraUser.self, from: Data(#"{"accountId":"me","displayName":"Me"}"#.utf8))
+    private let me = try! JSONDecoder().decode(
+        JiraUser.self, from: Data(#"{"accountId":"me","displayName":"Me"}"#.utf8))
 
     @MainActor private func account() -> AccountState {
         AccountState(account: Account(site: URL(string: "https://writes.atlassian.net")!, email: "e", token: "t"))
@@ -298,7 +299,8 @@ final class WindowFitTests: XCTestCase {
 
     func testAnIssueWindowAtItsLeastHeightMovesUpInstead() {
         let low = CGRect(x: 40, y: 0, width: 980, height: 540)  // 486 pt above the Dock
-        XCTAssertEqual(WindowFit.fitted(low, in: visible, minHeight: 508), CGRect(x: 40, y: 54, width: 980, height: 508))
+        XCTAssertEqual(
+            WindowFit.fitted(low, in: visible, minHeight: 508), CGRect(x: 40, y: 54, width: 980, height: 508))
     }
 
     func testTallerThanTheFreeAreaKeepsTheTitleBarBelowTheMenuBar() {
@@ -370,7 +372,8 @@ final class ComposerLongTextTests: XCTestCase {
             for known in [[], ["Ann Lee"], ["Bob", "Zoë O'Neil-Smith"]] {
                 for text in [tail, long + tail] {
                     let head = text[...]
-                    XCTAssertEqual(Composer.mentionQuery(before: head, known: known), whole(head, known), "\(tail) \(known)")
+                    XCTAssertEqual(
+                        Composer.mentionQuery(before: head, known: known), whole(head, known), "\(tail) \(known)")
                 }
             }
         }
@@ -405,5 +408,50 @@ final class ComposerLongTextTests: XCTestCase {
             // Ends on a line feed, never half a "\r\n" (whose lone "\r" would fail hasPrefix above).
             XCTAssertEqual(cut.utf8.last, 0x0A)
         }
+    }
+}
+
+final class IssueWindowsTests: XCTestCase {
+    /// One window for an issue, and a closed one goes to the next issue with nothing of the last. All in one turn of the
+    /// run loop, before any of them comes on screen.
+    @MainActor func testAClosedWindowTakesTheNextIssueAfresh() throws {
+        let session = Session()
+        try XCTSkipUnless(session.accounts.isEmpty)
+        let hint = UserDefaults.standard.data(forKey: "lastIssueWindows")
+        defer {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))  // the closed windows' bookkeeping
+            UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
+        }
+        // Signed in: a window whose account is gone closes itself.
+        let state = AccountState(
+            account: Account(site: URL(string: "https://windows.invalid")!, email: "e", token: "t"))
+        state.colorName = "blue"  // not dealt one, which is saved
+        session.attach(state)
+        let (a, b, c) = (
+            IssueTarget(accountID: state.id, key: "QA-1"), IssueTarget(accountID: state.id, key: "QA-2"),
+            IssueTarget(accountID: state.id, key: "QA-3")
+        )
+        IssueWindows.open(a)
+        let first = try XCTUnwrap(IssueWindows.window(for: a))
+        IssueWindows.open(a)
+        XCTAssertTrue(IssueWindows.window(for: a) === first)
+        IssueWindows.open(b)
+        let second = try XCTUnwrap(IssueWindows.window(for: b))
+        defer { second.close() }
+        XCTAssertFalse(second === first)
+
+        let page = try XCTUnwrap(first.delegate as? IssueWindowController).page
+        let store = page.store
+        first.close()
+        XCTAssertNil(IssueWindows.window(for: a))
+        XCTAssertTrue(store.paused, "a closed window's page must ask Jira for nothing")
+
+        IssueWindows.open(c)
+        defer { first.close() }
+        XCTAssertTrue(IssueWindows.window(for: c) === first)
+        XCTAssertEqual(page.target, c)
+        XCTAssertFalse(page.store === store)
+        XCTAssertFalse(page.store.paused)
+        XCTAssertTrue(first.isRestorable)
     }
 }

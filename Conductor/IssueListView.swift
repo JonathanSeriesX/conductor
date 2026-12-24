@@ -1148,7 +1148,7 @@ struct IssueListView: View {
             open: { targets in
                 // Double-click, ↩ or Space moves the issue to a window of its own, like a message in Mail: the preview
                 // lets it go, so the same page is never open twice.
-                for t in targets { openWindow(id: "issue", value: t) }
+                for t in targets { IssueWindows.open(t) }
                 opened = targets.first
                 selection = []
             },
@@ -1473,7 +1473,7 @@ struct IssueListView: View {
         case 123: return sideways(towardPreview: layoutDirection == .rightToLeft)
         case 49:
             guard !selection.isEmpty else { return false }
-            for t in selection { openWindow(id: "issue", value: t) }
+            for t in selection { IssueWindows.open(t) }
             opened = selection.first
             selection = []
             return true
@@ -2358,7 +2358,7 @@ struct IssueMenu: View {
         // The Issue menu's order: open, copy, then the writes as one group. Plural when the menu acts on several.
         Button("Open in Browser", systemImage: "safari") { urls.forEach { NSWorkspace.shared.open($0) } }
         Button(many ? "Open in New Windows" : "Open in New Window", systemImage: "macwindow.badge.plus") {
-            targets.forEach { openWindow(id: "issue", value: $0) }
+            targets.forEach { IssueWindows.open($0) }
         }
         if !many, let issue = issues.first {
             Button("Clone…", systemImage: "doc.on.doc") {
@@ -2402,7 +2402,7 @@ struct IssueMenu: View {
         } else if let target = targets.first {
             // Not cached yet: the page loads the transitions, and the menu has them the next time.
             Button("Change Status…", systemImage: "arrow.right.circle") {
-                openWindow(id: "issue", value: target)
+                IssueWindows.open(target)
                 state.warmTransitions(issues)
             }
         }

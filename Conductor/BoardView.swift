@@ -445,7 +445,6 @@ struct BoardView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store = BoardStore()
     @AppStorage("boardSwimlanes") private var swimlanes = Swimlanes.none
-    @Environment(\.openWindow) private var openWindow
     /// The cards picked with clicks (⌘ adds one, ⇧ a run down the column) or the arrows; ↩ opens them.
     @State private var selection: Set<String> = []
     /// The card the last plain click or arrow landed on: where ⇧ runs from and the arrows move from.
@@ -500,7 +499,7 @@ struct BoardView: View {
         .onKeyPress(.leftArrow) { move(columns: -1) }
         .onKeyPress(keys: [.return, .space]) { _ in
             guard !selection.isEmpty, let state else { return .ignored }
-            for key in selection { openWindow(id: "issue", value: IssueTarget(accountID: state.id, key: key)) }
+            for key in selection { IssueWindows.open(IssueTarget(accountID: state.id, key: key)) }
             return .handled
         }
         .safeAreaInset(edge: .top, spacing: 0) { quickFilterBar }
@@ -669,7 +668,7 @@ struct BoardView: View {
         let event = NSApp.currentEvent
         let flags = event?.modifierFlags ?? []
         if event?.clickCount == 2, let state {
-            openWindow(id: "issue", value: IssueTarget(accountID: state.id, key: key))
+            IssueWindows.open(IssueTarget(accountID: state.id, key: key))
             return
         }
         if flags.contains(.command) {

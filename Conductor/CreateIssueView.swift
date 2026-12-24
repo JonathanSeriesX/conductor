@@ -218,7 +218,6 @@ struct CreateIssueView: View {
     let request: CreateRequest
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openWindow) private var openWindow
     @State private var m: CreateIssueModel
     @State private var showAssign = false
     @State private var showParent = false
@@ -592,7 +591,7 @@ struct CreateIssueView: View {
                 if !parent.isEmpty { session.touched(parent) }
                 Drafts.shared.removeCreate(request.id)
                 dismiss()
-                openWindow(id: "issue", value: IssueTarget(accountID: st.id, key: created.key))
+                IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
             } catch { m.error = error.localizedDescription }
         }
     }

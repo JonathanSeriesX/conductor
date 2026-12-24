@@ -278,13 +278,20 @@ struct IssueWindow: View {
     /// The window's value, or the main window's selection: a change from outside starts a fresh trail.
     @Binding var target: IssueTarget
     var embedded = false
-    /// Issues this window showed before the current one, so a jump to a subtask or link can come back.
-    @State private var trail: [IssueTarget] = []
+    /// The page's store, a new one for every issue its window opens on; nil in the preview, whose page keeps its own.
+    var store: IssueDetailStore? = nil
+    /// Issues this window showed before the current one, so a jump to a subtask or link can come back. With the opening
+    /// they belong to: the next one starts without them from its first pass, which builds the title and its Back.
+    @State private var steps: (opening: ObjectIdentifier?, issues: [IssueTarget]) = (nil, [])
+    private var opening: ObjectIdentifier? { store.map(ObjectIdentifier.init) }
+    private var trail: [IssueTarget] {
+        get { steps.opening == opening ? steps.issues : [] }
+        nonmutating set { steps = (opening, newValue) }
+    }
     @State private var navigating = false
     @State private var forward = true
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -305,7 +312,7 @@ struct IssueWindow: View {
                             navigating = true
                             forward = false
                             target = last
-                        }, embedded: embedded, forward: forward
+                        }, embedded: embedded, forward: forward, store: store
                 )
                 .equatable()
                 .environment(\.jira, st)
@@ -321,13 +328,13 @@ struct IssueWindow: View {
                 } description: {
                     Text("The account this issue belongs to is no longer signed in.")
                 } actions: {
-                    Button("Close") { dismiss() }
+                    Button("Close", action: close)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Backdrop())
                 // Signed out of every account: the window has nothing left to show. With other accounts still in,
                 // it stays, so a restored window is not lost behind a sign-out of one account.
-                .task { if !session.isSignedIn { dismiss() } }
+                .task { if !session.isSignedIn { close() } }
             }
         }
         .writingToolsBehavior(.disabled)
@@ -335,16 +342,8 @@ struct IssueWindow: View {
             if !navigating { trail = [] }  // another row was picked: that is a new start, not a step
             navigating = false
         }
-        .background(WindowCascader(target: target))
-        // Opened (a link, Spotlight, Open in New Window) or shown again after a close: the main window's preview
-        // lets the same issue go. Steps along this window's trail are not openings and leave the preview alone.
-        .onAppear { if !embedded { session.announceWindow(target) } }
-        .onChange(of: scenePhase) { old, new in
-            if !embedded, old == .background, new != .background {
-                IssueWindows.remember(opening: target)
-                session.announceWindow(target)
-            }
-        }
+        // The window opened on another issue, or on the same one again.
+        .onChange(of: opening) { (trail, navigating, forward) = ([], false, true) }
         // The main window's monitor covers the preview column; a window of its own needs one.
         .background(
             embedded
@@ -370,6 +369,8 @@ struct IssueWindow: View {
                 }
         )
     }
+
+    private func close() { if embedded { dismiss() } else { IssueWindows.window(for: target)?.close() } }
 }
 
 /// A window's key monitor that reads the key window's issue actions itself. Held by the window, the focused value
@@ -389,109 +390,4 @@ func copyToPasteboard(_ string: String) {
 /// What ⌘C copies from issues with no text selected (`onCopyCommand`): their keys, space-separated.
 func keyItems(_ keys: [String]) -> [NSItemProvider] {
     keys.isEmpty ? [] : [NSItemProvider(object: keys.joined(separator: " ") as NSString)]
-}
-
-/// Offsets a new issue window from the one opened before it, as document windows do. SwiftUI puts a new window of a
-/// group where the last one opened, closed or not, so it could land exactly on another (CON-260). A window the
-/// system restored keeps its frame: its content can come up after a launch link's window, which then lay on it and
-/// pushed it along (CON-256).
-private struct WindowCascader: NSViewRepresentable {
-    /// The issue the window shows, for `IssueWindows`: this view knows the window and the issue both.
-    let target: IssueTarget
-    func makeNSView(context: Context) -> Cascader { Cascader() }
-    func updateNSView(_ view: Cascader, context: Context) { view.target = target }
-
-    final class Cascader: NSView {
-        var target: IssueTarget? { didSet { if target != oldValue { register() } } }
-        override func viewDidMoveToWindow() { register() }
-        /// An issue window of its own, not the main window's preview column; placed once, when first registered.
-        private func register() {
-            guard let window, let target, window.identifier?.rawValue.hasPrefix("issue") == true,
-                IssueWindows.show(target, in: window)
-            else { return }
-            let others = NSApp.windows.filter {
-                $0 !== window && $0.isVisible && $0.identifier?.rawValue.hasPrefix("issue") == true
-            }
-            let covered = {
-                others.first {
-                    abs($0.frame.minX - window.frame.minX) < 2 && abs($0.frame.maxY - window.frame.maxY) < 2
-                }
-            }
-            // From the window it would cover, else the frontmost, until it covers none. Bounded: at the screen's
-            // edge the cascade starts over and can come back to a covered spot.
-            var from = covered() ?? others.min(by: { $0.orderedIndex < $1.orderedIndex })
-            for _ in others {
-                guard let f = from?.frame else { break }
-                window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: f.minX, y: f.maxY)))
-                from = covered()
-            }
-        }
-    }
-}
-
-/// Every issue window by the issue it shows, so a request raises the window there is rather than opening a second:
-/// a link that launched the app found the restored window up but not yet known to SwiftUI by its value, and its
-/// title not set yet (CON-249). A second window for an issue that has one closes itself, the first coming forward.
-@MainActor enum IssueWindows {
-    private struct Weak { weak var window: NSWindow? }
-    private static var shown: [IssueTarget: Weak] = [:]
-    /// Only a hint for reading cached pages. AppKit still decides which windows reopen.
-    static var lastTargets: [IssueTarget] {
-        UserDefaults.standard.data(forKey: "lastIssueWindows").flatMap {
-            try? JSONDecoder().decode([IssueTarget].self, from: $0)
-        } ?? []
-    }
-
-    /// SwiftUI can show a closed window again without registering it. Closing removes
-    /// the prefetch hint only. The weak entry still resolves whenever that window is visible.
-    static func remember(opening: IssueTarget? = nil, closing: NSWindow? = nil) {
-        let others = shown.compactMap { target, entry -> (IssueTarget, Int)? in
-            guard target != opening, let w = entry.window, w !== closing, w.isVisible else { return nil }
-            return (target, w.orderedIndex)
-        }.sorted { $0.1 < $1.1 }
-        let targets = [opening].compactMap { $0 } + others.map(\.0)
-        UserDefaults.standard.set(try? JSONEncoder().encode(Array(targets.prefix(5))), forKey: "lastIssueWindows")
-    }
-
-    private static let closing = NotificationCenter.default.addObserver(
-        forName: NSWindow.willCloseNotification, object: nil, queue: .main
-    ) { note in
-        let window = note.object as? NSWindow
-        MainActor.assumeIsolated {
-            guard let window, shown.values.contains(where: { $0.window === window }) else { return }
-            remember(closing: window)
-        }
-    }
-
-    /// The windows AppKit put back at launch; nil while it is still putting them back.
-    private static var restored: [Weak]?
-
-    /// From `NSApplication.didFinishRestoringWindowsNotification`: every window up by then is a restored one.
-    static func restorationFinished() { restored = NSApp.windows.map { Weak(window: $0) } }
-    private static func isRestored(_ window: NSWindow) -> Bool { restored?.contains { $0.window === window } ?? true }
-
-    static func window(for target: IssueTarget) -> NSWindow? {
-        shown[target]?.window.flatMap { $0.isVisible ? $0 : nil }
-    }
-
-    /// `window` shows `target` now (a step along its trail moves it to another issue). True when it is a new window
-    /// that stays, to be placed: not restored, not shown before, not a second window of its issue.
-    static func show(_ target: IssueTarget, in window: NSWindow) -> Bool {
-        _ = closing
-        defer { remember(opening: target) }
-        let first = !shown.values.contains { $0.window === window }
-        shown = shown.filter { $0.value.window != nil && $0.value.window !== window }
-        if let other = self.window(for: target), other !== window {
-            // A restored window coming up after a launch link's second window stays, unmoved (CON-256).
-            let (keep, drop) = first && isRestored(window) && !isRestored(other) ? (window, other) : (other, window)
-            shown[target] = Weak(window: keep)
-            DispatchQueue.main.async {
-                keep.makeKeyAndOrderFront(nil)
-                drop.close()
-            }
-            return false
-        }
-        shown[target] = Weak(window: window)
-        return first && !isRestored(window)
-    }
 }

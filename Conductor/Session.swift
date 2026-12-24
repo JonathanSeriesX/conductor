@@ -733,11 +733,14 @@ final class Session {
     /// One-shot requests from menu commands, URLs and other windows; the root view consumes them.
     var createIssueRequested = false
     var navigationRequest: ListFilters?
-    /// Issues to open, oldest first: links fired faster than the window takes them each open (CON-317).
-    var pendingOpens: [IssueTarget] = []
-    /// AppKit has put back the last session's windows. A link that launches the app waits for it: opened before, it
-    /// found no restored window of its issue to raise and made a second (CON-249).
-    private(set) var windowsRestored = false
+    /// Issues asked for by a link before AppKit has put back the last session's windows, oldest first; nil once it
+    /// has. Opened before, a link that launched the app found no restored window of its issue to raise and made a
+    /// second (CON-249).
+    @ObservationIgnored private var pendingOpens: [IssueTarget]? = []
+    /// Requests from Spotlight, notifications and links land in an issue window, each of them (CON-317).
+    private func open(_ target: IssueTarget) {
+        if pendingOpens != nil { pendingOpens?.append(target) } else { IssueWindows.open(target, activate: true) }
+    }
     /// The issue a window of its own just opened or came back with, and a count so the same one twice still
     /// counts: a main window previewing it lets it go, as a double-click does.
     private(set) var windowOpened: (target: IssueTarget, count: Int)?
@@ -830,6 +833,7 @@ final class Session {
             }
         #endif
         adopt(stored)
+        IssueWindows.session = self
         // With accounts but no cache (a first launch, or after Clear Cache), or with the keychain still locked, the
         // window keeps its spinner until the first one answers, rather than showing the sign-in form to someone
         // who is signed in.
@@ -839,8 +843,10 @@ final class Session {
             forName: NSApplication.didFinishRestoringWindowsNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                IssueWindows.restorationFinished()
-                self?.windowsRestored = true
+                let waiting = self?.pendingOpens ?? []
+                self?.pendingOpens = nil
+                for t in waiting { IssueWindows.open(t, activate: true) }
+                IssueWindows.keepSpare()
             }
         }
         LaunchProbe.once("session.ready")
@@ -981,7 +987,7 @@ final class Session {
     private var didRestore = false
 
     /// Adds a state to the live list, keeping the stored order and dealing a colour the first time.
-    private func attach(_ st: AccountState) {
+    func attach(_ st: AccountState) {
         guard !states.contains(where: { $0.id == st.id }) else { return }
         if st.colorName.isEmpty { st.setColor(Palette.next(avoiding: states.map(\.colorName))) }
         states.append(st)
@@ -1266,7 +1272,7 @@ final class Session {
                 let key = url.lastPathComponent.uppercased()
                 // "conductor://issue/" has no key: its "/" opened a window on an HTTP 405 (CON-343).
                 if Self.isKey(key), let st = state(forKey: key) {
-                    pendingOpens.append(IssueTarget(accountID: st.id, key: key))
+                    open(IssueTarget(accountID: st.id, key: key))
                 }
                 return
             }
@@ -1284,7 +1290,7 @@ final class Session {
             NSLog("No account for %@; not opening %@", target.host() ?? "", key)
             return
         }
-        pendingOpens.append(IssueTarget(accountID: st.id, key: key))
+        open(IssueTarget(accountID: st.id, key: key))
     }
 
     /// The account whose projects include the key's ("ES-123" → ES), else the first one.
@@ -1297,7 +1303,7 @@ final class Session {
     func open(spotlightID: String) {
         let parts = spotlightID.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2, let st = state(host: parts[0]) else { return }
-        pendingOpens.append(IssueTarget(accountID: st.id, key: parts[1]))
+        open(IssueTarget(accountID: st.id, key: parts[1]))
     }
 
     /// "…/browse/ES-123", "…/jira/software/…/issues/ES-123" (or core) or "…?selectedIssue=ES-123" → "ES-123";
