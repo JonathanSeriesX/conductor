@@ -1,13 +1,9 @@
 name: CI
+# On tags only: GitHub's one Xcode 27 image often has no Mac free, and a push that got none in 15 minutes was
+# reported as a failed build (CON-347). The unit tests run on the dev Mac before every push.
 on:
   push:
-    branches: [main]
-  pull_request:
-
-# Keep the latest revision of each branch or pull request in the hosted Mac queue.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+    tags: ["**"]
 
 jobs:
   build-and-test:
