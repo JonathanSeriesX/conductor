@@ -91,19 +91,25 @@ struct Composer: View {
         return known.contains(where: { name.hasPrefix($0 + " ") || name == $0 }) ? nil : name
     }
 
+    /// One more line than fits even at a conservative 10 pt per line.
+    private nonisolated static func sizingLines(_ maxHeight: CGFloat) -> Int {
+        Int(max(maxHeight, 0) / 10) + 1
+    }
+
     /// The text the hidden sizing `Text` lays out. Past `maxHeight` the box stops growing, so a long text is cut after
     /// enough lines to reach that height (each at least 10 pt in the body font): laying out all of a 31 000-character
     /// description on every keystroke only to cap its height (CON-315). A text with too few line breaks is kept whole,
     /// as its wrapped height depends on the width.
     nonisolated static func sizingText(_ text: String, maxHeight: CGFloat) -> String {
-        let lines = Int(max(maxHeight, 0) / 10) + 1
-        var count = 0
-        for i in text.utf8.indices where text.utf8[i] == 0x0A {
-            count += 1
-            // After a line feed is always a character boundary, also in "\r\n".
-            if count == lines { return String(text[..<text.utf8.index(after: i)]) }
+        let lines = sizingLines(maxHeight)
+        let bytes = text.utf8
+        var start = bytes.startIndex
+        for _ in 0..<lines {
+            guard let end = bytes[start...].firstIndex(of: 0x0A) else { return text }
+            start = bytes.index(after: end)
         }
-        return text
+        // After a line feed is always a character boundary, including in "\r\n".
+        return String(text[..<start])
     }
 
     private var suggestions: some View {
@@ -253,7 +259,9 @@ struct Composer: View {
         // A TextEditor inside a ScrollView sizes itself unpredictably, which left the bottom of the comment
         // box unreachable. A hidden Text with the same content sets the height; the editor is an overlay,
         // so it never takes part in layout. Past maxHeight the editor scrolls on its own.
-        Text(text.isEmpty ? " " : Self.sizingText(text, maxHeight: maxHeight)).font(.body).padding(.horizontal, 5).padding(.vertical, 1)
+        Text(text.isEmpty ? " " : Self.sizingText(text, maxHeight: maxHeight)).font(.body)
+            .lineLimit(Self.sizingLines(maxHeight))
+            .padding(.horizontal, 5).padding(.vertical, 1)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .frame(minHeight: minHeight, maxHeight: maxHeight)
             .fixedSize(horizontal: false, vertical: true)  // ignore whatever height the page proposes
