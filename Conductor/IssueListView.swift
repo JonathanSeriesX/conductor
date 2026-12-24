@@ -98,7 +98,15 @@ final class IssueListStore {
     /// The list's selection, as `keep` was last told.
     private var kept: Set<IssueTarget> = []
     /// Issues with a write on its way to Jira.
-    var pending: Set<IssueTarget> = []
+    private(set) var pending: [IssueTarget: Int] = [:]
+    func begin(_ targets: [IssueTarget]) {
+        for t in targets { pending[t, default: 0] += 1 }
+    }
+    func end(_ target: IssueTarget) -> Bool {
+        guard let n = pending[target] else { return false }
+        pending[target] = n > 1 ? n - 1 : nil
+        return n == 1
+    }
     /// The row under the pointer, the one with tooltips. Not watched: read by every row, a pointer crossing one row's
     /// border redrew them all; the table shows the two rows it changes again (see `IssueTable.Coordinator.hover`).
     @ObservationIgnored var hovered: String?
@@ -158,7 +166,7 @@ final class IssueListStore {
     /// Rows fetched behind the screen since it last showed them (see `fill`).
     @ObservationIgnored private var unshown = false
 
-    /// Rows a list loads ahead per account: past it, End stops there and the count still says how many match.
+    /// Rows prefetched per account. Scrolling to them requests the next batch.
     static let cap = 5000
     /// How many issues the query matches on the server, every account summed: the last count from the cache until
     /// this load's own answers. Nil when no count is known yet.
@@ -188,6 +196,7 @@ final class IssueListStore {
     /// Jira rejected a typed query (half-written JQL, usually). Shown in the list, never as an alert.
     var queryError: String?
     private var generation = 0
+    @ObservationIgnored private var editVersion = 0
     /// The query whose rows (cached or fresh) are on screen.
     private(set) var shownKey: ListKey?
     /// The filters whose rows are on screen.
@@ -291,12 +300,15 @@ final class IssueListStore {
         if run(&shown) { rows = shown }
         for (id, page) in pages {
             var page = page
-            if run(&page.rows) { pages[id] = page }
+            if run(&page.rows) {
+                editVersion += 1
+                pages[id] = page
+            }
         }
     }
 
     /// Loads the filters: one account with pagination, or every account merged in the chosen order.
-    func load(_ f: ListFilters, session: Session) async {
+    func load(_ f: ListFilters, accounts: [AccountState]) async {
         generation += 1
         let gen = generation
         // Every row of the list is here: the last page is in, or the rows reach the count.
@@ -316,14 +328,14 @@ final class IssueListStore {
             isLoading = false
             return
         }
-        let states = session.states.filter { f.includes($0.id) }
+        let states = accounts.filter { f.includes($0.id) }
         let queries: [(AccountState, String)] = states.map { ($0, f.jql) }
         // Typed searches are not cached: they change with every keystroke and would litter the disk.
         let cacheable = f.text.isEmpty
         // The count goes by the issues, not their order: another order of the list on screen keeps its number.
         var resorted = shown
         resorted.sort = f.sort
-        total =
+        let initialCount =
             queries.reduce(0 as Int?) { sum, q in
                 // ponytail: also the name before CON-282 (the whole query), for counts of older builds; drop later.
                 guard let sum,
@@ -331,7 +343,8 @@ final class IssueListStore {
                 else { return nil }
                 return sum + c
             } ?? (resorted == f ? total : nil)
-        Task { await countIssues(queries, gen: gen, cache: cacheable) }
+        isLoading = true
+        isLoadingMore = false
         let queryKey = ListKey(accounts: states.map(\.id), jql: f.jql, typed: !cacheable)
         let opening = shownKey != queryKey
         // Each account's rows stay put (from cache on a new query, else what is shown) until its own fresh
@@ -339,6 +352,7 @@ final class IssueListStore {
         var sorted = false
         if opening {
             endPending = false
+            lastShown = nil
             if let k = pagesOf, !k.typed, !pages.isEmpty {
                 left.removeAll { $0.key == k }
                 left.append((k, pages))
@@ -356,7 +370,24 @@ final class IssueListStore {
                 // the server answers, so the rows reorder once.
                 if complete {
                     if pages.count > 1 || ![.type, .status].contains(f.sort.field) {
-                        byAccount = byAccount.mapValues { $0.sorted { f.sort.areInOrder($0.issue, $1.issue) } }
+                        // Sorting thousands of keys or due dates can take several frames. If a
+                        // write lands during the sort, take its values into the new order too.
+                        if rows.count >= 500 {
+                            while true {
+                                let version = editVersion
+                                let sortedRows = await Task.detached(priority: .userInitiated) { [byAccount] in
+                                    byAccount.mapValues { $0.sorted { f.sort.areInOrder($0.issue, $1.issue) } }
+                                }.value
+                                guard gen == generation else { return }
+                                if version == editVersion {
+                                    byAccount = sortedRows
+                                    break
+                                }
+                                byAccount = pages.mapValues(\.rows)
+                            }
+                        } else {
+                            byAccount = byAccount.mapValues { $0.sorted { f.sort.areInOrder($0.issue, $1.issue) } }
+                        }
                     }
                     sorted = true
                 } else if cacheable {
@@ -406,7 +437,8 @@ final class IssueListStore {
         }
         shown = f
         query = (f.jql, f.jqlParts, cacheable)
-        isLoading = true
+        total = initialCount
+        Task { await countIssues(queries, gen: gen, cache: cacheable) }
         let started = Date()
         let whole = opening && cacheable && !sorted ? Task { await restoreWhole(queries, gen: gen) } : nil
         let tasks = pages.filter { !sorted || !$0.value.syncs }.keys.map { id in
@@ -420,8 +452,8 @@ final class IssueListStore {
             // which at launch can come after the list's first page.
             if case .failure(let e) = result, let id = f.account {
                 if e.isRejectedSignIn {
-                    session.state(id)?.error = e
-                } else if session.state(id)?.error == nil {
+                    states.first { $0.id == id }?.error = e
+                } else if states.first(where: { $0.id == id })?.error == nil {
                     fail(e, cacheable: cacheable)
                 }
             }
@@ -433,6 +465,7 @@ final class IssueListStore {
         guard gen == generation else { return }
         isLoading = false
         endPending = false  // a site that failed on the way: the spinner goes, the list stays where it is
+        if let lastShown, lastShown == rows.last?.id { loadMore() }
     }
 
     /// One count request per account, in parallel with the page fetch; a failed site leaves the last count standing.
@@ -567,12 +600,15 @@ final class IssueListStore {
     /// rows changed since it was last current (its query narrowed to them, with five minutes of slack for the clocks
     /// and for what changed while that pass ran), and by key the few it lists that neither has (an issue viewed on the
     /// web joins Recently Viewed unchanged). A failure leaves the rows as they are, for the next pass.
-    private func sync(_ id: UUID, gen: Int, started: Date) async {
+    private func sync(_ id: UUID, gen: Int, started: Date, extending: Bool = false) async {
         guard let q = query, let p = pages[id], let since = p.since else { return }
         let st = p.state
         let minutes = Int(started.timeIntervalSince(since) / 60) + 5
-        async let sweep = Self.keys(q.parts, state: st)
-        async let delta = Self.all(Self.changed(q.jql, minutes: minutes), state: st, cache: q.cache)
+        // A refresh keeps the reach of a list already read past the prefetch limit. After a restore
+        // there is no paging token, so extend the key sweep and ask only for the rows we lack.
+        let limit = max(Self.cap, p.rows.count) + (extending ? max(500, st.client.largestPage) : 0)
+        async let sweep = Self.keys(q.parts, state: st, limit: limit)
+        async let delta = Self.all(Self.changed(q.jql, minutes: minutes), state: st, cache: q.cache, limit: limit)
         guard let (keys, more) = try? await sweep, let changed = try? await delta, gen == generation,
             let now = pages[id]
         else { return }
@@ -584,12 +620,17 @@ final class IssueListStore {
             guard
                 let got = try? await Self.all(
                     "issuekey in (\(batch.joined(separator: ",")))", state: st, cache: q.cache)
-            else { break }
+            else { return }
+            guard gen == generation else { return }
             found += got
         }
         guard gen == generation, let now = pages[id] else { return }
         // Off the main thread: thousands of rows, keyed and compared, held a frame of a sort change.
-        let fresh = (changed + found).map { ListRow(issue: $0, state: st) }
+        let fresh = (changed + found).map { issue in
+            var value = issue
+            st.writes.overlay(&value)
+            return ListRow(issue: value, state: st)
+        }
         let sort = sort
         var rows = await Task.detached(priority: .userInitiated) {
             Self.synced(keys, rows: now.rows, changed: fresh, sort: sort)
@@ -602,6 +643,7 @@ final class IssueListStore {
         pages[id]!.rows = rows
         pages[id]!.fetched = rows.count
         pages[id]!.more = more
+        pages[id]!.token = nil  // the first page's token does not follow a key sweep
         pages[id]!.since = started
         show(merged(), animated: true)
         guard q.cache else { return }
@@ -609,19 +651,19 @@ final class IssueListStore {
         Self.remember(rows.prefix(50).map(\.issue), jql: q.jql, state: st)
     }
 
-    /// The keys of a list made of parts, in order, up to `cap`, and whether it runs past it.
-    private static func keys(_ parts: [String], state: AccountState) async throws -> (keys: [String], more: Bool) {
+    /// The keys of a list made of parts, in order, up to `limit`, and whether it runs past it.
+    private static func keys(_ parts: [String], state: AccountState, limit: Int) async throws -> (keys: [String], more: Bool) {
         var keys: [String] = []
         for (n, part) in parts.enumerated() {
-            let got = try await state.client.keys(jql: part, limit: cap - keys.count)
+            let got = try await state.client.keys(jql: part, limit: limit - keys.count)
             keys += got.keys
-            if got.more || keys.count >= cap { return (keys, got.more || n + 1 < parts.count) }
+            if got.more || keys.count >= limit { return (keys, got.more || n + 1 < parts.count) }
         }
         return (keys, false)
     }
 
-    /// Every row `jql` matches for one account, up to `cap`, in pages of the largest the site serves.
-    private static func all(_ jql: String, state: AccountState, cache: Bool) async throws -> [Issue] {
+    /// Every row `jql` matches for one account, up to `limit`, in pages of the largest the site serves.
+    private static func all(_ jql: String, state: AccountState, cache: Bool, limit: Int = cap) async throws -> [Issue] {
         var (issues, token) = ([Issue](), nil as String?)
         repeat {
             let page = try await fetch(
@@ -629,7 +671,7 @@ final class IssueListStore {
                 remembers: false)
             issues += page.issues
             token = page.isLast == true ? nil : page.nextPageToken
-        } while token != nil && issues.count < cap
+        } while token != nil && issues.count < limit
         return issues
     }
 
@@ -658,7 +700,7 @@ final class IssueListStore {
         -> [ListRow]
     {
         var known = Dictionary(rows.map { ($0.issue.key, $0) }, uniquingKeysWith: { a, _ in a })
-        for r in changed { known[r.issue.key] = r }
+        for r in changed where known[r.issue.key]?.issue != r.issue { known[r.issue.key] = r }
         var seen = Set<String>()
         var out = keys.compactMap { seen.insert($0).inserted ? known[$0] : nil }
         let place = Dictionary(rows.enumerated().map { ($1.issue.key, $0) }, uniquingKeysWith: { a, _ in a })
@@ -784,8 +826,34 @@ final class IssueListStore {
 
     /// The reader is near the end of the rows showing: the ones the whole list's load has fetched since (see `fill`)
     /// go on screen. End waits for the last row instead.
-    func loadMore() {
+    @discardableResult func loadMore() -> Task<Void, Never>? {
         if unshown, !endPending { show(merged()) }
+        guard !isLoading, hasMore, complete else { return nil }
+        let ids = pages.filter { $0.value.syncs }.keys
+        guard !ids.isEmpty else { return nil }
+        let gen = generation
+        isLoading = true
+        isLoadingMore = true
+        return Task {
+            defer {
+                if gen == generation {
+                    isLoadingMore = false
+                    isLoading = false
+                }
+            }
+            for id in ids {
+                guard gen == generation, let page = pages[id] else { return }
+                if page.token == nil {
+                    await sync(id, gen: gen, started: Date(), extending: true)
+                } else {
+                    do {
+                        try await fetchPage(id, gen: gen, size: page.state.client.largestPage)
+                    } catch {
+                        if gen == generation { self.error = error.localizedDescription }
+                    }
+                }
+            }
+        }
     }
 
     /// One account's next page into its `Page` and onto the screen. A page from the start replaces the rows it
@@ -895,8 +963,6 @@ struct IssueListView: View {
     }
     /// Ticks when the app comes to the front or every few minutes, so the list never sits stale for long.
     @State private var refreshTick = 0
-    /// The last count shown, kept on screen while a new list has nothing yet.
-    @State private var shownSubtitle = ""
     private var loadKey: LoadKey {
         LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick, refresh: refreshTick)
     }
@@ -926,10 +992,11 @@ struct IssueListView: View {
         let preset = session.preset(matching: filters)
         let cleared = self.cleared(preset)
         let canSave = canSaveFilter(preset)
-        let title = session.title(for: filters, preset: preset)
+        let title = store.shownKey != nil && store.shown != filters
+            ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
         IssueRows(
             store: store, selection: $selection, expanded: $expanded,
-            previewFocused: $previewFocused, subtitle: $shownSubtitle, chips: chipsHeight,
+            previewFocused: $previewFocused, chips: chipsHeight,
             menu: { targets in
                 // Over a selected row the menu acts on the whole selection, else on the row under the pointer.
                 let rows = store.rows.filter { targets.contains($0.target) }
@@ -1019,7 +1086,7 @@ struct IssueListView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
                     HStack(spacing: 4) {
-                        if !shownSubtitle.isEmpty { Text(verbatim: "\(shownSubtitle) ·") }
+                        ListCount(store: store)
                         Menu {
                             SortMenuItems(sort: $filters.sort)
                         } label: {
@@ -1093,7 +1160,7 @@ struct IssueListView: View {
             }
             guard !Task.isCancelled else { return }
             debouncedText = filters.text
-            await store.load(filters, session: session)
+            await store.load(filters, accounts: session.states)
         }
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
         .task(id: SuggestionsKey(text: filters.text, focused: searchFocused)) { await updateSuggestions() }
@@ -1361,13 +1428,12 @@ struct IssueListView: View {
     private func act(_ targets: [IssueTarget], _ op: @escaping () async throws -> Void) {
         guard let id = targets.first?.accountID, targets.allSatisfy({ $0.accountID == id }),
             let state = session.state(id) else { return }
-        store.pending.formUnion(targets)
+        store.begin(targets)
         _ = state.writes.enqueue(targets.map(\.key)) {
             do { try await op() } catch { store.error = error.localizedDescription }
-            store.pending.subtract(targets)
-            targets.forEach {
-                state.writes.committed($0.key)
-                session.touched($0.key)
+            for target in targets {
+                state.writes.committed(target.key)
+                if store.end(target) { session.touched(target.key) }
             }
         }
     }
@@ -1751,6 +1817,17 @@ struct IssueListView: View {
     }
 }
 
+/// Read the same snapshot as the rows. Copying the number back through onChange kept the
+/// preceding list's count under the new title for a frame, or longer on a cold open.
+private struct ListCount: View {
+    let store: IssueListStore
+    var body: some View {
+        if !store.rows.isEmpty || store.total != nil || !store.isLoading {
+            Text(verbatim: "\(issues(store.count, more: store.total == nil && store.hasMore)) ·")
+        }
+    }
+}
+
 /// The rows and what reads them. A view of its own, so a page landing redraws the table, not the list's toolbar,
 /// chips and search around it.
 private struct IssueRows: View {
@@ -1758,21 +1835,12 @@ private struct IssueRows: View {
     @Binding var selection: Set<IssueTarget>
     @Binding var expanded: Set<String>
     @Binding var previewFocused: Bool
-    /// The toolbar's count, kept as it changes.
-    @Binding var subtitle: String
     let chips: CGFloat
     let menu: (Set<IssueTarget>) -> NSMenu?
     let open: (Set<IssueTarget>) -> Void
     let key: (NSEvent) -> Bool
     @Environment(Session.self) private var session
     @Environment(\.appearsActive) private var active
-
-    /// The issues the query matches (the server's count, or the rows once all are loaded); "50+" only while no
-    /// count is known. Nil while a list loads with nothing to show yet.
-    private var count: String? {
-        store.rows.isEmpty && store.total == nil && store.isLoading
-            ? nil : issues(store.count, more: store.total == nil && store.hasMore)
-    }
 
     var body: some View {
         let shown = store.displayRows(expanded: expanded)
@@ -1788,8 +1856,7 @@ private struct IssueRows: View {
             // at the end of the list.
             footer: store.isLoading
                 ? (store.rows.isEmpty
-                    || (!store.complete
-                        && (store.endPending || store.isLoadingMore && store.lastShown == shown.last?.id))
+                    || store.endPending || store.hasMore && store.isLoadingMore && store.lastShown == shown.last?.id
                     ? .spinner : nil)
                 : of.scope == .recent && !store.rows.isEmpty ? .caption : nil,
             selection: $selection,
@@ -1803,7 +1870,7 @@ private struct IssueRows: View {
                     selected: selected, emphasized: selected && active && !previewFocused,
                     above: i > 0 && selection.contains(shown[i - 1].row.target),
                     below: i + 1 < shown.count && selection.contains(shown[i + 1].row.target),
-                    expanded: expanded.contains(d.id), pending: store.pending.contains(row.target),
+                    expanded: expanded.contains(d.id), pending: store.pending[row.target] != nil,
                     stale: store.stale.contains(row.id), tips: store.hovered == d.id,
                     toggle: d.children.isEmpty
                         ? nil : { withAnimation(.snappy(duration: 0.25)) { expanded.formSymmetricDifference([d.id]) } }
@@ -1842,7 +1909,6 @@ private struct IssueRows: View {
         .focusedSceneValue(
             \.selectedLinks, picked.count > 1 ? picked.map { $0.state.client.browseURL($0.issue.key) } : nil
         )
-        .onChange(of: count, initial: true) { _, s in if let s { subtitle = s } }
     }
 }
 

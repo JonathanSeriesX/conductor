@@ -35,11 +35,25 @@ final class PagingStub: URLProtocol {
         switch last {
         case "configuration":
             body = #"{"type":"kanban","columnConfig":{"columns":[{"name":"To Do","statuses":[{"id":"1"}]}]}}"#
+        case "approximate-count":
+            body = #"{"count":5076}"#
         case "jql":  // a refresh: the keys asked for, summarised "fresh", a little later
             let jql = query.first { $0.name == "jql" }?.value ?? ""
+            if jql.contains("project = LONGLIST") {
+                if jql.contains("updated >=") { return answer(200, #"{"issues":[],"isLast":true}"#) }
+                let offset = query.first { $0.name == "nextPageToken" }?.value.flatMap(Int.init) ?? 0
+                let size = query.first { $0.name == "maxResults" }?.value.flatMap(Int.init) ?? 50
+                let end = min(offset + size, 5076)
+                let keys = query.first { $0.name == "fields" }?.value == "key"
+                let page = (offset..<end).map { i in
+                    keys ? #"{"key":"LONGLIST-\#(i + 1)"}"# : Self.issue("LONGLIST-\(i + 1)")
+                }
+                let next = end < 5076 ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
+                return answer(200, #"{"issues":[\#(page.joined(separator: ","))],\#(next)}"#)
+            }
             let inside = jql.split(separator: "(").last?.split(separator: ")").first ?? ""
             let page = inside.split(separator: ",").map {
-                Self.issue(String($0)).replacingOccurrences(of: #""summary":"s""#, with: #""summary":"fresh""#)
+                Self.issue(String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\""))).replacingOccurrences(of: #""summary":"s""#, with: #""summary":"fresh""#)
             }
             let me = Unchecked(value: self)
             let reply = #"{"issues":[\#(page.joined(separator: ","))],"isLast":true}"#
@@ -80,6 +94,33 @@ final class PagingTests: XCTestCase {
         PagingStub.asked.withLock { $0 = [] }
     }
     override func tearDown() { URLProtocol.unregisterClass(PagingStub.self) }
+
+    /// The last 76 rows used to be unreachable. Exercise both a live token and a refresh, which
+    /// leaves a key sweep in place of a token. The next refresh must keep all 5,076 rows.
+    @MainActor func testScrollingPastThePrefetchLimit() async {
+        let state = AccountState(account: client.account)
+        for refreshed in [false, true] {
+            let store = IssueListStore()
+            var filters = ListFilters()
+            filters.text = "project = LONGLIST"
+            await store.load(filters, accounts: [state])
+            if refreshed { await store.load(filters, accounts: [state]) }
+            XCTAssertEqual(store.rows.count, 5000)
+            XCTAssertTrue(store.hasMore)
+            let task = store.loadMore()
+            XCTAssertNotNil(task)
+            XCTAssertNil(store.loadMore())
+            await task?.value
+            XCTAssertEqual(store.rows.count, 5076)
+            XCTAssertEqual(store.rows.last?.issue.key, "LONGLIST-5076")
+            XCTAssertEqual(Set(store.rows.map(\.id)).count, 5076)
+            XCTAssertFalse(store.hasMore)
+            XCTAssertNil(store.loadMore())
+            await store.load(filters, accounts: [state])
+            XCTAssertEqual(store.rows.count, 5076)
+            XCTAssertFalse(store.hasMore)
+        }
+    }
 
     /// The first comment page goes out beside the issue; the pages after it are asked for once each, and the thread
     /// is whole and oldest first.
