@@ -230,6 +230,12 @@ final class IssueTableRow: NSTableRowView {
         settle()
     }
 
+    /// Lay out the detached hosting view at its actual frame before AppKit adds it.
+    func prepare(at rect: NSRect) {
+        frame = rect
+        host?.view.layoutSubtreeIfNeeded()
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         guard box.frame != bounds else { return }
@@ -881,8 +887,16 @@ extension IssueTable {
                 guard prepared[id] == nil, outline.rowView(atRow: i, makeIfNecessary: false) == nil else { return }
                 measuring = true
                 defer { measuring = false }
-                take(i, id, outline.bounds.width, keep: true)
-                note()
+                let width = outline.bounds.width
+                if holds(i, id, width), let cell = cell(i) {
+                    let view = spare.popLast() ?? IssueTableRow()
+                    view.show(cell, id: id)
+                    view.prepare(at: outline.rect(ofRow: i))
+                    prepared[id] = view
+                } else {
+                    take(i, id, width, keep: true)
+                    note()
+                }
             }
         }
 
