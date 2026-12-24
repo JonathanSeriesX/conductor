@@ -241,6 +241,11 @@ enum Spotlight {
     /// gone with the site's items, so the pass after sends them all again.
     static func wholeKey(_ host: String) -> String { "spotlightWhole|\(host)" }
 
+    /// An issue Jira no longer has (a 404 on opening it): Spotlight went on offering it (CON-346).
+    static func remove(_ key: String, host: String) {
+        CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: ["\(host)|\(key)"])
+    }
+
     static func forget(host: String) {
         UserDefaults.standard.removeObject(forKey: wholeKey(host))
         CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [host])

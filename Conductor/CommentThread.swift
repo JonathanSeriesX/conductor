@@ -114,6 +114,8 @@ private struct HostedEditor: View {
     private var tops: [CGFloat] = []
     private var total: CGFloat = 0
     private var shown: [Int: CommentRowView] = [:]
+    /// When the rows' ages were last brought up to date (see `update`).
+    private var agesAt: CFTimeInterval = 0
     private var pool: [CommentRowView] = []
     private var editorHost: NSHostingController<AnyView>?
     private var editorHeight: CGFloat = 0
@@ -190,6 +192,13 @@ private struct HostedEditor: View {
         } else if let replyingTo, replyIndex != nil {
             updateEditor(width: width - Self.textInset) { replier(replyingTo, $0) }
             if let v = editorHost?.view, v.superview !== self { addSubview(v) }
+        }
+        // A row's age ("2 minutes ago") was written as the row was shown, and stood through every refresh of a thread
+        // that had not changed (CON-346). Not on every pass: the page updates the thread on each keystroke.
+        let now = CACurrentMediaTime()
+        if now - agesAt > 10 {
+            agesAt = now
+            for row in shown.values { row.refreshAge() }
         }
         guard changed || editorHeight != editorWas else { return }
         // Comments that come after the first (the issue brings its newest 100, the pages before them land later)
@@ -705,6 +714,15 @@ private struct HostedEditor: View {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The comment's age as it is now.
+    func refreshAge() {
+        guard let comment else { return }
+        let age = relativeTime(comment.created)
+        guard date.stringValue != age else { return }
+        date.stringValue = age
+        needsLayout = true
+    }
 
     func show(_ c: Comment, text: NSAttributedString?, buttons: Bool, reply: Bool, editor: NSView?) {
         comment = c

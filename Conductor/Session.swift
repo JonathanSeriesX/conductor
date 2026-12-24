@@ -1302,6 +1302,9 @@ final class Session {
         return key
     }
 
+    /// Whether the text is an issue key, in capitals: "ES-123".
+    nonisolated static func isKey(_ text: String) -> Bool { text.wholeMatch(of: /[A-Z][A-Z0-9_]+-\d+/) != nil }
+
     /// Text pasted into a search field that is a link to an issue, as its key and the link's site; nil for any other.
     nonisolated static func issueLink(_ text: String) -> (key: String, host: String)? {
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -1322,9 +1325,6 @@ struct CachedAccount: Sendable {
     var me: JiraUser?
     var baseURL: URL?
     var sprintField: String?
-    /// Whether the text is an issue key, in capitals: "ES-123".
-    nonisolated static func isKey(_ text: String) -> Bool { text.wholeMatch(of: /[A-Z][A-Z0-9_]+-\d+/) != nil }
-
     var pointsFields: [String]
     var epics: EpicFields?
     var projects: [Project]

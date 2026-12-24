@@ -338,6 +338,7 @@ final class IssueDetailStore {
             if (error as? JiraError)?.status == 404 {
                 gone = true
                 issue = nil
+                Spotlight.remove(key, host: state.host)
                 return
             }
             if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }

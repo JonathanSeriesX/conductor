@@ -71,7 +71,8 @@ final class JQLTests: XCTestCase {
         f.type = "Bug"
         f.sort = .init(field: .priority, descending: false)
         XCTAssertEqual(try JSONDecoder().decode(ListFilters.self, from: JSONEncoder().encode(f)), f)
-        XCTAssertEqual(f.jql, "filter = 7 AND watcher = currentUser() AND issuetype = \"Bug\" ORDER BY priority ASC")
+        XCTAssertEqual(
+            f.jql, "filter = 7 AND watcher = currentUser() AND issuetype = \"Bug\" ORDER BY priority ASC, key DESC")
     }
 
     /// One of the project's people: their id goes into the JQL and the preset keeps them; another project or
@@ -163,9 +164,10 @@ final class JQLTests: XCTestCase {
     func testStatusSortAsksForTheCategoryWhereJiraCanSortByIt() {
         var f = ListFilters()
         f.sort = .init(field: .status, descending: false)
-        XCTAssertTrue(f.jql.hasSuffix("ORDER BY statusCategory ASC, status ASC"), f.jql)
+        XCTAssertTrue(f.jql.hasSuffix("ORDER BY statusCategory ASC, status ASC, key DESC"), f.jql)
         XCTAssertEqual(JiraClient.serverJQL(f.jql), f.jql.replacingOccurrences(of: "statusCategory ASC, ", with: ""))
         XCTAssertEqual(JiraClient.serverJQL("a ORDER BY statusCategory DESC, status DESC"), "a ORDER BY status DESC")
+        XCTAssertTrue(JiraClient.serverJQL(f.jql).hasSuffix("ORDER BY status ASC, key DESC"))
         XCTAssertEqual(JiraClient.serverJQL("a ORDER BY updated DESC"), "a ORDER BY updated DESC")
     }
 
@@ -720,8 +722,6 @@ final class LiveWriteTests: XCTestCase {
 }
 
 final class MarkdownTests: XCTestCase {
-    func testPipeTablesRoundTrip() {
-        let md = "| Name | Size |\n| --- | --- |\n| **a** | 1 |\n| b | 2 |"
     /// Text typed on a closing fence's line is the next paragraph: it was dropped on save (CON-341).
     func testTextAfterAClosingFenceIsKept() {
         let doc = ADFNode.document(markdown: "```\nlet a = 1\n```xx\n\nafter")
@@ -731,6 +731,8 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(ADFNode.document(markdown: "```\na\n```").content?.map(\.type), ["codeBlock"])
     }
 
+    func testPipeTablesRoundTrip() {
+        let md = "| Name | Size |\n| --- | --- |\n| **a** | 1 |\n| b | 2 |"
         let doc = ADFNode.document(markdown: md)
         XCTAssertEqual(doc.content?.first?.type, "table")
         XCTAssertEqual(doc.content?.first?.content?.count, 3)
@@ -1083,20 +1085,18 @@ final class FilterAndDurationTests: XCTestCase {
             "ES-7")
         XCTAssertNil(Session.issueKey(in: URL(string: "https://x.atlassian.net/browse/ES")!))
         XCTAssertNil(Session.issueKey(in: URL(string: "https://x.atlassian.net/")!))
-        // Pasted into a search field (the list's, Link Issue's, Parent's).
-        let link = Session.issueLink(" https://x.atlassian.net/browse/NOC-262726\n")
         // A link with no key opens nothing: "conductor://issue/" gave "/" (CON-343).
         XCTAssertFalse(Session.isKey(URL(string: "conductor://issue/")!.lastPathComponent.uppercased()))
         XCTAssertFalse(Session.isKey(""))
         XCTAssertTrue(Session.isKey(URL(string: "conductor://issue/qa-14")!.lastPathComponent.uppercased()))
+        // Pasted into a search field (the list's, Link Issue's, Parent's).
+        let link = Session.issueLink(" https://x.atlassian.net/browse/NOC-262726\n")
         XCTAssertEqual(link?.key, "NOC-262726")
         XCTAssertEqual(link?.host, "x.atlassian.net")
         XCTAssertNil(Session.issueLink("NOC-262726"))
         XCTAssertNil(Session.issueLink("https://x.atlassian.net/browse/NOC"))
         XCTAssertNil(Session.issueLink("ftp://x.atlassian.net/browse/NOC-1"))
     }
-}
-
 
     func testAServersOwnLinksAreFetchedWhereItIsSignedIn() {
         // Icons and avatars carry the base URL; they go to the address signed in through, under its path (CON-344).
@@ -1112,6 +1112,8 @@ final class FilterAndDurationTests: XCTestCase {
         XCTAssertEqual(Session.moved(other, from: base, to: site), other)
         XCTAssertEqual(Session.moved(base.appending(path: "images/a.svg"), from: base, to: base).host(), base.host())
     }
+}
+
 final class BoardTests: XCTestCase {
     private func issue(_ key: String, assignee: String?) throws -> Issue {
         let who = assignee.map { #"{"accountId":"\#($0)","displayName":"\#($0.capitalized)"}"# } ?? "null"
@@ -2085,8 +2087,24 @@ final class SortWordsAndSignInTests: XCTestCase {
         XCTAssertEqual(Field.type.direction(descending: false), "A to Z")
         XCTAssertEqual(Field.status.direction(descending: false), "Yet To Do first")
         XCTAssertEqual(Field.status.direction(descending: true), "Completed first")
-        // Only a status sort asks Jira for two clauses.
-        XCTAssertEqual(ListFilters.Sort(field: .status, descending: true).clause, "statusCategory DESC, status DESC")
+        // A status sort asks Jira for its category first; status, type and priority end on the key (CON-346).
+        XCTAssertEqual(
+            ListFilters.Sort(field: .status, descending: true).clause, "statusCategory DESC, status DESC, key DESC")
+        XCTAssertEqual(ListFilters.Sort(field: .type, descending: false).clause, "issuetype ASC, key DESC")
+        XCTAssertEqual(ListFilters.Sort(field: .updated, descending: true).clause, "updated DESC")
+        // Equal statuses: the newer key first, whatever the ids say and whichever way the sort runs.
+        let tie = { (key: String, id: String) in
+            try! JSONDecoder().decode(
+                Issue.self,
+                from: Data(
+                    #"{"id":"\#(id)","key":"\#(key)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+                        .utf8))
+        }
+        for descending in [true, false] {
+            let sort = ListFilters.Sort(field: .status, descending: descending)
+            XCTAssertTrue(sort.areInOrder(tie("QA-10", "5"), tie("QA-9", "70")))
+            XCTAssertFalse(sort.areInOrder(tie("QA-9", "70"), tie("QA-10", "5")))
+        }
         XCTAssertEqual(ListFilters.Sort(field: .due, descending: false).clause, "duedate ASC")
         XCTAssertEqual(ListFilters.Sort(field: .viewed, descending: true).clause, "lastViewed DESC")
     }

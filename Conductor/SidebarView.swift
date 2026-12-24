@@ -140,9 +140,15 @@ struct ListFilters: Hashable, Codable {
         var descending = true
         /// Statuses go To Do, In Progress, Done (`Status.compare`) rather than in the site's own order, which is
         /// any order at all. Server cannot sort by category: `JiraClient.serverJQL` drops it there.
+        /// Many issues share a status, a type or a priority, and Jira gave equals in any order, another one on each
+        /// refresh: those sorts ask for the newest key first among them, as `areInOrder` puts them (CON-346).
         var clause: String {
             let d = descending ? "DESC" : "ASC"
-            return field == .status ? "statusCategory \(d), status \(d)" : "\(field.jql) \(d)"
+            switch field {
+            case .status: return "statusCategory \(d), status \(d), key DESC"
+            case .priority, .type: return "\(field.jql) \(d), key DESC"
+            default: return "\(field.jql) \(d)"
+            }
         }
 
         /// The date a row shows at its trailing edge: the one the list is sorted by, else when it was created.
@@ -159,9 +165,12 @@ struct ListFilters: Hashable, Codable {
         func areInOrder(_ a: Issue, _ b: Issue) -> Bool {
             let r = compare(a, b)
             if r == .orderedSame {
-                // A local re-sort must agree with Jira when priority, type or date ties, in either direction.
+                // A local re-sort must agree with Jira on a tie, in either direction: a date's equals come newest
+                // issue first; a status's, a type's and a priority's by key, as `clause` asks for them.
                 // Due dates have an explicit secondary sort in compare(_:_:).
-                if let x = Int(a.id), let y = Int(b.id), x != y { return x > y }
+                if ![.status, .type, .priority].contains(field), let x = Int(a.id), let y = Int(b.id), x != y {
+                    return x > y
+                }
                 return a.key.localizedStandardCompare(b.key) == .orderedDescending
             }
             return descending ? r == .orderedDescending : r == .orderedAscending
