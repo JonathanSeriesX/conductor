@@ -149,7 +149,12 @@ struct TableCell: View, Equatable {
     var body: some View {
         Group {
             switch content {
-            case .issue(let row): row
+            case .issue(let row):
+                if row.pending || row.toggle != nil {
+                    row
+                } else {
+                    row.drawingGroup()
+                }
             case .spinner:
                 HStack {
                     Spacer()
@@ -839,14 +844,46 @@ extension IssueTable {
         /// The column's width as every row was last measured at.
         private var measuredWidth: CGFloat = 0
 
+        private var lastTop: CGFloat?
+        private var preparingRow = false
+
         private func clipChanged() {
-            if !adjusting { moved = CACurrentMediaTime() }
+            if !adjusting {
+                moved = CACurrentMediaTime()
+                if let top = outline?.visibleRect.minY {
+                    if let lastTop, lastTop != top { prepareNext(down: top > lastTop) }
+                    lastTop = top
+                }
+            }
             // The window's first layout gives the table its width: the rows that came before it open now.
             if opening, attached, parent?.rows.isEmpty == false { open(items.map(\.id)) }
             measureVisible()
             keepSoon()
             // The column or the window resized: the rows off screen once it stops, not at every step of the drag.
             if let outline, outline.bounds.width != measuredWidth { measureRest(after: 0.1) }
+        }
+
+        /// Reuse the same measured row when it enters the window. Even at a known height,
+        /// constructing its SwiftUI content in the scroll callback can cost a frame.
+        private func prepareNext(down: Bool) {
+            guard !preparingRow, !applying, !measuring, attached else { return }
+            preparingRow = true
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1))
+                guard let self else { return }
+                preparingRow = false
+                guard !applying, !measuring, before.isEmpty, let outline, outline.window != nil else { return }
+                let visible = outline.rows(in: outline.visibleRect)
+                guard visible.length > 0 else { return }
+                let i = down ? NSMaxRange(visible) : visible.location - 1
+                guard items.indices.contains(i), outline.bounds.width > 0 else { return }
+                let id = items[i].id
+                guard prepared[id] == nil, outline.rowView(atRow: i, makeIfNecessary: false) == nil else { return }
+                measuring = true
+                defer { measuring = false }
+                take(i, id, outline.bounds.width, keep: true)
+                note()
+            }
         }
 
         // A list loaded whole runs to thousands of rows, and measuring all of them at once (about 0.25 ms a row) held
@@ -1225,7 +1262,7 @@ extension IssueTable {
             guard !prepared.isEmpty else { return }
             let rows = rowOf
             let ends = atEnds()
-            for (id, v) in prepared where !(first..<i).contains(rows[id] ?? -1) && !ends(rows[id]) {
+            for (id, v) in prepared where !((first - 1)...i).contains(rows[id] ?? -2) && !ends(rows[id]) {
                 prepared[id] = nil
                 if spare.count < 40 { spare.append(v) }
             }

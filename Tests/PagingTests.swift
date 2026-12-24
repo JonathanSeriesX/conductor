@@ -375,6 +375,20 @@ final class PagingTests: XCTestCase {
         XCTAssertGreaterThan(thread.unmeasured, 0)
         let all = try await settled()
         XCTAssertEqual(all, 0)
+        // A reversal with offscreen work queued must draw the new viewport immediately.
+        thread.setFrameSize(NSSize(width: 600, height: thread.height))
+        for y in [thread.height / 2, 0, thread.height * 0.8, 0] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            thread.layoutSubtreeIfNeeded()
+            let rows = thread.subviews.compactMap { $0 as? CommentRowView }
+                .filter { !$0.isHidden && $0.frame.intersects(scroll.contentView.bounds) }
+            XCTAssertFalse(rows.isEmpty)
+            if y == 0 { XCTAssertTrue(rows.contains { $0.key?.id == "1" }) }
+        }
+        show([])
+        await Task.yield()
+        XCTAssertTrue(thread.subviews.compactMap { $0 as? CommentRowView }.allSatisfy(\.isHidden))
         withExtendedLifetime(window) {}
     }
 }

@@ -119,6 +119,7 @@ private struct HostedEditor: View {
     private var editorHeight: CGFloat = 0
     private var observers: [NSObjectProtocol] = []
     private var idle: Task<Void, Never>?
+    private var aheadTask: Task<Void, Never>?
     /// When the page last scrolled, and the wait for it to stand still: see `heightChanged`.
     private var scrolled: CFTimeInterval = 0
     private var settling: Task<Void, Never>?
@@ -423,6 +424,8 @@ private struct HostedEditor: View {
         observers = []
         guard let window else {
             idle?.cancel()
+            aheadTask?.cancel()
+            aheadTask = nil
             return
         }
         if let clip = enclosingScrollView?.contentView {
@@ -463,7 +466,7 @@ private struct HostedEditor: View {
     }
 
     /// Puts rows on the part of the thread in and around the window, measuring them first, and takes the rest back.
-    private func placeRows() {
+    private func placeRows(aheadLimit: Int = 0) {
         defer { placeReply() }
         guard width > 0, !comments.isEmpty, superview != nil else {
             for (_, row) in shown { recycle(row) }
@@ -514,7 +517,7 @@ private struct HostedEditor: View {
                     continue
                 }
                 ahead += 1
-                if ahead > 1 {
+                if ahead > aheadLimit {
                     i += 1
                     continue
                 }
@@ -535,6 +538,16 @@ private struct HostedEditor: View {
         for (i, row) in shown where !keep.contains(i) {
             recycle(row)
             shown[i] = nil
+        }
+        // Visible rows are synchronous. Lay out one offscreen text view per turn, after the
+        // scroll has committed. Read the current bounds again in case the user reversed.
+        if ahead > aheadLimit, aheadTask == nil, window != nil {
+            aheadTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1))
+                guard !Task.isCancelled, let self else { return }
+                self.aheadTask = nil
+                self.placeRows(aheadLimit: 1)
+            }
         }
     }
 
@@ -673,6 +686,7 @@ private struct HostedEditor: View {
         // ancestor's layer in strips as it scrolled in, each a partial draw of its text (see `CommentTextView`).
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        canDrawSubviewsIntoLayer = true
         avatar.imageScaling = .scaleProportionallyUpOrDown
         avatar.wantsLayer = true
         avatar.layer?.cornerRadius = 13
