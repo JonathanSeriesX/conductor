@@ -48,7 +48,7 @@ struct IssueTarget: Hashable, Codable, Sendable {
         let before = keys.compactMap { tails[$0]?.task }
         sequence += 1
         let id = sequence
-        let task = Task {
+        let task = outgoing.track(keys) { [self] in
             for earlier in before { await earlier.value }
             let result = await op()
             for key in keys where tails[key]?.id == id { tails[key] = nil }
@@ -63,8 +63,9 @@ struct IssueTarget: Hashable, Codable, Sendable {
     /// the first A can fail while a newer A is still pending. Value equality alone can't tell.
     typealias Patch = (inout Issue) -> Void
     private let settled: (String, Patch) -> Void
-    init(settled: @escaping (String, Patch) -> Void = { _, _ in }) {
-        self.settled = settled
+    private let outgoing: OutgoingWrites
+    init(outgoing: OutgoingWrites = .shared, settled: @escaping (String, Patch) -> Void = { _, _ in }) {
+        (self.outgoing, self.settled) = (outgoing, settled)
     }
 
     private struct Edit {
@@ -884,7 +885,10 @@ final class Session {
                 self?.pendingOpens = nil
                 for t in waiting { IssueWindows.open(t, activate: true) }
                 // Not beside a restored issue window: made at once, the spare one held up its page by some 70 ms.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { IssueWindows.keepSpare() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    IssueWindows.keepSpare()
+                    if let unsent = OutgoingWrites.shared.takeUnsent() { IssueWindows.report(unsent) }
+                }
             }
         }
         LaunchProbe.once("session.ready")

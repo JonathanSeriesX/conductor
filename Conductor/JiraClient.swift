@@ -227,6 +227,7 @@ struct JiraClient: Sendable {
         _ path: String, query: [String: String] = [:], method: String = "GET", body: (any Encodable)? = nil,
         base: URL? = nil, reconcile: [String] = []
     ) async throws -> Data {
+        try Task.checkCancellation()  // a write whose turn comes as the app quits without it
         var comps = URLComponents(url: (base ?? api).appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             comps.queryItems =

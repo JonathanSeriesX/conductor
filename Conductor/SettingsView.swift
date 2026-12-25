@@ -66,8 +66,13 @@ private struct GeneralSettings: View {
                     Button("Relaunch Now") {
                         let config = NSWorkspace.OpenConfiguration()
                         config.createsNewApplicationInstance = true
-                        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, _ in
-                            DispatchQueue.main.async { NSApp.terminate(nil) }
+                        Task {
+                            // First, or the new copy starts beside this one's wait and names writes about to land.
+                            await OutgoingWrites.shared.landed(within: .seconds(5))
+                            _ = try? await NSWorkspace.shared.openApplication(
+                                at: Bundle.main.bundleURL, configuration: config)
+                            // Not from inside the main queue's own block: see `OutgoingWrites.mayQuit`.
+                            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
                         }
                     }
                 }

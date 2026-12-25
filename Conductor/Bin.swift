@@ -149,9 +149,16 @@ final class Bin {
     /// place if Jira refuses it.
     func restore(_ item: BinItem, session: Session) -> Task<Void, any Error> {
         restoring.insert(item.id)
+        let id = OutgoingWrites.shared.begin([item.key])
         return Task {
-            defer { restoring.remove(item.id) }
-            try await send(item, session: session)
+            defer {
+                restoring.remove(item.id)
+                OutgoingWrites.shared.end(id)
+            }
+            do { try await send(item, session: session) } catch {
+                OutgoingWrites.shared.refused([item.key])
+                throw error
+            }
         }
     }
 

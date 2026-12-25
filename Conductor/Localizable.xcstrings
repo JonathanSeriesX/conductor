@@ -36823,6 +36823,100 @@
         }
       }
     },
+    "Some changes may not have reached Jira before Conductor quit. Check %@." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ربما لم تصل بعض التغييرات إلى Jira قبل إنهاء Conductor. تحقق من %@."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Änderungen haben Jira vor dem Beenden von Conductor möglicherweise nicht erreicht. Überprüfen Sie %@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que algunos cambios no llegaran a Jira antes de salir de Conductor. Revisa %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certaines modifications n’ont peut-être pas atteint Jira avant la fermeture de Conductor. Vérifiez %@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हो सकता है कि Conductor बंद होने से पहले कुछ बदलाव Jira तक न पहुँचे हों। %@ जाँचें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alcune modifiche potrebbero non essere arrivate a Jira prima della chiusura di Conductor. Controlla %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductorの終了前に、一部の変更がJiraに届かなかった可能性があります。%@を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor가 종료되기 전에 일부 변경 사항이 Jira에 전달되지 않았을 수 있습니다. 다음을 확인하세요: %@."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niektóre zmiany mogły nie dotrzeć do Jiry przed zamknięciem Conductora. Sprawdź: %@."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algumas alterações podem não ter chegado ao Jira antes de o Conductor ser encerrado. Verifique %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некоторые изменения могли не попасть в Jira до завершения Conductor. Проверьте: %@."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bazı değişiklikler Conductor kapanmadan önce Jira’ya ulaşmamış olabilir. Şunları kontrol edin: %@."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Деякі зміни могли не потрапити в Jira до завершення Conductor. Перевірте: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor 退出前，部分更改可能未送达 Jira。请检查 %@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor 結束前，部分變更可能未送達 Jira。請檢查 %@。"
+          }
+        }
+      }
+    },
     "Something went wrong" : {
       "localizations" : {
         "ar" : {

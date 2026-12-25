@@ -583,8 +583,12 @@ struct CreateIssueView: View {
         addLabel()
         m.isWorking = true
         m.error = nil
+        let id = OutgoingWrites.shared.begin([String(localized: "New Issue")])  // refused or not, its draft stays
         Task {
-            defer { m.isWorking = false }
+            defer {
+                m.isWorking = false
+                OutgoingWrites.shared.end(id)
+            }
             do {
                 let created = try await c.createIssue(fields: try m.payload())
                 UserDefaults.standard.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
@@ -596,7 +600,10 @@ struct CreateIssueView: View {
                 Drafts.shared.removeCreate(request.id)
                 dismiss()
                 IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
-            } catch { m.error = error.localizedDescription }
+            } catch {
+                OutgoingWrites.shared.refused([String(localized: "New Issue")])
+                m.error = error.localizedDescription
+            }
         }
     }
 }

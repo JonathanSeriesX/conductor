@@ -1626,7 +1626,10 @@ struct IssueListView: View {
         else { return }
         store.begin(rows.map(\.target))
         _ = state.writes.enqueue(rows.map(\.issue.key)) {
-            do { try await op() } catch { store.error = error.localizedDescription }
+            do { try await op() } catch {
+                OutgoingWrites.shared.refused(rows.map(\.issue.key))
+                store.error = error.localizedDescription
+            }
             for row in rows {
                 state.writes.committed(row.issue.key, id: row.issue.id)
                 if store.end(row.target) { session.touched(row.issue.key) }

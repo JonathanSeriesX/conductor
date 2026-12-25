@@ -487,6 +487,7 @@ final class IssueDetailStore {
     /// Jira refused a write: said on the page, by the issue's key when it has moved on to another; its window closed
     /// meanwhile, on the window in front.
     func refused(_ target: IssueTarget, _ error: any Error) {
+        OutgoingWrites.shared.refused([target.key])
         let named = "\(target.key) — \(error.localizedDescription)"
         if paused {
             IssueWindows.report(named)
@@ -531,7 +532,7 @@ final class IssueDetailStore {
             }
             return ok
         }
-        return ordered ? state.writes.enqueue([key], write) : Task { await write() }
+        return ordered ? state.writes.enqueue([key], write) : OutgoingWrites.shared.track([key], write)
     }
 }
 
@@ -2497,7 +2498,7 @@ struct IssueDetailView: View {
             defer { sendingReplies.remove(t) }
             guard !(await write.value) else { return }
             Composer.handOverTyping()
-            if store.key == t.key, store.account == t.accountID, !store.paused {
+            if store.key == t.key, store.account == t.accountID, !store.paused, !OutgoingWrites.shared.quitting {
                 replyDraft = Drafts.joined(text, replyDraft)
                 replyMentions.merge(mentions) { new, _ in new }
                 if replyingTo == nil {
@@ -2505,7 +2506,8 @@ struct IssueDetailView: View {
                     replyingTo = root
                 }
             } else {
-                // The page shows another issue, or its window closed: a reply has no draft on disk, the comment box has.
+                // The page shows another issue, its window closed, or the app is quitting: a reply has no draft on disk,
+                // the comment box has.
                 Drafts.shared.update(t) {
                     $0.comment = Drafts.joined($0.comment, text)
                     $0.commentMentions.merge(mentions) { new, _ in new }
@@ -2604,7 +2606,12 @@ struct IssueDetailView: View {
     /// For composers: the pasted image becomes an attachment, and the draft links to it.
     private func uploadPasted(_ data: Data, _ name: String) async throws -> URL {
         guard let jira else { throw CancellationError() }
-        let uploaded = try await jira.client.uploadAttachment(key, data: data, filename: name)
+        let id = OutgoingWrites.shared.begin([key])
+        let uploaded: [Attachment]
+        do {
+            defer { OutgoingWrites.shared.end(id) }
+            uploaded = try await jira.client.uploadAttachment(key, data: data, filename: name)
+        }
         // The page may show another issue by now (↓ during a large upload): loading this one pulled it back.
         if store.holds(jira, key) { await store.load(jira, key: key, full: false) }
         guard let url = uploaded.first?.content else { throw CancellationError() }

@@ -9,6 +9,7 @@ struct BoardTarget: Hashable, Codable {
 
 @main
 struct ConductorApp: App {
+    @NSApplicationDelegateAdaptor(QuitDelegate.self) private var quitDelegate
     @State private var session = Session()
 
     /// Hides every separator that would follow another visible one, or open or close `menu`, there and in its submenus.
