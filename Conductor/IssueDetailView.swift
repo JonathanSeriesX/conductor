@@ -27,7 +27,8 @@ final class IssueDetailStore {
     /// Writes in flight: one that ends must not stop another's spinner.
     private var working = 0
     var isWorking: Bool { working > 0 }
-    var previewURL: URL?
+    /// An attachment still coming down when its window closed is not shown.
+    var previewURL: URL? { didSet { if paused, previewURL != nil { previewURL = nil } } }
     /// Jira answered 404, as it does for an issue deleted or moved, a key never used, and one this account can't see.
     var gone = false
 

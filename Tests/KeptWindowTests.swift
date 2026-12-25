@@ -1,3 +1,4 @@
+import Quartz
 import SwiftUI
 import XCTest
 
@@ -169,5 +170,24 @@ private final class RefusedStub: URLProtocol {
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(texts(window.contentView).contains(now), "\(texts(window.contentView))")
+    }
+
+    /// An attachment still coming down when its window closed opened its preview over whatever was in front.
+    func testAPreviewThatLandsAfterItsWindowClosedStaysAway() async throws {
+        let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).txt")
+        try Data("text".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let target = try await shown("QA-1")
+        IssueWindows.open(target)
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        await IssueWindows.opening?.value
+        let store = try XCTUnwrap(window.delegate as? IssueWindowController).page.store
+        window.close()
+        store.previewURL = file
+        try await Task.sleep(for: .seconds(1))
+        let panel = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
+        if panel { QLPreviewPanel.shared().close() }
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(panel)
     }
 }
