@@ -99,6 +99,137 @@ final class PagingStub: URLProtocol {
     }
 }
 
+/// Two projects of 120 issues each on sync.atlassian.net. What changed since the last sync: nothing, or one issue a page
+/// without end. The issues carry no `updated`, which keeps them out of Spotlight.
+final class SyncStub: URLProtocol {
+    static let endless = Mutex(false)
+    static let changedPages = Mutex(0)
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "sync.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in query.first { $0.name == name }?.value }
+        let start = value("nextPageToken").flatMap(Int.init) ?? 0
+        let jql = value("jql") ?? ""
+        let project = jql.contains(#""B""#) ? "B" : "A"
+        func issue(_ n: Int) -> String {
+            value("fields") == "key"
+                ? #"{"key":"\#(project)-\#(n)"}"#
+                : #"{"id":"\#(n)","key":"\#(project)-\#(n)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+        }
+        var body = "{}"
+        if request.url!.lastPathComponent == "jql" {
+            let changed = jql.contains("updated >=")
+            if changed { Self.changedPages.withLock { $0 += 1 } }
+            let all = !changed ? 120 : Self.endless.withLock { $0 } ? .max : 0
+            let size = changed ? 1 : value("maxResults").flatMap(Int.init) ?? 50
+            let end = min(start + size, all)
+            let page = (start..<end).map { issue($0 % 120 + 1) }.joined(separator: ",")
+            body = #"{"issues":[\#(page)],\#(end < all ? #""nextPageToken":"\#(end)""# : #""isLast":true"#)}"#
+        }
+        client?.urlProtocol(
+            self,
+            didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// CON-330: what a list writes and asks for behind the screen.
+final class ListSyncTests: XCTestCase {
+    private let account = Account(site: URL(string: "https://sync.atlassian.net")!, email: "e", token: "t")
+    private var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "Conductor/cache/sync.atlassian.net|e")
+    }
+    override func setUp() {
+        URLProtocol.registerClass(SyncStub.self)
+        SyncStub.endless.withLock { $0 = false }
+        SyncStub.changedPages.withLock { $0 = 0 }
+        try? FileManager.default.removeItem(at: folder)
+    }
+    override func tearDown() {
+        URLProtocol.unregisterClass(SyncStub.self)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    @MainActor private func list(_ project: String, _ state: AccountState) -> ListFilters {
+        var f = ListFilters()
+        f.account = state.id
+        f.project = project
+        return f
+    }
+
+    /// A list left and come back to is still what its file holds: its next sync moves the file's date and no more.
+    @MainActor func testAListComeBackToIsNotWrittenAgainUnchanged() async throws {
+        let state = AccountState(account: account)
+        let store = IssueListStore()
+        let (a, b) = (list("A", state), list("B", state))
+        let name = IssueListStore.wholeName(a.jql)
+        let file = folder.appending(path: name + ".json")
+        func written(after date: Date) async throws -> Date {
+            for _ in 0..<400 {
+                if let d = DiskCache.modified(account: account, name: name), d > date { return d }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            throw CocoaError(.fileNoSuchFile)
+        }
+        await store.load(a, accounts: [state])
+        XCTAssertEqual(store.rows.count, 120)
+        let first = try await written(after: .distantPast)
+        XCTAssertGreaterThan(try Data(contentsOf: file).count, 1000)
+        // Marked, under its own date: a write of the whole list would put the rows back.
+        try Data("[]".utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: first], ofItemAtPath: file.path)
+        await store.load(b, accounts: [state])
+        XCTAssertEqual(store.rows.first?.issue.key, "B-1")
+        await store.load(a, accounts: [state])
+        XCTAssertEqual(store.rows.count, 120)
+        _ = try await written(after: first)
+        XCTAssertEqual(try Data(contentsOf: file), Data("[]".utf8))
+    }
+
+    /// A window closed while a sync pages through what changed: the page on its way is the last.
+    @MainActor func testAClosedWindowsSyncAsksForNoMorePages() async throws {
+        let state = AccountState(account: account)
+        let store = IssueListStore()
+        let a = list("A", state)
+        await store.load(a, accounts: [state])
+        SyncStub.endless.withLock { $0 = true }
+        SyncStub.changedPages.withLock { $0 = 0 }
+        let load = Task { await store.load(a, accounts: [state]) }
+        for _ in 0..<400 where SyncStub.changedPages.withLock({ $0 }) < 3 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        store.stopLoading()
+        let asked = SyncStub.changedPages.withLock { $0 }
+        XCTAssertGreaterThanOrEqual(asked, 3)
+        await load.value
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertLessThanOrEqual(SyncStub.changedPages.withLock { $0 }, asked + 1)
+    }
+
+    /// Search previews stop at 10,000 rows, the oldest going first.
+    @MainActor func testTheRowsKeptForPreviewsAreBounded() throws {
+        let state = AccountState(account: account)
+        let json =
+            #"{"id":"1","key":"A-0","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+        let one = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+        state.rememberRow(one)
+        for n in 1...10_000 {
+            let next = json.replacingOccurrences(of: "A-0", with: "A-\(n)")
+            state.rememberRow(try JSONDecoder().decode(Issue.self, from: Data(next.utf8)))
+        }
+        XCTAssertEqual(state.peek.count, 10_000)
+        XCTAssertNil(state.peek["A-0"])
+        XCTAssertNotNil(state.peek["A-10000"])
+    }
+}
+
 /// Carries the stub across to the queue that answers it late.
 private struct Unchecked<T>: @unchecked Sendable { let value: T }
 

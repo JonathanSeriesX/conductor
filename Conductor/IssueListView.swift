@@ -135,7 +135,7 @@ final class IssueListStore {
         /// The rows are current from then on: when the download or the sync that brought them started, or the date
         /// of the whole list on disk. Nil before a download has started.
         var since: Date?
-        private var saved: DiskCache.ListSnapshot?
+        fileprivate var saved: DiskCache.ListSnapshot?
 
         @MainActor mutating func saveWhole(_ name: String) {
             guard let since, !state.writes.hasPending else { return }
@@ -474,12 +474,11 @@ final class IssueListStore {
                     // As it was left, a whole list still whole and current from when it was: the load brings it up
                     // to date as it does the list on screen. A download left half-way starts again.
                     if let k = kept?[st.id] {
-                        return (
-                            st.id,
-                            Page(
-                                state: st, rows: Self.showingEdits(k.rows, state: st), more: k.more, full: k.full,
-                                since: k.full ? k.since : nil)
-                        )
+                        var page = Page(
+                            state: st, rows: Self.showingEdits(k.rows, state: st), more: k.more, full: k.full,
+                            since: k.full ? k.since : nil)
+                        page.saved = k.saved  // or its first sync wrote the whole list again, changed or not
+                        return (st.id, page)
                     }
                     return (
                         st.id,
@@ -687,7 +686,10 @@ final class IssueListStore {
         // there is no paging token, so extend the key sweep and ask only for the rows we lack.
         let limit = max(Self.cap, p.rows.count) + (extending ? max(500, st.client.largestPage) : 0)
         async let sweep = Self.keys(q.parts, state: st, limit: limit)
-        async let delta = Self.all(Self.changed(q.jql, minutes: minutes), state: st, cache: q.cache, limit: limit)
+        // Page after page only while this load stands: the window can close, or another list open, meanwhile.
+        let going: @MainActor () -> Bool = { self.generation == gen }
+        async let delta = Self.all(
+            Self.changed(q.jql, minutes: minutes), state: st, cache: q.cache, limit: limit, while: going)
         guard let (keys, more) = try? await sweep, let changed = try? await delta, gen == generation,
             let now = pages[id]
         else { return }
@@ -698,7 +700,7 @@ final class IssueListStore {
             let batch = missing[start..<min(start + 100, missing.count)].map { "\"\($0)\"" }
             guard
                 let got = try? await Self.all(
-                    "issuekey in (\(batch.joined(separator: ",")))", state: st, cache: q.cache)
+                    "issuekey in (\(batch.joined(separator: ",")))", state: st, cache: q.cache, while: going)
             else { return }
             guard gen == generation else { return }
             found += got
@@ -756,7 +758,9 @@ final class IssueListStore {
     }
 
     /// Every row `jql` matches for one account, up to `limit`, in pages of the largest the site serves.
-    private static func all(_ jql: String, state: AccountState, cache: Bool, limit: Int = cap) async throws -> [Issue] {
+    private static func all(
+        _ jql: String, state: AccountState, cache: Bool, limit: Int = cap, while going: @MainActor () -> Bool
+    ) async throws -> [Issue] {
         var (issues, token) = ([Issue](), nil as String?)
         repeat {
             let page = try await fetch(
@@ -764,7 +768,7 @@ final class IssueListStore {
                 remembers: false)
             issues += page.issues
             token = page.isLast == true ? nil : page.nextPageToken
-        } while token != nil && issues.count < limit
+        } while token != nil && issues.count < limit && going()
         return issues
     }
 
