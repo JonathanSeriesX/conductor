@@ -29,6 +29,8 @@ final class BoardStore {
     private var boardGeneration = 0
     /// The board the cards on screen came from: a board picked since still shows the last one's until its own land.
     @ObservationIgnored private var cardsBoard: Int?
+    /// And the sprint of it.
+    @ObservationIgnored private var cardsSprint: Int?
     private var state: AccountState?
     private var projectKey = ""
 
@@ -121,7 +123,7 @@ final class BoardStore {
         sprint = snap.sprint
         quickFilters = snap.quickFilters
         issues = state.map { $0.writes.reconcile(snap.issues, since: $0.writes.versions, current: []) } ?? snap.issues
-        cardsBoard = snap.board?.id
+        (cardsBoard, cardsSprint) = (snap.board?.id, snap.sprint?.id)
         warmImages(issues)
     }
 
@@ -185,9 +187,9 @@ final class BoardStore {
         }
     }
 
-    /// A board whose load failed must not go on showing the last board's cards under its name.
+    /// A board or sprint whose load failed must not go on showing the last one's cards under its name.
     private func dropOtherBoardsCards(_ id: Int) {
-        guard cardsBoard != id, !issues.isEmpty else { return }
+        guard cardsBoard != id || cardsSprint != sprint?.id, !issues.isEmpty else { return }
         issues = []
         cardsBoard = nil
     }
@@ -215,7 +217,7 @@ final class BoardStore {
             warmImages(all)
             if empty {
                 issues = state?.writes.reconcile(all, since: versions, current: issues) ?? all
-                cardsBoard = id
+                (cardsBoard, cardsSprint) = (id, sprintID)
             }
             // ponytail: 2,000 cards at most; past that a board wants server-side filtering
             if let total = first.total {
@@ -271,7 +273,7 @@ final class BoardStore {
             // ponytail: ten seconds for Jira's board index to follow a rank (0.7 s measured); what a colleague ranks
             // within them shows with the next load.
             issues = ranking > 0 || ranked > asked - 10 ? Self.order(fresh, as: issues.map(\.key)) : fresh
-            cardsBoard = id
+            (cardsBoard, cardsSprint) = (id, sprintID)
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
         }

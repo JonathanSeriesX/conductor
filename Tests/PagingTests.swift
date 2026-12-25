@@ -34,8 +34,11 @@ final class PagingStub: URLProtocol {
         Self.asked.withLock { $0.append("\(last) \(start)") }
         if let f = query.first(where: { $0.name == "fields" })?.value { Self.fieldsAsked.withLock { $0[last] = f } }
         let path = url.path()
-        // Board 8 answers nothing; board 9 its configuration but not its cards.
-        if path.contains("/board/8/") || (path.contains("/board/9/") && last == "issue") { return answer(500, "{}") }
+        // Board 8 answers nothing; board 9 its configuration but not its cards, as sprint 5 of board 7.
+        if path.contains("/board/8/") || (path.contains("/board/9/") && last == "issue") || path.contains("/sprint/5/")
+        {
+            return answer(500, "{}")
+        }
         let body: String
         switch last {
         case "configuration":
@@ -173,6 +176,22 @@ final class PagingTests: XCTestCase {
         await store.loadBoard(client)
         XCTAssertTrue(store.issues.isEmpty)
         XCTAssertEqual(store.columns.map(\.name), ["To Do"])
+        XCTAssertNotNil(store.error)
+    }
+
+    /// CON-330: nor a sprint whose cards fail, the last sprint's; the same sprint failing to refresh keeps them.
+    @MainActor func testASprintWhoseCardsFailDropsTheLastSprintsCards() async throws {
+        func sprint(_ id: Int) throws -> Sprint {
+            try JSONDecoder().decode(Sprint.self, from: Data(#"{"id":\#(id),"name":"S","state":"active"}"#.utf8))
+        }
+        let store = BoardStore()
+        store.board = Board(id: 7, name: "7", type: "scrum")
+        store.sprint = try sprint(4)
+        await store.loadIssues(client)
+        XCTAssertEqual(store.issues.count, 250)
+        store.sprint = try sprint(5)
+        await store.loadIssues(client)
+        XCTAssertTrue(store.issues.isEmpty)
         XCTAssertNotNil(store.error)
     }
 
