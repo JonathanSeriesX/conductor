@@ -116,6 +116,22 @@ import SwiftUI
         remember(front: c)
     }
 
+    /// A write refused after its window closed. The page's own alert would hang from that window, which AppKit brought
+    /// back for it, transparent.
+    static func report(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Something went wrong")
+        alert.informativeText = message
+        if let front = NSApp.orderedWindows.first(where: {
+            $0.isVisible && $0.alphaValue > 0 && $0.canBecomeMain && $0.sheetParent == nil
+        }) {
+            alert.beginSheetModal(for: front)
+        } else {
+            // Not from inside a block of the main queue, which would stand still until the answer.
+            RunLoop.main.perform { MainActor.assumeIsolated { _ = alert.runModal() } }
+        }
+    }
+
     fileprivate static func drop(_ c: IssueWindowController) { all.removeAll { $0 === c } }
 
     /// ⌘W goes through the menu bar first, 40 ms before the window hears of it: its window is out of sight at the key.

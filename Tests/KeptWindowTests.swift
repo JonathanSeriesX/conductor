@@ -3,6 +3,20 @@ import XCTest
 
 @testable import Conductor
 
+/// Fails every request to refused.atlassian.net.
+private final class RefusedStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "refused.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        client?.urlProtocol(
+            self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 /// An issue window is kept once closed, its page and all: what happens in it out of sight.
 @MainActor final class KeptWindowTests: XCTestCase {
     private var session: Session!
@@ -95,5 +109,46 @@ import XCTest
         XCTAssertFalse(texts(window.contentView).contains(before))
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertNotEqual(try picture(updated), old)
+    }
+
+    /// Its alert hung from the closed window, which AppKit ordered back in, transparent; the next issue took it unread.
+    func testAWriteRefusedAfterItsWindowClosedIsSaidOnTheWindowInFront() async throws {
+        let target = try await shown("QA-1")
+        IssueWindows.open(target)
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        await IssueWindows.opening?.value
+        let store = try XCTUnwrap(window.delegate as? IssueWindowController).page.store
+        let write = store.perform(state, key: target.key, refresh: {}) { _ in
+            try await Task.sleep(for: .milliseconds(200))
+            throw URLError(.badServerResponse)
+        }
+        window.close()
+        let ok = await write.value
+        XCTAssertFalse(ok)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertNil(store.error)
+        let front = try XCTUnwrap(NSApp.windows.first { $0.attachedSheet != nil }, "nobody was told")
+        let sheet = try XCTUnwrap(front.attachedSheet)
+        XCTAssertTrue(front.isVisible && front.alphaValue == 1)
+        XCTAssertTrue(
+            texts(sheet.contentView).contains { $0.hasPrefix("QA-1 — ") }, "\(texts(sheet.contentView))")
+        front.endSheet(sheet)
+    }
+
+    /// A page being read as its window closes: nobody waits for it.
+    func testALoadThatFailsInAClosedWindowSaysNothing() async throws {
+        URLProtocol.registerClass(RefusedStub.self)
+        defer { URLProtocol.unregisterClass(RefusedStub.self) }
+        let target = try await shown("QA-1")
+        let refused = AccountState(
+            account: Account(site: URL(string: "https://refused.atlassian.net")!, email: "e", token: "t"))
+        for closed in [false, true] {
+            let store = IssueDetailStore(seed: IssueDetailStore.recentSeed(target, writes: state.writes))
+            store.paused = closed
+            await store.load(refused, key: target.key)
+            XCTAssertEqual(store.error == nil, closed)
+        }
     }
 }

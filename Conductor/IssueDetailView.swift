@@ -367,7 +367,8 @@ final class IssueDetailStore {
                 Spotlight.remove(key, host: state.host)
                 return
             }
-            if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            // Nobody is looking at a closed window's page, and its alert would bring the window back.
+            if !paused, !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
             return
         }
         guard current() else { return }
@@ -494,6 +495,17 @@ final class IssueDetailStore {
         return found
     }
 
+    /// Jira refused a write: said on the page, by the issue's key when it has moved on to another; its window closed
+    /// meanwhile, on the window in front.
+    func refused(_ target: IssueTarget, _ error: any Error) {
+        let named = "\(target.key) — \(error.localizedDescription)"
+        if paused {
+            IssueWindows.report(named)
+        } else {
+            self.error = displayed == target ? error.localizedDescription : named
+        }
+    }
+
     /// Only the latest load can publish its reply. Writes across windows use the account’s version.
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var outstanding: [IssueTarget: Int] = [:]
@@ -518,10 +530,7 @@ final class IssueDetailStore {
                 self.changed.insert(target)
                 ok = true
             } catch {
-                if !error.isCancelled {
-                    self.error =
-                        self.displayed == target ? error.localizedDescription : "\(key) — \(error.localizedDescription)"
-                }
+                if !error.isCancelled { self.refused(target, error) }
                 ok = false
             }
             finish(ok)
@@ -2230,7 +2239,7 @@ struct IssueDetailView: View {
                 state.writes.committed(key, id: id)
                 session.touched(key)
             } catch {
-                if !error.isCancelled { store.error = error.localizedDescription }
+                if !error.isCancelled { store.refused(old, error) }
             }
         }
     }
