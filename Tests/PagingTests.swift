@@ -180,7 +180,10 @@ final class ListSyncTests: XCTestCase {
         }
         await store.load(a, accounts: [state])
         XCTAssertEqual(store.rows.count, 120)
-        let first = try await written(after: .distantPast)
+        _ = try await written(after: .distantPast)
+        // Every save of the first load has landed: one still queued would see the mark's date and write the rows back.
+        await DiskCache.drained()
+        let first = try XCTUnwrap(DiskCache.modified(account: account, name: name))
         XCTAssertGreaterThan(try Data(contentsOf: file).count, 1000)
         // Marked, under its own date: a write of the whole list would put the rows back.
         try Data("[]".utf8).write(to: file)
@@ -190,6 +193,7 @@ final class ListSyncTests: XCTestCase {
         await store.load(a, accounts: [state])
         XCTAssertEqual(store.rows.count, 120)
         _ = try await written(after: first)
+        await DiskCache.drained()
         XCTAssertEqual(try Data(contentsOf: file), Data("[]".utf8))
     }
 

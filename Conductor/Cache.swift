@@ -131,6 +131,9 @@ enum DiskCache {
     /// Every background write in order, so a quick second save of a file never lands before the first.
     private static let queue = DispatchQueue(label: "org.evgenii.conductor.cache", qos: .utility)
 
+    /// Returns once every write queued so far has landed: a test that reads a file back waits for it here.
+    static func drained() async { await withCheckedContinuation { done in queue.async { done.resume() } } }
+
     static func clear() async {
         // Drain earlier saves first. imageRoot is a static URL and its initializer runs only once.
         await withCheckedContinuation { done in
