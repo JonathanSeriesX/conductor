@@ -83,7 +83,7 @@ final class IssueDetailStore {
     @ObservationIgnored private(set) var asking: IssueTarget?
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
     var paused = false
-    /// Counts the times the page came on screen as it was laid out ahead: its ages are written anew each time.
+    /// Counts the times the page's window came up or was come back to: its ages are written anew each time.
     var shown = 0
     /// What the page's content is, to SwiftUI: a window opened on another issue draws its page anew, as a new window
     /// did. Moved over from the last issue's, some lines of its comments stood a pixel off.

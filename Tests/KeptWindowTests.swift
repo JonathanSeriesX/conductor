@@ -151,4 +151,23 @@ private final class RefusedStub: URLProtocol {
             XCTAssertEqual(store.error == nil, closed)
         }
     }
+
+    /// A window left open went on saying "1 minute ago" when it was come back to an hour later.
+    func testAWindowComeBackToSaysItsAgesAsOfNow() async throws {
+        let made = Date(timeIntervalSinceNow: -117)
+        try XCTSkipUnless(Calendar.current.isDateInToday(made))
+        let target = try await shown("QA-1", at: made)
+        IssueWindows.open(target)
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        await IssueWindows.opening?.value
+        let before = relativeTime(made)
+        XCTAssertTrue(texts(window.contentView).contains(before))
+        try await Task.sleep(for: .seconds(121 + made.timeIntervalSinceNow))
+        let now = relativeTime(made)
+        XCTAssertNotEqual(now, before)
+        XCTAssertTrue(texts(window.contentView).contains(before))
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(texts(window.contentView).contains(now), "\(texts(window.contentView))")
+    }
 }

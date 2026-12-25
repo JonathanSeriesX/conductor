@@ -322,6 +322,9 @@ import SwiftUI
         if frame != window.frame { window.setFrame(frame, display: true) }
     }
 
+    /// Come back to, a window left open says how old things are now.
+    func windowDidBecomeKey(_ notification: Notification) { page.store.shown += 1 }
+
     func windowDidResize(_ notification: Notification) { if isOpen { fit() } }
 
     /// Out of sight at once, for a window on its way out: closed, it left the screen only with the main window's next
