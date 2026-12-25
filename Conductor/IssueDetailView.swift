@@ -603,6 +603,8 @@ struct IssueDetailView: View {
     @State private var pageReveal = PageReveal()
     @State private var showLink = false
     @State private var showLogWork = false
+    /// A work log Jira refused: its form opens with it the next time.
+    @State private var refusedLog: (target: IssueTarget, entry: LogWorkView.Entry)?
     @State private var showDueDate = false
     @State private var showRemind = false
     @State private var showParent = false
@@ -1464,9 +1466,7 @@ struct IssueDetailView: View {
                         Button("Delete", systemImage: "trash", role: .destructive) {
                             // The bytes first, so the Bin can upload them again.
                             let account = target.accountID
-                            change(
-                                \.fields.attachment, a.id, ordered: false, { $0.removeAll { $0.id == a.id } }
-                            ) { c in
+                            remove(\.fields.attachment, a.id, ordered: false) { c in
                                 let data = try await c.data(for: a.content)
                                 try await c.deleteAttachment(id: a.id)
                                 await Bin.shared.put(
@@ -1567,9 +1567,7 @@ struct IssueDetailView: View {
                                     // when its side of the link carries the outward wording.
                                     let account = target.accountID
                                     let (from, to) = link.outwardIssue != nil ? (key, o.key) : (o.key, key)
-                                    change(
-                                        \.fields.issuelinks, link.id, { $0.removeAll { $0.id == link.id } }
-                                    ) {
+                                    remove(\.fields.issuelinks, link.id) {
                                         try await $0.deleteLink(id: link.id)
                                         await Bin.shared.put(
                                             .link(type: link.type.name, from: from, to: to), account: account, key: key)
@@ -1641,7 +1639,7 @@ struct IssueDetailView: View {
             if w.author?.accountId == jira?.me?.accountId {
                 DeleteButton(help: "Delete work log") {
                     let account = target.accountID
-                    change(\.logs, w.id, { $0.removeAll { $0.id == w.id } }) {
+                    remove(\.logs, w.id) {
                         try await $0.deleteWorklog(key, id: w.id)
                         await Bin.shared.put(
                             .worklog(seconds: w.timeSpentSeconds, comment: w.comment, started: w.started),
@@ -1774,7 +1772,7 @@ struct IssueDetailView: View {
 
     private func postComment(_ doc: ADFNode, parent: String? = nil) -> Task<Bool, Never> {
         let (target, session) = (target, session)
-        let sent = SentComment(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
+        let sent = Sent(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
         return change(\.thread, sent.draft.id, { sent.show(in: &$0) }) { client in
             let receipt = try await client.addComment(target.key, body: doc, parentId: parent)
             await MainActor.run {
@@ -1912,7 +1910,7 @@ struct IssueDetailView: View {
             .popover(isPresented: $showLink, arrowEdge: .bottom) {
                 LinkIssueView(key: key, types: store.linkTypes) { type, outward, inward in
                     showLink = false
-                    run { try await $0.link(type: type, from: outward, to: inward) }
+                    addLink(type, from: outward, to: inward)
                 }
             }
         }
@@ -1925,17 +1923,10 @@ struct IssueDetailView: View {
             .help("Log work (⌥⌘L)")
             .disabled(store.issue == nil)
             .popover(isPresented: $showLogWork, arrowEdge: .bottom) {
-                LogWorkView { seconds, comment, started in
+                LogWorkView(refused: refusedLog?.target == target ? refusedLog?.entry : nil) {
+                    seconds, comment, started in
                     showLogWork = false
-                    let estimated =
-                        store.issue?.fields.timetracking.map {
-                            $0.originalEstimate != nil || $0.remainingEstimate != nil
-                        } ?? false
-                    run {
-                        try await $0.addWorklog(
-                            key, seconds: seconds, comment: comment.isEmpty ? nil : .document(markdown: comment),
-                            started: started, adjustsEstimate: estimated)
-                    }
+                    logWork(.init(seconds: seconds, comment: comment, started: started))
                 }
             }
         }
@@ -2102,6 +2093,57 @@ struct IssueDetailView: View {
         guard live, let issue = store.issue, let jira else { return Task { false } }
         let (apply, finish) = jira.writes.stage(issue, list, id, edit)
         return show(apply, finish, ordered: ordered, op)
+    }
+
+    /// Takes one out at once; Jira's refusal puts it back.
+    private func remove<E: Identifiable<String>>(
+        _ list: WritableKeyPath<Issue, [E]?>, _ id: String, ordered: Bool = true,
+        _ op: @escaping @Sendable (JiraClient) async throws -> Void
+    ) {
+        guard !PendingID.holds(id) else { return }
+        change(list, id, ordered: ordered, { $0.removeAll { $0.id == id } }, op)
+    }
+
+    private func logWork(_ entry: LogWorkView.Entry) {
+        let estimated =
+            store.issue?.fields.timetracking.map { $0.originalEstimate != nil || $0.remainingEstimate != nil } ?? false
+        let (t, me, seconds, started) = (target, jira?.me, entry.seconds, entry.started)
+        let comment: ADFNode? = entry.comment.isEmpty ? nil : .document(markdown: entry.comment)
+        let sent = Sent(
+            Worklog(
+                id: PendingID.new(), author: me, comment: comment, started: started,
+                timeSpent: LogWorkView.format(seconds), timeSpentSeconds: seconds), among: store.issue?.logs ?? []
+        ) {
+            $0.author?.accountId == me?.accountId && $0.timeSpentSeconds == seconds
+                && abs($0.started.timeIntervalSince(started)) < 1
+        }
+        refusedLog = nil
+        let write = change(\.logs, sent.draft.id, { sent.show(in: &$0) }) {
+            try await $0.addWorklog(
+                key, seconds: seconds, comment: comment, started: started, adjustsEstimate: estimated)
+        }
+        Task { if !(await write.value) { refusedLog = (t, entry) } }
+    }
+
+    /// `from` <the type's outward wording> `to`, this issue being either: the row names the other as this Mac knows it.
+    private func addLink(_ name: String, from: String, to: String) {
+        let op: @Sendable (JiraClient) async throws -> Void = { try await $0.link(type: name, from: from, to: to) }
+        guard let type = store.linkTypes.first(where: { $0.name == name }) else {
+            run(op)
+            return
+        }
+        let other = from == key ? to : from
+        let known = jira?.peek[other]
+        let ref = IssueRef(
+            id: known?.id ?? other, key: other,
+            fields: .init(
+                summary: known?.fields.summary ?? "", status: known?.fields.status, issuetype: known?.fields.issuetype))
+        let sent = Sent(
+            IssueLink(
+                id: PendingID.new(), type: type, inwardIssue: from == key ? nil : ref,
+                outwardIssue: from == key ? ref : nil), among: store.issue?.fields.issuelinks ?? []
+        ) { $0.other?.key == other && $0.type.id == type.id && ($0.outwardIssue != nil) == (from == key) }
+        change(\.fields.issuelinks, sent.draft.id, { sent.show(in: &$0) }, op)
     }
 
     /// Shows a staged edit on every copy of the issue at once, and takes it back where Jira refuses it.
@@ -2336,7 +2378,7 @@ struct IssueDetailView: View {
     }
 
     private func beginCommentEdit(_ c: Comment) {
-        guard live, !Comment.isPending(c.id) else { return }
+        guard live, !PendingID.holds(c.id) else { return }
         var mentions: [String: String] = [:]
         editDraft = c.body.markdown(mentions: &mentions)
         editOriginal = editDraft
@@ -2352,7 +2394,7 @@ struct IssueDetailView: View {
 
     /// Opens the reply composer under a thread, closing the comment editor; another thread starts a new draft.
     private func beginReply(_ root: String) {
-        guard !Comment.isPending(root) else { return }
+        guard !PendingID.holds(root) else { return }
         editingCommentID = nil
         if replyingTo != root { (replyDraft, replyMentions) = ("", [:]) }
         replyingTo = root
@@ -2390,10 +2432,10 @@ struct IssueDetailView: View {
 
     /// Deletes at once; the comment lands in the Bin.
     private func deleteComment(_ c: Comment) {
-        guard !Comment.isPending(c.id) else { return }
+        guard !PendingID.holds(c.id) else { return }
         if c.id == replyingTo { replyingTo = nil }  // its thread may go with it
         let account = target.accountID
-        change(\.thread, c.id, { $0.removeAll { $0.id == c.id } }) {
+        remove(\.thread, c.id) {
             try await $0.deleteComment(key, id: c.id)
             await Bin.shared.put(.comment(c.body), account: account, key: key)
         }

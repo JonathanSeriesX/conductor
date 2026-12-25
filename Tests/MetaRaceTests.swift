@@ -432,7 +432,7 @@ final class WriteQueueRaceTests: XCTestCase {
             let b = IssueTarget(accountID: state.id, key: "WQ-42")
             let store = try page(a)
             let gate = WriteGate()
-            let sent = SentComment(.document(markdown: "Sent"), parent: nil, author: me, among: [])
+            let sent = Sent(.document(markdown: "Sent"), parent: nil, author: me, among: [])
             let real = Comment(
                 id: "9", author: me, body: .document(markdown: "Sent"), created: .now, updated: .now, parentId: nil)
             // As the page's `change`.

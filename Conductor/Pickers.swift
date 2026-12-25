@@ -445,6 +445,13 @@ struct LinkIssueView: View {
 }
 
 struct LogWorkView: View {
+    struct Entry {
+        let seconds: Int
+        let comment: String
+        let started: Date
+    }
+    /// What Jira refused last, to send again.
+    var refused: Entry?
     var onSubmit: (_ seconds: Int, _ comment: String, _ started: Date) -> Void
     @State private var duration = ""
     @State private var started = Date()
@@ -467,6 +474,10 @@ struct LogWorkView: View {
         }
         .padding(12)
         .frame(width: 300)
+        .onAppear {
+            guard let r = refused else { return }
+            (duration, comment, started) = (Self.format(r.seconds), r.comment, r.started)
+        }
     }
 
     /// Return in either field logs too: a field's own Return never reaches the default button.

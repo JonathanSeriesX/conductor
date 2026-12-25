@@ -162,7 +162,7 @@ extension IssueDetailRaceTests {
         let real = jira("2", "Same words")
         after.fields.comment = CommentPage(comments: [old, real], total: 2)
 
-        let sent = SentComment(.document(markdown: "Same words"), parent: nil, author: me, among: [old])
+        let sent = Sent(.document(markdown: "Same words"), parent: nil, author: me, among: [old])
         let (apply, finish) = writes.stage(before, \.thread, sent.draft.id) { sent.show(in: &$0) }
         func shown(_ issue: Issue) -> [String]? {
             var issue = issue
@@ -173,7 +173,7 @@ extension IssueDetailRaceTests {
         var page = before
         apply(&page)
         XCTAssertEqual(page.thread?.map(\.id), ["1", sent.draft.id])
-        XCTAssertTrue(Comment.isPending(sent.draft.id))
+        XCTAssertTrue(PendingID.holds(sent.draft.id))
         XCTAssertEqual(shown(page), ["1", sent.draft.id], "shown again over itself")
         XCTAssertEqual(shown(after), ["1", "2"], "a reload had it before the POST's answer")
         sent.receipt = real
@@ -182,7 +182,7 @@ extension IssueDetailRaceTests {
         apply(&page)
         XCTAssertEqual(page.thread, [old, real])
 
-        let refused = SentComment(.document(markdown: "No"), parent: nil, author: me, among: [old, real])
+        let refused = Sent(.document(markdown: "No"), parent: nil, author: me, among: [old, real])
         let second = writes.stage(page, \.thread, refused.draft.id) { refused.show(in: &$0) }
         second.apply(&page)
         XCTAssertEqual(page.thread?.count, 3)

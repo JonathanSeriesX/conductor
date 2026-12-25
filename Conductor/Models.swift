@@ -310,39 +310,47 @@ extension Issue {
     }
 }
 
-/// A comment sent and not yet acknowledged: on the thread at once, Jira's own in its place as soon as that is known,
-/// whether the POST's answer or a reload brings it first, and never both.
-@MainActor final class SentComment {
-    let draft: Comment
-    /// Jira's copy, once it answered.
-    var receipt: Comment?
-    /// The comments there when it was sent: none of them is this one.
+/// A comment, work log or link sent and not yet acknowledged: on the page at once, Jira's own in its place as soon as
+/// that is known, whether the POST's answer or a reload brings it first, and never both.
+@MainActor final class Sent<Element: Identifiable<String> & Sendable> {
+    let draft: Element
+    /// Jira's copy, once it answered with one.
+    var receipt: Element?
+    /// The ones there when it was sent: none of them is this one.
     private let known: Set<String>
+    private let isSame: (Element) -> Bool
 
-    init(_ body: ADFNode, parent: String?, author: JiraUser?, among thread: [Comment]) {
-        draft = Comment(
-            id: Comment.pendingPrefix + UUID().uuidString, author: author, body: body, created: .now, updated: .now,
-            parentId: parent)
-        known = Set(thread.map(\.id))
+    /// `isSame`: Jira's copy of the draft, told by what it says.
+    init(_ draft: Element, among all: [Element], isSame: @escaping (Element) -> Bool) {
+        (self.draft, self.isSame) = (draft, isSame)
+        known = Set(all.map(\.id))
     }
 
-    func show(in thread: inout [Comment]) {
-        thread.removeAll { $0.id == draft.id }
+    func show(in all: inout [Element]) {
+        all.removeAll { $0.id == draft.id }
         if let receipt {
-            if !thread.contains(where: { $0.id == receipt.id }) { thread.append(receipt) }
-        } else if !thread.contains(where: {
-            !known.contains($0.id) && $0.author?.accountId == draft.author?.accountId
-                && $0.body.plainText == draft.body.plainText
-        }) {
-            thread.append(draft)
+            if !all.contains(where: { $0.id == receipt.id }) { all.append(receipt) }
+        } else if !all.contains(where: { !known.contains($0.id) && isSame($0) }) {
+            all.append(draft)
         }
     }
 }
 
-extension Comment {
-    fileprivate static let pendingPrefix = "pending-"
-    /// Jira has no comment of this id yet (see `SentComment`): nothing can be done to it.
-    static func isPending(_ id: String) -> Bool { id.hasPrefix(pendingPrefix) }
+/// The ids of drafts on a page: Jira has nothing of that id yet, so nothing can be done to one.
+enum PendingID {
+    static func new() -> String { "pending-" + UUID().uuidString }
+    static func holds(_ id: String) -> Bool { id.hasPrefix("pending-") }
+}
+
+extension Sent where Element == Comment {
+    convenience init(_ body: ADFNode, parent: String?, author: JiraUser?, among thread: [Comment]) {
+        let text = body.plainText
+        self.init(
+            Comment(
+                id: PendingID.new(), author: author, body: body, created: .now, updated: .now, parentId: parent),
+            among: thread
+        ) { $0.author?.accountId == author?.accountId && $0.body.plainText == text }
+    }
 }
 
 extension Issue {
