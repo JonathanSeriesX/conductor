@@ -666,6 +666,85 @@ final class LiveReadTests: XCTestCase {
     }
 }
 
+/// Drops cards on a real board as the board window does, and puts them back (CON-298). Skipped unless the environment
+/// names one: TEST_RUNNER_CONDUCTOR_BOARD, its id, beside the _SITE / _EMAIL / _TOKEN or _SERVER_SITE / _SERVER_TOKEN
+/// the other live tests take. It needs three cards in one column.
+final class LiveBoardTests: XCTestCase {
+    @MainActor func testACardDroppedIsRankedThereInJira() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let id = env["CONDUCTOR_BOARD"].flatMap({ Int($0) }),
+            let site = (env["CONDUCTOR_SERVER_SITE"] ?? env["CONDUCTOR_SITE"]).flatMap(Account.normalizeSite),
+            let token = env["CONDUCTOR_SERVER_TOKEN"] ?? env["CONDUCTOR_TOKEN"]
+        else { throw XCTSkip("No live board in the environment") }
+        let state = AccountState(account: Account(site: site, email: env["CONDUCTOR_EMAIL"] ?? "", token: token))
+        let c = state.client
+        let store = BoardStore()
+        // With an active sprint, the board is that sprint's.
+        store.board = Board(id: id, name: "", type: env["CONDUCTOR_BOARD_TYPE"] ?? "scrum")
+        await store.loadBoard(c)
+        XCTAssertNil(store.error)
+        // Not Server's subtasks: it lists them right after their parents, which take them along.
+        func order(_ s: BoardStore) -> [String] {
+            s.issues.filter { !(c.account.isServer && $0.fields.issuetype.isSubtask) }.map(\.key)
+        }
+        let before = order(store)
+        func cards(_ n: Int) -> [Issue] { store.issues(in: store.columns[n], fold: true) }
+        let from = try XCTUnwrap(store.columns.indices.first { cards($0).count >= 3 })
+        let to = try XCTUnwrap(store.columns.indices.first { $0 != from && !cards($0).isEmpty })
+        /// The board's own order once its index has followed, as another window would load it.
+        func fresh(until done: ([String]) -> Bool) async throws -> [String] {
+            var keys: [String] = []
+            for _ in 0..<20 {
+                let other = BoardStore()
+                (other.board, other.sprint) = (store.board, store.sprint)
+                await other.loadIssues(c)
+                keys = order(other)
+                if done(keys) { break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            return keys
+        }
+        let (card, next, last) = (cards(from)[0], cards(from)[1].key, cards(from)[2].key)
+        let neighbour = before[before.firstIndex(of: card.key)! + 1]  // of any column
+
+        // Inside its column: after the third card, then back.
+        await store.rank(card.key, before: false, last, in: store.columns[from], state: state)?.value
+        XCTAssertNil(store.error)
+        XCTAssertEqual(cards(from).prefix(3).map(\.key), [next, last, card.key])
+        var keys = try await fresh { $0.firstIndex(of: card.key)! > $0.firstIndex(of: last)! }
+        XCTAssertGreaterThan(keys.firstIndex(of: card.key)!, keys.firstIndex(of: last)!)
+        await store.rank(card.key, before: true, neighbour, in: store.columns[from], state: state)?.value
+        keys = try await fresh { $0 == before }
+        XCTAssertEqual(keys, before)
+
+        // To another column, before its first card; and back to its place.
+        func drop(_ n: Int, before other: String) async {
+            let column = store.columns[n]
+            store.move(store.issues.first { $0.key == card.key }!, to: column, state: state) { status in
+                store.issues[store.issues.firstIndex { $0.key == card.key }!].fields.status = status
+            } finish: {
+            } transfer: {
+                try await store.transfer(card.key, from: $0, to: column, client: c)
+            }
+            await store.rank(card.key, before: true, other, in: column, state: state)?.value
+        }
+        let first = cards(to)[0].key
+        await drop(to, before: first)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(cards(to).prefix(2).map(\.key), [card.key, first])
+        keys = try await fresh { $0.firstIndex(of: card.key)! == $0.firstIndex(of: first)! - 1 }
+        XCTAssertEqual(keys.firstIndex(of: card.key)!, keys.firstIndex(of: first)! - 1)
+        let moved = try await c.issue(card.key)
+        XCTAssertTrue(store.columns[to].statuses.contains { $0.id == moved.fields.status.id })
+        await drop(from, before: neighbour)
+        XCTAssertNil(store.error)
+        keys = try await fresh { $0 == before }
+        XCTAssertEqual(keys, before)
+        let home = try await c.issue(card.key)
+        XCTAssertEqual(home.fields.status.id, card.fields.status.id)
+    }
+}
+
 /// Exercises every write path against a real issue. Skipped unless the environment names one:
 /// TEST_RUNNER_CONDUCTOR_SITE / _EMAIL / _TOKEN / _TEST_ISSUE (xcodebuild strips the prefix).
 final class LiveWriteTests: XCTestCase {

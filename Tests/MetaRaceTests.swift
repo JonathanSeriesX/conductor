@@ -7,7 +7,7 @@ import XCTest
 /// Answers the board endpoints of race.atlassian.net, and of the Jira Server race.invalid, from memory, board N's
 /// configuration after N tenths of a second, so a test decides which of two picks answers first. A board's issues are
 /// R-1, R-2 and R-3 of status 1, board 4's R-1 to R-250; a rank is kept as sent, and a rank of R-3 refused. Board 2
-/// draws them against their rank.
+/// draws them against their rank; board 3 has a subtask of a later rank second, as Server lists it under its parent.
 final class BoardStub: URLProtocol {
     /// Each rank asked for: its method, path and body.
     static let ranks = Mutex<[String]>([])
@@ -62,7 +62,7 @@ final class BoardStub: URLProtocol {
                 ? end < total ? #""isLast":false,"nextPageToken":"t\#(end)""# : #""isLast":true"#
                 : #""total":\#(total),"startAt":\#(start),"maxResults":100"#
             let cards = (start + 1..<end + 1).map {
-                #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : $0):"}}"#
+                #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task","subtask":\#(id == 3 && $0 == 2)},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : id == 3 && $0 == 2 ? 9 : $0):"}}"#
             }
             body = #"{"issues":[\#(cards.joined(separator: ","))],\#(paging)}"#
         default:
@@ -232,6 +232,14 @@ final class MetaRaceTests: XCTestCase {
                 sent("R-2", "rankBeforeIssue", "R-1"), sent("R-2", "rankAfterIssue", "R-3"),
                 sent("R-3", "rankBeforeIssue", "R-1"),
             ])
+    }
+
+    /// CON-298 on Server: a subtask under its parent does not make a board one in another order.
+    @MainActor func testABoardWithSubtasksUnderTheirParentsIsRanked() async throws {
+        for (board, ranked) in [(0, true), (2, false), (3, true)] {
+            let answer = try await client.isRanked(board: board)
+            XCTAssertEqual(answer, ranked, "board \(board)")
+        }
     }
 
     /// A card whose move Jira refused is not in the column it was dropped on, and a board sorted by something else

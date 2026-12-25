@@ -1133,7 +1133,8 @@ struct JiraClient: Sendable {
     }
 
     /// Whether a board draws its cards by Rank. A filter may sort them by anything else: a rank then moves nothing on
-    /// the board, only the issue in everyone's backlog. Told from the cards, as the field's name in JQL is translated.
+    /// the board, only the issue in everyone's backlog. Told from the cards, as the field's name in JQL is translated,
+    /// and not from subtasks: Server lists them under their parents, whatever their own rank.
     func isRanked(board: Int) async throws -> Bool {
         struct Config: Decodable {
             struct Ranking: Decodable { let rankCustomFieldId: Int }
@@ -1146,8 +1147,9 @@ struct JiraClient: Sendable {
         let config: Config = try await get("board/\(board)/configuration", base: agile)
         guard let field = config.ranking.map({ "customfield_\($0.rankCustomFieldId)" }) else { return false }
         let page: Page = try await get(
-            "board/\(board)/issue", query: ["maxResults": "100", "fields": field], base: boardCards)
-        let ranks = page.issues.compactMap { $0.fields[field]?.string }
+            "board/\(board)/issue", query: ["maxResults": "100", "fields": "\(field),issuetype"], base: boardCards)
+        let ranks = page.issues.filter { $0.fields["issuetype"]?.object?["subtask"] != .bool(true) }
+            .compactMap { $0.fields[field]?.string }
         return ranks == ranks.sorted()
     }
 
