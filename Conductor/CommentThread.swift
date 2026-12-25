@@ -57,8 +57,8 @@ struct CommentThread: NSViewRepresentable {
     }
 }
 
-/// The editor on a comment, hosted in its row: its own focus, so the composer takes the keyboard as it opens,
-/// and its height reported back as it grows.
+/// The editor on a comment, hosted in its row: its own focus, which `build` gives the keyboard or not, and its height
+/// reported back as it grows.
 private struct HostedEditor: View {
     let build: (FocusState<Bool>.Binding) -> AnyView
     let onHeight: (CGFloat) -> Void
@@ -66,7 +66,6 @@ private struct HostedEditor: View {
 
     var body: some View {
         build($focused)
-            .focusSoon($focused)
             .onGeometryChange(for: CGFloat.self) {
                 $0.size.height
             } action: {

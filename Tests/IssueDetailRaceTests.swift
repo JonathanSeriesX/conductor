@@ -1,3 +1,4 @@
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -391,5 +392,54 @@ extension IssueDetailRaceTests {
         XCTAssertEqual(late.first?.fields.summary, "Confirmed")
         let newRead = writes.reconcile([old], since: writes.versions, current: [confirmed])
         XCTAssertEqual(newRead.first?.fields.summary, "Old")
+    }
+}
+
+extension IssueDetailRaceTests {
+    private struct Field: View {
+        let wanted: Bool
+        @State private var text = "x"
+        @FocusState private var focused: Bool
+        var body: some View { TextEditor(text: $text).focused($focused).focusSoon($focused, if: wanted) }
+    }
+
+    /// CON-353: an issue with an editor left open took the keyboard from the list as the arrows came to it.
+    @MainActor func testAnEditorBroughtBackByItsDraftLeavesTheKeyboard() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 700, height: 700), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func writing(_ view: some View) -> Bool {
+            window.contentView = NSHostingView(rootView: AnyView(view))
+            window.makeFirstResponder(nil)
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+            return window.firstResponder is NSTextView
+        }
+        // Off screen too, an editor that asks for the keyboard has it: without this the rest would prove nothing.
+        XCTAssertTrue(writing(Field(wanted: true)))
+        XCTAssertFalse(writing(Field(wanted: false)))
+
+        let session = Session()
+        let state = AccountState(account: Account(site: URL(string: "https://drafts.invalid")!, email: "e", token: "t"))
+        state.colorName = "blue"  // not dealt one, which is saved
+        session.attach(state)
+        let target = IssueTarget(accountID: state.id, key: "QA-1")
+        defer { Drafts.shared.update(target) { $0 = IssueDraft() } }
+        for draft in [IssueDraft(description: "left open"), IssueDraft(summary: "Refused")] {
+            Drafts.shared.update(target) { $0 = draft }
+            let issue = try XCTUnwrap(store().issue)
+            let page = IssueDetailStore(
+                seed: PageSeed(
+                    target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [],
+                    sprints: []))
+            XCTAssertFalse(
+                writing(
+                    IssueDetailView(target: target, writes: state.writes, open: { _ in }, store: page)
+                        .environment(session).environment(\.jira, state)))
+            XCTAssertEqual(Drafts.shared.issues[target], draft, "kept until the reader does something with it")
+        }
     }
 }

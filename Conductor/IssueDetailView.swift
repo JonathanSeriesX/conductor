@@ -611,6 +611,12 @@ struct IssueDetailView: View {
     // issue drops it. Move it into `Drafts` if replies get lost that way.
     @State private var replyDraft = ""
     @State private var replyMentions: [String: String] = [:]
+    private enum Editor { case summary, description, comment, reply }
+    /// Open for a draft left there or a save Jira refused, and not touched by the reader in this showing: such an editor
+    /// leaves the keyboard where it is, or the arrows stop on its issue and the letters land in the draft (CON-353). Nor
+    /// is Escape, pressed in the list, its Cancel.
+    @State private var broughtBack: Set<Editor> = []
+    private func cancelKey(_ e: Editor) -> KeyboardShortcut? { broughtBack.contains(e) ? nil : .cancelAction }
     @State private var showAssign = false
     @State private var showLabels = false
     /// Too near the bottom of the window for the labels editor to open below its row: see `LabelsSide`.
@@ -703,7 +709,8 @@ struct IssueDetailView: View {
         .onChange(of: Shown(target: target, store: ObjectIdentifier(store))) { old, new in
             if old.store == new.store {
                 pageReveal.keep()  // the page still shows the issue it leaves, where the reader has it
-                commitSummary(of: old.target)
+                // A title Jira refused, passed by untouched, is not sent again: its draft still has it.
+                if !broughtBack.contains(.summary) { commitSummary(of: old.target) }
             } else {
                 pageReveal.open(at: nil)
                 folded = Folds.load()
@@ -721,7 +728,7 @@ struct IssueDetailView: View {
         }
         // The open editors and their text are the issue's, kept on disk: back from another issue, or after a
         // relaunch, they are as they were. Every change goes straight to the store; the switch only reads it.
-        .onAppear(perform: unstash)
+        .onAppear(perform: { unstash() })
         .onChange(of: descriptionDraft) { stash() }
         .onChange(of: editDraft) { stash() }
         .onChange(of: editingCommentID) { stash() }
@@ -775,8 +782,11 @@ struct IssueDetailView: View {
         }
     }
 
-    private func unstash() {
+    /// `refused`: a save of this showing came back, and an editor the reader has open meanwhile stays theirs.
+    private func unstash(refused: Bool = false) {
         let d = Drafts.shared[target]
+        if d.description != nil, !refused || descriptionDraft == nil { broughtBack.insert(.description) }
+        if d.editingComment != nil, !refused || editingCommentID == nil { broughtBack.insert(.comment) }
         descriptionDraft = d.description
         descriptionMentions = d.descriptionMentions
         descriptionOriginal = d.descriptionOriginal
@@ -786,7 +796,7 @@ struct IssueDetailView: View {
         editOriginal = d.editOriginal
         if let summary = d.summary {
             summaryDraft = summary
-            Drafts.shared.update(target) { $0.summary = nil }
+            broughtBack.insert(.summary)
         }
     }
 
@@ -925,6 +935,13 @@ struct IssueDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .opacity(summaryFocused ? 0 : 1)
+                    // The field, not to be seen yet, takes no click.
+                    .contentShape(.rect)
+                    .onTapGesture {
+                        editClick = NSEvent.mouseLocation
+                        caretPending = true
+                        refocus($summaryFocused)
+                    }
                     .overlay(alignment: .topLeading) {
                         TextField("Summary", text: Binding($summaryDraft, or: ""), axis: .vertical)
                             .font(.system(.largeTitle, design: .rounded, weight: .semibold))
@@ -936,7 +953,13 @@ struct IssueDetailView: View {
                             // the field unfocused while it still has the keyboard, so the save waits a turn and looks
                             // again; an app switch keeps the focus and saves nothing.
                             .onChange(of: summaryFocused) { _, focused in
-                                guard !focused else { return }
+                                guard !focused else {
+                                    // The page's from here on: saved, dropped, or refused into the draft again.
+                                    if broughtBack.remove(.summary) != nil {
+                                        Drafts.shared.update(target) { $0.summary = nil }
+                                    }
+                                    return
+                                }
                                 let shown = store.displayed
                                 DispatchQueue.main.async {
                                     let fr = NSApp.keyWindow?.firstResponder as? NSTextView
@@ -958,7 +981,7 @@ struct IssueDetailView: View {
                     .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
                     .padding(.horizontal, -8).padding(.vertical, -4)
                     .help("↩ to save · esc to cancel")
-                    .focusSoon($summaryFocused)
+                    .focusSoon($summaryFocused, if: !broughtBack.contains(.summary))
                     .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) {
                         placeCaret(in: $0.object as? NSTextView)
                         alignSummaryEditor($0.object as? NSTextView)
@@ -982,6 +1005,7 @@ struct IssueDetailView: View {
                             editClick = NSEvent.mouseLocation
                             caretPending = true
                             summarySession += 1
+                            broughtBack.remove(.summary)
                             summaryDraft = issue.fields.summary
                         }
                     )
@@ -1004,14 +1028,16 @@ struct IssueDetailView: View {
                     focus: $descriptionFocused,
                     actions: AnyView(
                         HStack(spacing: 10) {
-                            Button("Cancel") { cancelDescriptionEdit() }.glassButton().keyboardShortcut(.cancelAction)
+                            Button("Cancel") { cancelDescriptionEdit() }.glassButton()
+                                .keyboardShortcut(cancelKey(.description))
                             // ⌘↩ belongs to whichever editor has focus; the comment box has the same shortcut.
                             Button("Save") { saveDescription() }.glassButton(prominent: true)
                                 .keyboardShortcut(
                                     descriptionFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         })
                 )
-                .focusSoon($descriptionFocused)
+                .focusSoon($descriptionFocused, if: !broughtBack.contains(.description))
+                .onChange(of: descriptionFocused) { _, focused in if focused { broughtBack.remove(.description) } }
                 if issue.fields.description?.hasLossyNodes == true, let web = jira?.client.browseURL(key) {
                     LossyNote(
                         text:
@@ -1748,12 +1774,14 @@ struct IssueDetailView: View {
                 focus: focus,
                 actions: AnyView(
                     HStack(spacing: 10) {
-                        Button("Cancel") { cancelCommentEdit() }.glassButton().keyboardShortcut(.cancelAction)
+                        Button("Cancel") { cancelCommentEdit() }.glassButton().keyboardShortcut(cancelKey(.comment))
                         Button("Save") { saveCommentEdit(c) }.glassButton(prominent: true)
                             .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             .disabled(editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }), floatingSuggestions: false
             )
+            .focusSoon(focus, if: !broughtBack.contains(.comment))
+            .onChange(of: focus.wrappedValue) { _, focused in if focused { broughtBack.remove(.comment) } }
             if c.body.hasLossyNodes, let web = jira?.client.browseURL(key) {
                 LossyNote(
                     text:
@@ -1773,7 +1801,7 @@ struct IssueDetailView: View {
             uploadImage: uploadPasted, focus: focus,
             actions: AnyView(
                 HStack(spacing: 10) {
-                    Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(.cancelAction)
+                    Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(cancelKey(.reply))
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(
@@ -1781,6 +1809,8 @@ struct IssueDetailView: View {
                                 || sendingReplies.contains(target))
                 }), floatingSuggestions: false
         )
+        .focusSoon(focus, if: !broughtBack.contains(.reply))
+        .onChange(of: focus.wrappedValue) { _, focused in if focused { broughtBack.remove(.reply) } }
         .environment(session)
         .environment(\.jira, jira)
     }
@@ -1987,7 +2017,10 @@ struct IssueDetailView: View {
             canEditDescription: live && store.canEdit("description"),
             isEpic: live && issue.isEpic,
             isSubtask: issue.fields.issuetype.isSubtask,
-            isEditing: summaryDraft != nil || descriptionDraft != nil || editingCommentID != nil || replyingTo != nil,
+            isEditing: summaryDraft != nil && !broughtBack.contains(.summary)
+                || descriptionDraft != nil && !broughtBack.contains(.description)
+                || editingCommentID != nil && !broughtBack.contains(.comment)
+                || replyingTo != nil && !broughtBack.contains(.reply),
             back: back,
             embedded: embedded,
             perform: perform
@@ -2030,6 +2063,7 @@ struct IssueDetailView: View {
                 guard summaryDraft == nil else { return refocus($summaryFocused) }
                 caretPending = true
                 summarySession += 1
+                broughtBack.remove(.summary)
                 summaryDraft = summary
             }
         case .editDescription:
@@ -2306,11 +2340,12 @@ struct IssueDetailView: View {
             // Reopened only where it was written: the store knows which issue the page is on now, `self.key` (this
             // copy of the view's) only which it was on.
             guard !(await write.value) else { return }
-            if store.key == key, store.account == target.accountID, !store.paused {
-                if summaryDraft == nil, summarySession == session { summaryDraft = draft }
-            } else {
-                Drafts.shared.update(target) { $0.summary = draft }
-            }
+            let shown = store.key == key && store.account == target.accountID && !store.paused
+            if shown, summaryDraft != nil || summarySession != session { return }
+            Drafts.shared.update(target) { $0.summary = draft }
+            guard shown else { return }
+            broughtBack.insert(.summary)
+            summaryDraft = draft
         }
     }
 
@@ -2365,6 +2400,7 @@ struct IssueDetailView: View {
 
     private func beginDescriptionEdit(_ issue: Issue) {
         guard live else { return }
+        broughtBack.remove(.description)
         var mentions: [String: String] = [:]
         descriptionDraft = issue.fields.description?.markdown(mentions: &mentions) ?? ""
         descriptionOriginal = descriptionDraft ?? ""
@@ -2403,7 +2439,7 @@ struct IssueDetailView: View {
             Drafts.shared.update(t) {
                 ($0.description, $0.descriptionMentions, $0.descriptionOriginal) = (draft, mentions, original)
             }
-            if store.key == t.key, store.account == t.accountID { unstash() }
+            if store.key == t.key, store.account == t.accountID { unstash(refused: true) }
         }
     }
 
@@ -2417,6 +2453,7 @@ struct IssueDetailView: View {
 
     private func beginCommentEdit(_ c: Comment) {
         guard live, !PendingID.holds(c.id) else { return }
+        broughtBack.remove(.comment)
         var mentions: [String: String] = [:]
         editDraft = c.body.markdown(mentions: &mentions)
         editOriginal = editDraft
@@ -2433,6 +2470,7 @@ struct IssueDetailView: View {
     /// Opens the reply composer under a thread, closing the comment editor; another thread starts a new draft.
     private func beginReply(_ root: String) {
         guard !PendingID.holds(root) else { return }
+        broughtBack.remove(.reply)
         editingCommentID = nil
         if replyingTo != root { (replyDraft, replyMentions) = ("", [:]) }
         replyingTo = root
@@ -2457,7 +2495,10 @@ struct IssueDetailView: View {
             if store.key == t.key, store.account == t.accountID, !store.paused {
                 replyDraft = Drafts.joined(text, replyDraft)
                 replyMentions.merge(mentions) { new, _ in new }
-                replyingTo = replyingTo ?? root
+                if replyingTo == nil {
+                    broughtBack.insert(.reply)
+                    replyingTo = root
+                }
             } else {
                 // The page shows another issue, or its window closed: a reply has no draft on disk, the comment box has.
                 Drafts.shared.update(t) {
@@ -2497,7 +2538,7 @@ struct IssueDetailView: View {
             Drafts.shared.update(t) {
                 ($0.editingComment, $0.edit, $0.editMentions, $0.editOriginal) = (c.id, draft, mentions, original)
             }
-            if store.key == t.key, store.account == t.accountID { unstash() }
+            if store.key == t.key, store.account == t.accountID { unstash(refused: true) }
         }
     }
 
