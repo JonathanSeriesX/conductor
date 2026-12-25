@@ -114,6 +114,22 @@ final class IssueListStore {
     /// The row under the pointer, the one with tooltips. Not watched: read by every row, a pointer crossing one row's
     /// border redrew them all; the table shows the two rows it changes again (see `IssueTable.Coordinator.hover`).
     @ObservationIgnored var hovered: String?
+    /// The row a held ↓ or ↑ is on, ahead of the window's selection and its preview (see `IssueListView.step`). Read
+    /// by the rows alone: the toolbar, the chips and the page sit out the steps.
+    var travelling: IssueTarget?
+
+    /// What another key does while ↓ or ↑ is held: Escape lets the row go; ↩, Space and an arrow act on it. Any other
+    /// is used up: the page still shows the issue the hold began on, and I or a menu's key would have written to that
+    /// one. Nil for the held arrow's own repeats.
+    enum Travel { case escape, again, usedUp }
+    static func keyWhileTravelling(_ e: NSEvent) -> Travel? {
+        switch e.keyCode {
+        case 125, 126: e.isARepeat ? nil : .again
+        case 53: .escape
+        case 36, 76, 49: .again
+        default: .usedUp
+        }
+    }
     /// One account's share of the list: its rows so far and where its next page starts.
     private struct Page {
         let state: AccountState
@@ -1085,6 +1101,8 @@ struct IssueListView: View {
     /// The one selected row, kept live for the arrows: in their handler `selection` reads as of the pass that made
     /// it, and a held key's repeats all go to the handler that took the first press.
     @State private var cursor: IssueTarget?
+    /// The wait for a held arrow to stop (see `step`).
+    @State private var settling: Task<Void, Never>?
     /// The keyboard is in the preview beside the list: the selection goes grey, as Mail's does.
     @State private var previewFocused = false
     /// A plain press on one row of a multi-selection, and where: the mouse-up narrows the selection to it.
@@ -1361,7 +1379,7 @@ struct IssueListView: View {
         // A click on a row selects it but leaves the keyboard where it was (the search field, or nowhere);
         // as in Mail, the list takes it. A row picked with the arrows already has it.
         .onChange(of: selection, initial: true) { _, new in
-            cursor = new.count == 1 ? new.first : nil
+            if store.travelling == nil { cursor = new.count == 1 ? new.first : nil }
             store.keep(new)
             let returned = Returning.selection
             Returning.selection = false
@@ -1373,7 +1391,11 @@ struct IssueListView: View {
         // on the rows takes the keyboard from the search field before the table sees it, so a click on the row
         // that is already selected takes it too (the selection does not change, so onChange above never fires).
         .background(
-            WindowEventMonitor(mask: [.keyDown, .leftMouseDown, .leftMouseUp]) { e in
+            WindowEventMonitor(mask: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]) { e in
+                // The held arrow let go, a click, or a modifier, which comes before the key it is for: the selection
+                // catches up (any other key: see `IssueListStore.keyWhileTravelling`).
+                if e.type != .keyDown { settle() }
+                if e.type == .keyUp || e.type == .flagsChanged { return e }
                 if e.type != .keyDown {
                     guard let w = e.window, let table = w.contentView.flatMap(firstTable),
                         table.convert(table.bounds, to: nil).contains(e.locationInWindow)
@@ -1504,8 +1526,20 @@ struct IssueListView: View {
         else { return false }
         let target = shown[max(0, min(shown.count - 1, i + delta))].row.target
         let from = shown[i].row.target
-        selection = [target]
         cursor = target
+        // Under a held key only the rows follow, as in Mail: the page of every issue on the way, thirty a second, was
+        // more than the frames could hold. It comes when the key is let go, or as the repeats pause.
+        settling?.cancel()
+        if repeating {
+            store.travelling = target
+            settling = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !Task.isCancelled { settle() }
+            }
+        } else {
+            store.travelling = nil
+            selection = [target]
+        }
         opened = nil
         // The list glides after the row with room to spare, for as long as the arrows stay on it, finding it again
         // each time. A held key moves at once: a glide begun again on every repeat lagged rows behind the selection.
@@ -1528,6 +1562,18 @@ struct IssueListView: View {
                 }, room: 12, animated: !repeating)
         }
         return true
+    }
+
+    /// The window's selection, and its preview, on the row a held arrow reached.
+    private func settle() {
+        settling?.cancel()
+        guard let t = store.travelling else { return }
+        store.travelling = nil
+        if displayRows.contains(where: { $0.row.target == t }) {
+            selection = [t]
+        } else {
+            cursor = selection.count == 1 ? selection.first : nil  // its row left the list meanwhile
+        }
     }
 
     private func sideways(towardPreview: Bool) -> Bool {
@@ -1994,6 +2040,7 @@ private struct IssueRows: View {
 
     var body: some View {
         let shown = store.displayRows(expanded: expanded)
+        let selection = store.travelling.map { [$0] } ?? selection
         // As the list the rows are of, until another list's rows land.
         let of = store.shown
         let _ = LaunchProbe.once("list.rows", when: !shown.isEmpty)
@@ -2009,7 +2056,12 @@ private struct IssueRows: View {
                     || store.endPending || store.hasMore && store.isLoadingMore && store.lastShown == shown.last?.id
                     ? .spinner : nil)
                 : of.scope == .recent && !store.rows.isEmpty ? .caption : nil,
-            selection: $selection,
+            selection: Binding(
+                get: { store.travelling.map { [$0] } ?? self.selection },
+                set: {
+                    store.travelling = nil
+                    self.selection = $0
+                }),
             chips: chips,
             content: { i in
                 let d = shown[i]

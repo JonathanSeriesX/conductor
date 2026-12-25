@@ -352,7 +352,20 @@ struct RootView: View {
                 }
                 .background(
                     IssueKeyMonitor { e, issue in
-                        escape(e, issue: issue).flatMap { Shortcuts.handle($0, issue: issue, session: session) }
+                        if let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {
+                            return keyWhileTravelling(e, on, at: t)
+                        }
+                        // A held arrow just let go: the page's actions are a pass behind the selection, another issue's
+                        // or none yet. The key comes again until they are the selected issue's, a second at most.
+                        if Shortcuts.waits(e, shown: issue?.target, selected: previewed) {
+                            if ProcessInfo.processInfo.systemUptime - e.timestamp < 1 {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+                                    NSApp.postEvent(e, atStart: true)
+                                }
+                            }
+                            return nil
+                        }
+                        return escape(e, issue: issue).flatMap { Shortcuts.handle($0, issue: issue, session: session) }
                     }
                 )
                 .onChange(of: session.createIssueRequested) { _, on in
@@ -471,6 +484,16 @@ struct RootView: View {
                 }
             }
         #endif
+    }
+
+    /// Another key while ↓ or ↑ is held: the selection goes to the row reached first. Escape then does what it does,
+    /// and a key that acts on the selection comes again after it.
+    private func keyWhileTravelling(_ e: NSEvent, _ on: IssueListStore.Travel, at t: IssueTarget) -> NSEvent? {
+        listStore.travelling = nil
+        selection = [t]
+        if on == .escape { return escape(e, issue: nil) }
+        if on == .again { DispatchQueue.main.async { NSApp.postEvent(e, atStart: true) } }
+        return nil
     }
 
     /// Escape steps back along the preview's trail, then empties the preview column, wherever the focus is, unless

@@ -116,6 +116,15 @@ enum Shortcuts {
         responder is NSTextView && !(responder is CommentTextView)
     }
 
+    /// `e` is a single key for the selected issue, and the page has another's actions still, or none yet (`shown`).
+    @MainActor static func waits(_ e: NSEvent, shown: IssueTarget?, selected: IssueTarget?) -> Bool {
+        guard selected != nil, shown != selected, e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+            !isTyping(in: e.window?.firstResponder), let ch = e.charactersIgnoringModifiers?.first,
+            case .issue? = keys.first(where: { $0.0 == ch })?.1
+        else { return false }
+        return true
+    }
+
     /// Runs the key's action and swallows the event; hands back anything else, and everything while text is edited.
     @MainActor static func handle(_ e: NSEvent, issue: IssueActions?, session: Session) -> NSEvent? {
         guard e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
