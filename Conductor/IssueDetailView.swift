@@ -13,6 +13,7 @@ struct PageSeed: Sendable, Equatable {
     let editMeta: EditMeta?
     let transitions: [Transition]
     let sprints: [Sprint]
+    var moreFields: [MoreField] = []
 }
 
 @MainActor @Observable
@@ -23,6 +24,8 @@ final class IssueDetailStore {
     var sprints: [Sprint] = []
     var linkTypes: [LinkType] = []
     var children: [Issue] = []
+    /// The filled custom fields the page has no row for (see `MoreFieldsCard`).
+    var moreFields: [MoreField] = []
     var error: String?
     /// Writes in flight: one that ends must not stop another's spinner.
     private var working = 0
@@ -108,6 +111,7 @@ final class IssueDetailStore {
         children = seed.children
         sprints = seed.sprints
         related = seed.related
+        moreFields = seed.moreFields
     }
 
     /// The pages shown last, in any window, the newest last. An issue come back to (a list left and returned to, ↑
@@ -135,7 +139,7 @@ final class IssueDetailStore {
         Self.recent.append(
             PageSeed(
                 target: displayed, issue: issue, children: children, related: related, editMeta: editMeta,
-                transitions: transitions, sprints: sprints))
+                transitions: transitions, sprints: sprints, moreFields: moreFields))
         if Self.recent.count > 20 { Self.recent.removeFirst() }
     }
 
@@ -223,7 +227,8 @@ final class IssueDetailStore {
             }
             let page = PageSeed(
                 target: target, issue: issue, children: children, related: related, editMeta: meta,
-                transitions: c.transitions[workflow] ?? [], sprints: sprints)
+                transitions: c.transitions[workflow] ?? [], sprints: sprints,
+                moreFields: DiskCache.load(account: account, name: "more-\(key)") ?? [])
             landed(target, page)
             icons.formUnion(AccountState.imageURLs([issue] + children + Array(related.values), projects: [], me: nil))
         }
@@ -271,7 +276,8 @@ final class IssueDetailStore {
             async let diskIssue: Issue? = DiskCache.loadAsync(account: account, name: "issue-\(key)")
             async let diskChildren: [Issue]? =
                 full ? DiskCache.loadAsync(account: account, name: "children-\(key)") : nil
-            let (cached, kids) = await (diskIssue, diskChildren)
+            async let diskMore: [MoreField]? = DiskCache.loadAsync(account: account, name: "more-\(key)")
+            let (cached, kids, more) = await (diskIssue, diskChildren, diskMore)
             guard current() else { return }
             var next = Self.pick(cached, state.peek[key])
             if next == nil {
@@ -310,6 +316,7 @@ final class IssueDetailStore {
             editMeta = meta
             transitions = shown.flatMap { state.transitionsByWorkflow[AccountState.workflowKey($0)] } ?? []
             children = kids ?? []
+            moreFields = more ?? []
             sprints = list
             error = nil
             gone = false
@@ -378,6 +385,15 @@ final class IssueDetailStore {
             let list = await state.sprints(project: project)
             guard current() else { return }
             update(\.sprints, list)
+        }
+        // Once the page has all it draws, so nothing of it waits for these.
+        if full, let list = try? await client.moreFields(key) {
+            guard current() else { return }
+            if list != moreFields {
+                moreFields = list
+                DiskCache.saveAsync(list, account: state.account, name: "more-\(key)")
+                if !state.writes.hasEdits(key) { remember() }
+            }
         }
         if full, let project = issue?.fields.project?.key {
             state.warm("assignable-\(project)") { try await client.assignableUsers(project: project, query: "") }

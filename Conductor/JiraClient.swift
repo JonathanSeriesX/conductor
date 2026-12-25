@@ -594,6 +594,23 @@ struct JiraClient: Sendable {
         return try await completing(await withEpics([i])[0], firstComments: await first)
     }
 
+    /// The issue's filled custom fields the page does not already show. A request of its own: on a site with 138
+    /// custom fields these more than double the size of the page's own answer.
+    func moreFields(_ key: String) async throws -> [MoreField] {
+        let shown = detailFields.split(separator: ",").map { "-" + $0 }
+        let page: MoreFieldsPage = try await get(
+            "issue/\(key)", query: ["fields": (["*all"] + shown).joined(separator: ","), "expand": "names,schema"])
+        guard server else { return page.fields }
+        let wanted = page.fields.reduce(into: Set<String>()) {
+            if case .rich(let doc) = $1.value { $0.formUnion(doc.mentionIDs) }
+        }
+        let names = await mentionNames(wanted)
+        return page.fields.map {
+            guard case .rich(let doc) = $0.value else { return $0 }
+            return MoreField(id: $0.id, name: $0.name, value: .rich(doc.namingMentions(names)))
+        }
+    }
+
     /// What Server leaves out that Cloud sends: each epic's summary, each mentioned person's name.
     private func serverDetails(_ issues: [Issue]) async -> [Issue] {
         guard server else { return issues }
@@ -604,19 +621,14 @@ struct JiraClient: Sendable {
     /// Names come from the site's people (`knowing`), the people the issues already show and what earlier runs asked,
     /// then once per unknown username from Jira, four at a time.
     private func namingMentions(_ issues: [Issue]) async -> [Issue] {
-        let host = account.site.host() ?? ""
-        if Self.mentionNamesRead.withLock({ $0.insert(host).inserted }) {
-            let disk: [String: String] = DiskCache.load(account: account, name: "mention-names") ?? [:]
-            Self.mentionNames.withLock { $0[host, default: [:]].merge(disk) { run, _ in run } }
-        }
-        var names = Self.mentionNames.withLock { $0[host] ?? [:] }
+        var known: [String: String] = [:]
         var wanted = Set<String>()
         for i in issues {
             let f = i.fields
             for u in [f.assignee, f.reporter].compactMap({ $0 }) + (f.comment?.comments.compactMap(\.author) ?? [])
                 + (f.worklog?.worklogs.compactMap(\.author) ?? [])
             {
-                names[u.accountId] = u.displayName
+                known[u.accountId] = u.displayName
             }
             for doc in [f.description].compactMap({ $0 }) + (f.comment?.comments.map(\.body) ?? [])
                 + (f.worklog?.worklogs.compactMap(\.comment) ?? [])
@@ -624,37 +636,8 @@ struct JiraClient: Sendable {
                 wanted.formUnion(doc.mentionIDs)
             }
         }
-        let unknown = wanted.subtracting(names.keys)
-        var fetched: [String: String] = [:]
-        if !unknown.isEmpty {
-            await withTaskGroup(of: (String, String)?.self) { group in
-                for (n, id) in unknown.enumerated() {
-                    // Four at a time: a list mentioning hundreds of people sent as many requests at once.
-                    if n >= 4, let r = await group.next() ?? nil { fetched[r.0] = r.1 }
-                    group.addTask {
-                        // Kept under the username asked, which the mark carries (Jira's own may differ in case).
-                        // A username Jira refuses (a deleted or renamed user) keeps itself as its name, so it is
-                        // asked once a run, not on every page; offline, the next page asks again.
-                        do {
-                            let u: JiraUser = try await get("user", query: ["username": id])
-                            return (id, u.displayName)
-                        } catch { return error.isOffline || error.isCancelled ? nil : (id, id) }
-                    }
-                }
-                for await r in group { if let r { fetched[r.0] = r.1 } }
-            }
-            names.merge(fetched) { _, new in new }
-        }
         guard !wanted.isEmpty else { return issues }
-        // Merged, not replaced: pages named at once (a prefetch completes eight) would drop each other's names.
-        let all = Self.mentionNames.withLock { [names] in
-            $0[host, default: [:]].merge(names) { _, new in new }
-            return $0[host] ?? [:]
-        }
-        // Kept for the next launch once Jira named someone; one it refused is asked again then.
-        if fetched.contains(where: { $0.key != $0.value }) {
-            DiskCache.saveAsync(all.filter { $0.key != $0.value }, account: account, name: "mention-names")
-        }
+        let names = await mentionNames(wanted, known: known)
         return issues.map { i in
             var i = i
             i.fields.description = i.fields.description?.namingMentions(names)
@@ -677,6 +660,49 @@ struct JiraClient: Sendable {
             }
             return i
         }
+    }
+
+    /// The display names of the usernames `wanted`, and of whoever else is known.
+    private func mentionNames(_ wanted: Set<String>, known: [String: String] = [:]) async -> [String: String] {
+        guard !wanted.isEmpty else { return known }
+        let host = account.site.host() ?? ""
+        if Self.mentionNamesRead.withLock({ $0.insert(host).inserted }) {
+            let disk: [String: String] = DiskCache.load(account: account, name: "mention-names") ?? [:]
+            Self.mentionNames.withLock { $0[host, default: [:]].merge(disk) { run, _ in run } }
+        }
+        var names = Self.mentionNames.withLock { $0[host] ?? [:] }
+        names.merge(known) { _, new in new }
+        let unknown = wanted.subtracting(names.keys)
+        var fetched: [String: String] = [:]
+        if !unknown.isEmpty {
+            await withTaskGroup(of: (String, String)?.self) { group in
+                for (n, id) in unknown.enumerated() {
+                    // Four at a time: a list mentioning hundreds of people sent as many requests at once.
+                    if n >= 4, let r = await group.next() ?? nil { fetched[r.0] = r.1 }
+                    group.addTask {
+                        // Kept under the username asked, which the mark carries (Jira's own may differ in case).
+                        // A username Jira refuses (a deleted or renamed user) keeps itself as its name, so it is
+                        // asked once a run, not on every page; offline, the next page asks again.
+                        do {
+                            let u: JiraUser = try await get("user", query: ["username": id])
+                            return (id, u.displayName)
+                        } catch { return error.isOffline || error.isCancelled ? nil : (id, id) }
+                    }
+                }
+                for await r in group { if let r { fetched[r.0] = r.1 } }
+            }
+            names.merge(fetched) { _, new in new }
+        }
+        // Merged, not replaced: pages named at once (a prefetch completes eight) would drop each other's names.
+        let all = Self.mentionNames.withLock { [names] in
+            $0[host, default: [:]].merge(names) { _, new in new }
+            return $0[host] ?? [:]
+        }
+        // Kept for the next launch once Jira named someone; one it refused is asked again then.
+        if fetched.contains(where: { $0.key != $0.value }) {
+            DiskCache.saveAsync(all.filter { $0.key != $0.value }, account: account, name: "mention-names")
+        }
+        return names
     }
     /// Display names by username, per Server host, for the whole run; one Jira could not return maps to itself.
     private static let mentionNames = Mutex<[String: [String: String]]>([:])
