@@ -2144,6 +2144,16 @@ private struct FollowsOtherWindows: ViewModifier {
                 guard let t = session.windowOpened?.target, selection == [t] else { return }
                 opened = t
                 selection = []
+                // The preview goes, and the keyboard with it when the caret stood in its comment box: the window was
+                // left with no first responder and the arrows did nothing (CON-351). Two turns on, once it is gone.
+                DispatchQueue.main.async {
+                    DispatchQueue.main.async {
+                        let main = NSApp.windows.first {
+                            $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible
+                        }
+                        if let main, main.firstResponder === main { main.focusList() }
+                    }
+                }
             }
             .onChange(of: selection, initial: true) {
                 IssueWindows.prepare(selection.count == 1 ? selection.first : nil)
