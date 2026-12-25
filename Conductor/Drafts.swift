@@ -74,10 +74,19 @@ final class Drafts {
         }
     }
 
-    subscript(target: IssueTarget) -> IssueDraft { issues[target] ?? IssueDraft() }
+    subscript(target: IssueTarget) -> IssueDraft {
+        Composer.handOverTyping()
+        return issues[target] ?? IssueDraft()
+    }
 
     func update(_ target: IssueTarget, _ change: (inout IssueDraft) -> Void) {
-        var d = self[target]
+        Composer.handOverTyping()
+        keep(target, change)
+    }
+
+    /// `update` by the composer itself, for a text its owner has not been told of.
+    func keep(_ target: IssueTarget, _ change: (inout IssueDraft) -> Void) {
+        var d = issues[target] ?? IssueDraft()
         change(&d)
         issues[target] = d.isEmpty ? nil : d
         issueWriter.save(issues)
@@ -100,6 +109,7 @@ final class Drafts {
     static func joined(_ a: String, _ b: String) -> String { [a, b].filter { !$0.isEmpty }.joined(separator: "\n\n") }
 
     func set(_ d: CreateDraft) {
+        Composer.handOverTyping()  // `d` can be a key behind: the window sets the whole next
         // Publish the replacement once. Removing and reinserting it rebuilt the
         // File menu twice per keystroke, even when only the description changed.
         if creates.first?.id == d.id {
@@ -110,7 +120,15 @@ final class Drafts {
         createWriter.save(creates)
     }
 
+    /// The description still being typed in a New Issue window that has a draft: its first letter makes one.
+    func keep(_ id: UUID, text: String) {
+        guard let i = creates.firstIndex(where: { $0.id == id }) else { return }
+        creates[i].text = text
+        createWriter.save(creates)
+    }
+
     func removeCreate(_ id: UUID) {
+        Composer.handOverTyping()  // now, not after: it would save the draft again
         // An empty form calls this on every change from its first frame: a removal of nothing still wrote the
         // defaults and had the File menu, which reads `creates`, rebuild itself a few times per window (CON-244).
         guard creates.contains(where: { $0.id == id }) else { return }

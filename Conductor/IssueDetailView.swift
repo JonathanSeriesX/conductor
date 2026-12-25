@@ -1034,7 +1034,10 @@ struct IssueDetailView: View {
                             Button("Save") { saveDescription() }.glassButton(prominent: true)
                                 .keyboardShortcut(
                                     descriptionFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                        })
+                        }),
+                    keep: { draft in
+                        Drafts.shared.keep(target) { if $0.description != nil { $0.description = draft } }
+                    }
                 )
                 .focusSoon($descriptionFocused, if: !broughtBack.contains(.description))
                 .onChange(of: descriptionFocused) { _, focused in if focused { broughtBack.remove(.description) } }
@@ -1778,7 +1781,7 @@ struct IssueDetailView: View {
                         Button("Save") { saveCommentEdit(c) }.glassButton(prominent: true)
                             .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             .disabled(editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }), floatingSuggestions: false
+                    }), keep: { draft in Drafts.shared.keep(target) { $0.edit = draft } }, floatingSuggestions: false
             )
             .focusSoon(focus, if: !broughtBack.contains(.comment))
             .onChange(of: focus.wrappedValue) { _, focused in if focused { broughtBack.remove(.comment) } }
@@ -2420,6 +2423,7 @@ struct IssueDetailView: View {
     }
 
     private func saveDescription() {
+        Composer.handOverTyping()
         guard let draft = descriptionDraft else { return }
         descriptionDraft = nil
         returnKeyboard()
@@ -2482,6 +2486,7 @@ struct IssueDetailView: View {
 
     /// Closes at once, the reply in its thread; one Jira refuses comes back in the composer, above anything typed since.
     private func postReply(_ root: String) {
+        Composer.handOverTyping()
         let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard live, !body.isEmpty, sendingReplies.insert(target).inserted else { return }
         let (t, text, mentions) = (target, replyDraft, replyMentions)
@@ -2491,6 +2496,7 @@ struct IssueDetailView: View {
         Task {
             defer { sendingReplies.remove(t) }
             guard !(await write.value) else { return }
+            Composer.handOverTyping()
             if store.key == t.key, store.account == t.accountID, !store.paused {
                 replyDraft = Drafts.joined(text, replyDraft)
                 replyMentions.merge(mentions) { new, _ in new }
@@ -2520,6 +2526,7 @@ struct IssueDetailView: View {
     }
 
     private func saveCommentEdit(_ c: Comment) {
+        Composer.handOverTyping()
         editingCommentID = nil
         returnKeyboard()
         guard editDraft != editOriginal else { return }
@@ -2630,7 +2637,8 @@ struct CommentComposer: View {
                     .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .disabled(
                         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
-                            || Drafts.shared.sending[target] != nil))
+                            || Drafts.shared.sending[target] != nil)),
+            keep: { draft in Drafts.shared.keep(target) { $0.comment = kept(draft) } }
         )
         .onChange(of: focusRequest) { focus.wrappedValue = true }
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
@@ -2640,12 +2648,14 @@ struct CommentComposer: View {
         .onChange(of: Drafts.shared.sending[target]) { _, sending in if sending == nil { load(target) } }
         .onChange(of: text) {
             Drafts.shared.update(target) {
-                // An empty box still has the comment on its way to Jira on disk: the app can quit meanwhile.
-                $0.comment = text.isEmpty ? Drafts.shared.sending[target] ?? "" : text
+                $0.comment = kept(text)
                 $0.commentMentions = mentions
             }
         }
     }
+
+    /// An empty box still has the comment on its way to Jira on disk: the app can quit meanwhile.
+    private func kept(_ text: String) -> String { text.isEmpty ? Drafts.shared.sending[target] ?? "" : text }
 
     private func load(_ t: IssueTarget) {
         let d = Drafts.shared[t]
@@ -2653,6 +2663,7 @@ struct CommentComposer: View {
     }
 
     private func post() {
+        Composer.handOverTyping()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty, !disabled, Drafts.shared.sending[target] == nil else { return }
         let (t, named) = (target, mentions)

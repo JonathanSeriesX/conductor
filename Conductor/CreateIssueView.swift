@@ -335,8 +335,11 @@ struct CreateIssueView: View {
                 .animation(.easeOut(duration: 0.1), value: summaryFocused)
 
             if m.has("description") {
-                Composer(text: $m.text, mentions: $m.mentions, placeholder: "Description", minHeight: 120)
-                    .environment(\.jira, m.state)
+                Composer(
+                    text: $m.text, mentions: $m.mentions, placeholder: "Description", minHeight: 120,
+                    keep: { Drafts.shared.keep(request.id, text: $0) }
+                )
+                .environment(\.jira, m.state)
                 if let web = m.lossyClone, !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let key = web.lastPathComponent
                     LossyNote(
@@ -574,6 +577,7 @@ struct CreateIssueView: View {
     }
 
     private func create() {
+        Composer.handOverTyping()
         guard let st = m.state, m.canSubmit else { return }
         let c = st.client
         addLabel()

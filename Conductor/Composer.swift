@@ -4,6 +4,7 @@ import SwiftUI
 /// show. `mentions` collects display name → accountId so the converter can turn "@Name" into real
 /// mention nodes. With `uploadImage`, pasting an image uploads it and inserts a link to it.
 struct Composer: View {
+    /// Behind what is being typed: whatever acts on it calls `handOverTyping` first.
     @Binding var text: String
     @Binding var mentions: [String: String]
     var placeholder: LocalizedStringKey = "Write something…"
@@ -15,24 +16,30 @@ struct Composer: View {
     var focus: FocusState<Bool>.Binding?
     /// The owner's Save or Comment buttons, on the format bar's right, so nothing moves when editing starts.
     var actions: AnyView = AnyView(EmptyView())
+    /// Keeps the text as the draft on disk, on every key: `text` does not have it yet.
+    var keep: (String) -> Void = { _ in }
     /// False in an AppKit row, which passes no click outside its frame: there the suggestions take room under the box.
     var floatingSuggestions = true
     @FocusState private var ownFocus: Bool
     @Environment(\.jira) private var jira
     @State private var candidates: [JiraUser] = []
-    @State private var query = ""
     @State private var preview = false
     @State private var uploads = 0
     @State private var error: String?
     /// Row of the suggestion list the arrow keys point at.
     @State private var highlighted = 0
+    /// What is typed and not in `text` yet: see `listen`.
+    @State private var typed = Typed()
+    /// Goes up when SwiftUI has to look at the text view again: its box needs another height, or its text went to the
+    /// owner, who may have set the one SwiftUI last saw since.
+    @State private var looks = 0
     private var isFocused: Bool { focus?.wrappedValue ?? ownFocus }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if preview {
                 DescriptionText(
-                    node: .document(markdown: text, mentions: mentions), attachments: [], loadImage: { _, _ in nil },
+                    node: .document(markdown: current, mentions: mentions), attachments: [], loadImage: { _, _ in nil },
                     onPreview: { _ in }, client: jira?.client, toggleTask: nil
                 )
                 .padding(.horizontal, -TextLayout.pad)  // the view's gutter for code pills, outside the box's text
@@ -56,24 +63,174 @@ struct Composer: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .onChange(of: isFocused) { _, on in
-            guard on else { return }
-            tune()
+            if on { tune() } else { handOver(typed) }
         }
         .onChange(of: text) {
-            // An "@name" just before the caret drives the suggestion list; anything else dismisses it. A name just
-            // accepted from the list (followed by its space) is complete and must not open the list again.
-            if let q = Self.mentionQuery(before: text[..<range.lowerBound], known: mentions.keys) {
-                query = q
-            } else {
-                query = ""
-                candidates = []
+            if let ahead = typed.ahead, ahead.over != text {  // the owner's own: what was typed goes
+                typed.ahead = nil
+            }
+            suggest(before: current[..<range.lowerBound])
+        }
+        .onDisappear {
+            Self.handOverTyping()
+            typed.search?.cancel()
+        }
+    }
+
+    // MARK: Typing
+
+    /// A class, so that a keystroke changes no SwiftUI state.
+    @MainActor private final class Typed {
+        /// The text view's text while it is ahead of the owner's, and the owner's it was typed over: once the owner's is
+        /// another, the owner's counts. Held, as a text view on its way out of the page may have the owner's again.
+        var ahead: (text: String, over: String)?
+        /// The name being typed after an "@", and the search for it.
+        var query = ""
+        var search: Task<Void, Never>?
+        weak var box: Box?
+        /// Where the text ended in the text view at the last key, down to the box's `maxHeight`.
+        var bottom: CGFloat = 0
+    }
+
+    /// An empty view as large as the box, to tell the text view SwiftUI made in it from the page's others. It hears of
+    /// that one's edits (see `listen`), and of another width, at which the lines break elsewhere.
+    private final class Box: NSView {
+        var edited: (NSTextView) -> Void = { _ in }
+        var rewrapped: () -> Void = {}
+        override func setFrameSize(_ size: NSSize) {
+            let was = frame.width
+            super.setFrameSize(size)
+            if size.width != was { rewrapped() }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        @objc func changed(_ note: Notification) { if let tv = note.object as? NSTextView { edited(tv) } }
+    }
+    private struct BoxView: NSViewRepresentable {
+        let typed: Typed
+        let edited: (NSTextView) -> Void
+        let rewrapped: () -> Void
+        func makeNSView(context: Context) -> Box {
+            let box = Box()
+            typed.box = box
+            return box
+        }
+        func updateNSView(_ box: Box, context: Context) { (box.edited, box.rewrapped) = (edited, rewrapped) }
+    }
+
+    /// The text as it reads on screen.
+    private var current: String {
+        if let ahead = typed.ahead, ahead.over == text { ahead.text } else { text }
+    }
+
+    /// `NSTextView.string` as a String of its own, read in one go: bridged, every character costs a message.
+    private static func text(of tv: NSTextView) -> String {
+        guard let s = tv.textStorage?.mutableString, s.length > 0 else { return "" }
+        let units = [UInt16](unsafeUninitializedCapacity: s.length) { buffer, count in
+            s.getCharacters(buffer.baseAddress!, range: NSRange(location: 0, length: s.length))
+            count = s.length
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    /// The `handOver` of the composer being typed in.
+    private static var waiting: (@MainActor () -> Void)?
+
+    /// Gives its owner what is being typed, whichever composer that is in: before a save, a post or a draft read.
+    static func handOverTyping() { waiting?() }
+
+    /// `typed` as it was at the key, not `self.typed`: once its page is gone, a view's state reads as new.
+    private func handOver(_ typed: Typed) {
+        guard let ahead = typed.ahead else { return }
+        typed.ahead = nil
+        Self.waiting = nil
+        guard ahead.over == text else { return }
+        text = ahead.text
+        looks += 1
+    }
+
+    /// Takes the text view's edits over from SwiftUI. For each key it compared and copied the whole text, and the
+    /// owner's text changed, for which it rebuilt and laid out the page around the editor: 15 ms, and up to 32, in a
+    /// long description (CON-315). So a key only changes the text view, and the owner is told when something shows or
+    /// asks for it. Should SwiftUI listen again, `editorText` still takes the edit.
+    private func listen() {
+        guard let tv = textView, let box = typed.box, let delegate = tv.delegate else { return }
+        let (center, name) = (NotificationCenter.default, NSText.didChangeNotification)
+        center.removeObserver(delegate, name: name, object: tv)
+        center.removeObserver(box, name: name, object: nil)
+        center.addObserver(box, selector: #selector(Box.changed), name: name, object: tv)
+    }
+
+    /// After every edit in the text view.
+    private func edited(_ tv: NSTextView) {
+        let written = Self.text(of: tv)
+        // Before anything else: a page made anew for the same issue the next moment takes the owner's text with it.
+        keep(written)
+        let typed = typed
+        if typed.ahead == nil || typed.ahead?.over != text {
+            Self.handOverTyping()  // another composer's
+            typed.ahead = (written, text)
+            Self.waiting = { handOver(typed) }
+        } else {
+            typed.ahead?.text = written
+        }
+        // The placeholder and the owner's button follow an empty or a blank text at once.
+        guard written.isEmpty == text.isEmpty, Self.isBlank(written) == Self.isBlank(text) else {
+            return handOver(typed)
+        }
+        // Once the text view is done with the edit, which its layout and its caret wait for.
+        DispatchQueue.main.async {
+            guard let s = tv.textStorage?.mutableString else { return }
+            let caret = min(tv.selectedRange().location, s.length)
+            let start = max(caret - 256, 0)
+            suggest(before: s.substring(with: NSRange(location: start, length: caret - start))[...])
+            if outgrown(tv) { looks += 1 }
+        }
+    }
+
+    /// The box is sized by the text as of its last look, which can be words behind.
+    private func rewrapped() {
+        guard typed.ahead != nil else { return }
+        DispatchQueue.main.async { looks += 1 }  // not in the layout pass that brought the width
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains)
+    }
+
+    /// Whether what `tv` shows has just grown or shrunk past the box, by the lines the text view has laid out anyway.
+    private func outgrown(_ tv: NSTextView) -> Bool {
+        guard let layout = tv.textLayoutManager, let box = tv.enclosingScrollView else { return true }
+        var bottom = layout.usageBoundsForTextContainer.height
+        // An estimate for what is off screen, good enough for a text far past the box: laying out its first lines again
+        // on every key at its end cost more than the key.
+        if bottom < 2 * maxHeight {
+            layout.enumerateTextLayoutFragments(
+                from: layout.documentRange.location, options: [.ensuresLayout, .ensuresExtraLineFragment]
+            ) {
+                bottom = $0.layoutFragmentFrame.maxY
+                return bottom < maxHeight
             }
         }
-        .task(id: query) {
-            guard !query.isEmpty, let c = jira?.client else { return }
+        defer { typed.bottom = bottom }
+        // A point: the two lay a line of some scripts out a fraction of one apart. The first step up from `minHeight`, or
+        // the last to `maxHeight`, is only a part of a line.
+        return bottom != typed.bottom && abs(min(max(bottom + 2, minHeight), maxHeight) - box.frame.height) > 1
+    }
+
+    /// An "@name" just before the caret drives the suggestion list; anything else dismisses it. A name just accepted
+    /// from the list (followed by its space) is complete and must not open the list again.
+    private func suggest(before head: Substring) {
+        let query = Self.mentionQuery(before: head, known: mentions.keys) ?? ""
+        if query.isEmpty, !candidates.isEmpty { candidates = [] }
+        guard query != typed.query else { return }
+        typed.query = query
+        typed.search?.cancel()
+        guard !query.isEmpty, let c = jira?.client else { return }
+        typed.search = Task {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             let found = (try? await c.users(matching: query)) ?? []
+            guard !Task.isCancelled else { return }
             highlighted = 0
             withAnimation(.easeOut(duration: 0.15)) {
                 candidates = Array(found.filter { $0.active != false }.prefix(5))
@@ -86,7 +243,10 @@ struct Composer: View {
     /// same pattern run over the whole text before the caret scanned a 31 000-character description on every
     /// keystroke (CON-315).
     nonisolated static func mentionQuery(before head: Substring, known: some Sequence<String>) -> String? {
-        guard let m = head.suffix(64).firstMatch(of: /@([\p{L}\p{N}][\p{L}\p{N} .'-]{0,30})$/) else { return nil }
+        let head = head.suffix(64)
+        guard head.contains("@"), let m = head.firstMatch(of: /@([\p{L}\p{N}][\p{L}\p{N} .'-]{0,30})$/) else {
+            return nil
+        }
         let name = String(m.1)
         return known.contains(where: { name.hasPrefix($0 + " ") || name == $0 }) ? nil : name
     }
@@ -178,14 +338,15 @@ struct Composer: View {
     /// The editor's text view while it has the focus. The selection is read and set on it directly: a SwiftUI
     /// selection binding re-applied its stale value whenever the page re-rendered mid-typing, reversing the text.
     private var textView: NSTextView? {
-        guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView, !tv.isFieldEditor, tv.string == text else {
-            return nil
-        }
+        guard let box = typed.box, let tv = box.window?.firstResponder as? NSTextView, !tv.isFieldEditor,
+            let sv = tv.enclosingScrollView, box.bounds.contains(box.convert(sv.bounds, from: sv))
+        else { return nil }
         return tv
     }
 
     /// The selected range, or the caret, or the end of the text when the editor never had focus.
     private var range: Range<String.Index> {
+        let text = current
         if let tv = textView, let r = Range(tv.selectedRange(), in: text) { return r }
         return text.endIndex..<text.endIndex
     }
@@ -204,6 +365,7 @@ struct Composer: View {
 
     /// Wraps the selection in `left`/`right`, or inserts both with the caret between them.
     private func wrap(_ left: String, _ right: String) {
+        handOver(typed)
         let r = range
         let start = text.distance(from: text.startIndex, to: r.lowerBound)
         let inner = String(text[r])
@@ -214,6 +376,7 @@ struct Composer: View {
 
     /// Puts `marker` at the start of the line holding the caret.
     private func prefixLine(_ marker: String) {
+        handOver(typed)
         let r = range
         let caret = text.distance(from: text.startIndex, to: r.lowerBound)
         let lineStart = text[..<r.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
@@ -231,7 +394,7 @@ struct Composer: View {
     /// which would corrupt code and tables.
     private func tune(attempt: Int = 0) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView, !tv.isFieldEditor else {
+            guard let tv = textView else {
                 if attempt < 10 { tune(attempt: attempt + 1) }
                 return
             }
@@ -239,6 +402,7 @@ struct Composer: View {
             tv.isAutomaticQuoteSubstitutionEnabled = false
             tv.isAutomaticDashSubstitutionEnabled = false
             tv.isAutomaticTextReplacementEnabled = false
+            listen()
         }
     }
 
@@ -247,19 +411,23 @@ struct Composer: View {
     /// don't repeatedly traverse that storage on the main thread (CON-315).
     var editorText: Binding<String> {
         Binding(
-            get: { text },
+            get: { current },
             set: { value in
                 var value = value
                 value.makeContiguousUTF8()
+                typed.ahead = nil
                 text = value
+                listen()
             })
     }
 
-    private var editor: some View {
+    @ViewBuilder private var editor: some View {
         // A TextEditor inside a ScrollView sizes itself unpredictably, which left the bottom of the comment
         // box unreachable. A hidden Text with the same content sets the height; the editor is an overlay,
         // so it never takes part in layout. Past maxHeight the editor scrolls on its own.
-        Text(text.isEmpty ? " " : Self.sizingText(text, maxHeight: maxHeight)).font(.body)
+        let _ = looks
+        let shown = current
+        Text(shown.isEmpty ? " " : Self.sizingText(shown, maxHeight: maxHeight)).font(.body)
             .lineLimit(Self.sizingLines(maxHeight))
             .padding(.horizontal, 5).padding(.vertical, 1)
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -286,6 +454,7 @@ struct Composer: View {
                         .padding(.horizontal, 11).padding(.vertical, 6).allowsHitTesting(false)
                 }
             }
+            .background(BoxView(typed: typed, edited: edited, rewrapped: rewrapped))
             // ⌘V with files or an image on the pasteboard: upload them and link them here, instead of
             // letting the text view paste the file paths.
             .background(
@@ -368,7 +537,8 @@ struct Composer: View {
     }
 
     private func accept(_ user: JiraUser) {
-        guard let r = text.range(of: "@" + query, options: .backwards, range: text.startIndex..<range.lowerBound)
+        handOver(typed)
+        guard let r = text.range(of: "@" + typed.query, options: .backwards, range: text.startIndex..<range.lowerBound)
         else { return }
         mentions[user.displayName] = user.accountId  // before the text change, so onChange knows the name is complete
         // Mid-text, a space already after the caret ends the name.
@@ -376,7 +546,7 @@ struct Composer: View {
         let start = text.distance(from: text.startIndex, to: r.lowerBound)
         text.replaceSubrange(r, with: inserted)
         candidates = []
-        query = ""
+        typed.query = ""
         // The caret goes past the name.
         let at = text.index(text.startIndex, offsetBy: start + inserted.count)
         select(at..<at, in: text)

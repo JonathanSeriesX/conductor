@@ -621,6 +621,330 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertTrue(draft.isEmpty)
     }
 
+    /// A view with an editor in it, in a window off screen.
+    @MainActor private final class Screen {
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 700, height: 600), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        init() {
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: AnyView(EmptyView()))
+            window.orderFrontRegardless()
+        }
+        func show(_ view: some View) {
+            (window.contentView as? NSHostingView<AnyView>)?.rootView =
+                AnyView(view.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+            turn()
+        }
+        func turn(_ seconds: TimeInterval = 0.05) {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+            window.layoutIfNeeded()
+        }
+        /// Its text view, with the keyboard, the caret at the end.
+        func editor() throws -> NSTextView {
+            func find(_ v: NSView) -> NSTextView? { v as? NSTextView ?? v.subviews.lazy.compactMap(find).first }
+            let tv = try XCTUnwrap(window.contentView.flatMap(find))
+            window.makeFirstResponder(tv)
+            tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+            return tv
+        }
+        func type(_ s: String) throws {
+            let tv = try editor()
+            for c in s {
+                tv.insertText(String(c), replacementRange: tv.selectedRange())
+                turn(0.005)
+            }
+        }
+    }
+
+    /// The owner of a composer's text, and how often it was told of it.
+    @MainActor @Observable fileprivate final class Owner {
+        var text: String { didSet { writes += 1 } }
+        @ObservationIgnored var writes = 0
+        /// The draft it was given to keep.
+        @ObservationIgnored var kept: String?
+        init(_ text: String) { self.text = text }
+        var composer: some View {
+            Composer(
+                text: Binding(get: { self.text }, set: { self.text = $0 }), mentions: .constant([:]), minHeight: 44,
+                maxHeight: 260, keep: { self.kept = $0 })
+        }
+    }
+
+    /// The comment box as the issue page holds it.
+    private struct CommentBox: View {
+        let target: IssueTarget
+        @FocusState private var focused: Bool
+        var body: some View {
+            CommentComposer(
+                target: target, disabled: false, focusRequest: 0, uploadImage: { _, _ in throw CancellationError() },
+                focus: $focused, send: { _ in Task { false } })
+        }
+    }
+
+    /// CON-315: SwiftUI laid the page out around the editor on every key. The first key still goes its way: the composer
+    /// takes the text view over with it, or with the focus, which a window off screen never has.
+    @MainActor func testTypingTellsTheOwnerOnlyWhenAskedAndKeepsTheDraftOnEveryKey() throws {
+        for start in ["Short", String(repeating: "A paragraph of a long text, café 🙂\n\n", count: 900)] {
+            let (owner, screen) = (Owner(start), Screen())
+            defer { screen.window.close() }
+            screen.show(owner.composer)
+            let tv = try screen.editor()
+            // In the first word, to see that the caret stays.
+            tv.setSelectedRange(NSRange(location: 3, length: 0))
+            func type(_ s: String) {
+                for c in s {
+                    tv.insertText(String(c), replacementRange: tv.selectedRange())
+                    screen.turn(0.005)
+                }
+            }
+            type("x")
+            XCTAssertLessThanOrEqual(owner.writes, 1)
+            let writes = owner.writes
+            type("one two three four five")
+            XCTAssertEqual(owner.writes, writes)
+            let whole = start.prefix(3) + "xone two three four five" + start.dropFirst(3)
+            XCTAssertEqual(tv.string, String(whole))
+            XCTAssertEqual(owner.kept, String(whole))
+            screen.show(owner.composer)  // the page renders for a reason of its own
+            XCTAssertEqual(tv.string, String(whole))
+            XCTAssertEqual(owner.writes, writes)
+            Composer.handOverTyping()
+            XCTAssertEqual(owner.text, String(whole))
+            screen.turn()
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: 27, length: 0))
+            XCTAssertTrue(tv.undoManager?.canUndo == true)
+            type("y")
+            XCTAssertEqual(owner.writes, writes + 1, "SwiftUI must not have the text view's edits back")
+            Composer.handOverTyping()
+            XCTAssertTrue(owner.text.hasPrefix(start.prefix(3) + "xone two three four fivey"))
+        }
+    }
+
+    /// What an input method or a dead key does, by the same calls: a text underlined while it is composed, replaced a few
+    /// times, then settled. It goes on through the text view undisturbed, and all of it arrives.
+    @MainActor func testAnInputMethodComposesUndisturbed() throws {
+        for start in ["", "Short "] {
+            let (owner, screen) = (Owner(start), Screen())
+            defer { screen.window.close() }
+            screen.show(owner.composer)
+            try screen.type("a")
+            screen.turn()
+            let tv = try screen.editor()
+            let (before, nowhere) = (tv.string, NSRange(location: NSNotFound, length: 0))
+            for part in ["n", "に", "にほ", "にほん", "日本"] {
+                tv.setMarkedText(
+                    part, selectedRange: NSRange(location: part.utf16.count, length: 0), replacementRange: nowhere)
+                screen.turn()
+                XCTAssertEqual(tv.string, before + part)
+                XCTAssertEqual(tv.markedRange(), NSRange(location: before.utf16.count, length: part.utf16.count))
+            }
+            tv.insertText("日本", replacementRange: nowhere)
+            tv.insertText("!", replacementRange: nowhere)
+            screen.turn()
+            XCTAssertFalse(tv.hasMarkedText())
+            XCTAssertEqual(tv.string, start + "a日本!")
+            XCTAssertEqual(owner.kept, start + "a日本!")
+            Composer.handOverTyping()
+            XCTAssertEqual(owner.text, start + "a日本!")
+        }
+    }
+
+    @MainActor func testTheOwnersOwnTextWinsOverWhatWasTyped() throws {
+        let (owner, screen) = (Owner("a"), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer)
+        try screen.type("bcd")
+        XCTAssertEqual(try screen.editor().string, "abcd")
+        owner.text = "another text"
+        screen.turn(0.7)
+        XCTAssertEqual(try screen.editor().string, "another text")
+        Composer.handOverTyping()
+        XCTAssertEqual(owner.text, "another text")
+        try screen.type("!")
+        Composer.handOverTyping()
+        XCTAssertEqual(owner.text, "another text!")
+    }
+
+    /// The placeholder, the owner's button and the height of the box do not wait to be asked.
+    @MainActor func testWhatShowsFollowsTheKeyAtOnce() throws {
+        let (owner, screen) = (Owner(""), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer)
+        try screen.type(" ")
+        XCTAssertEqual(owner.text, " ")
+        try screen.type("a")
+        XCTAssertEqual(owner.text, " a")
+        let tv = try screen.editor()
+        let box = try XCTUnwrap(tv.enclosingScrollView)
+        // At every number of lines the height the owner's text gives it, up from the least and to the most.
+        func grown() -> [CGFloat] {
+            (1...18).map { _ in
+                tv.insertNewline(nil)
+                screen.turn()
+                let height = box.frame.height
+                Composer.handOverTyping()
+                screen.turn()
+                XCTAssertEqual(height, box.frame.height, "\(tv.string.count) characters")
+                return height
+            }
+        }
+        XCTAssertEqual(box.frame.height, 44)
+        let heights = grown()
+        XCTAssertEqual(Array(heights.prefix(3)), [44, 50, 66])
+        XCTAssertEqual(heights.last, 260)
+        for height in heights.dropLast().reversed() {
+            tv.deleteBackward(nil)
+            screen.turn()
+            XCTAssertEqual(box.frame.height, height)
+        }
+        tv.deleteBackward(nil)
+        screen.turn()
+        XCTAssertEqual(box.frame.height, 44)
+        tv.selectAll(nil)
+        tv.deleteBackward(nil)
+        XCTAssertEqual(owner.text, "")
+    }
+
+    /// The window resized in the middle of the typing: the box fits all of the text at the new width, not what the owner has.
+    @MainActor func testTheBoxFitsWhatIsTypedAtAnotherWidth() throws {
+        let (owner, screen) = (Owner("a"), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer)
+        for _ in 0..<3 { try screen.type("\n") }
+        try screen.type(String(repeating: "word ", count: 20))
+        XCTAssertNotEqual(owner.text, try screen.editor().string)
+        let box = try XCTUnwrap(screen.editor().enclosingScrollView)
+        let wide = box.frame.height
+        screen.window.setContentSize(NSSize(width: 260, height: 600))
+        screen.turn(0.1)
+        let narrow = box.frame.height
+        XCTAssertGreaterThan(narrow, wide)
+        Composer.handOverTyping()
+        screen.turn(0.1)
+        XCTAssertEqual(box.frame.height, narrow)
+    }
+
+    /// A comment being typed is in its issue's draft for whoever reads it, and never in the next issue's.
+    @MainActor func testACommentBeingTypedStaysWithItsIssue() throws {
+        let (one, two) = (
+            IssueTarget(accountID: UUID(), key: "QA-1"), IssueTarget(accountID: UUID(), key: "QA-2")
+        )
+        let screen = Screen()
+        defer {
+            screen.window.close()
+            for t in [one, two] { Drafts.shared.update(t) { $0 = IssueDraft() } }
+        }
+        screen.show(CommentBox(target: one))
+        try screen.type("draft")
+        XCTAssertEqual(Drafts.shared[one].comment, "draft")
+        try screen.type(" more")
+        XCTAssertEqual(Drafts.shared.issues[one]?.comment, "draft more")
+        try screen.type("!")
+        screen.show(CommentBox(target: two))
+        XCTAssertEqual(try screen.editor().string, "")
+        XCTAssertEqual(Drafts.shared.issues[one]?.comment, "draft more!")
+        XCTAssertNil(Drafts.shared.issues[two])
+        try screen.type("other")
+        XCTAssertEqual(Drafts.shared[two].comment, "other")
+        XCTAssertEqual(Drafts.shared.issues[one]?.comment, "draft more!")
+
+        // Back to a draft that reads as the box did before the last keys.
+        Drafts.shared.update(one) { $0.comment = "other" }
+        try screen.type(" keys")
+        screen.show(CommentBox(target: one))
+        XCTAssertEqual(try screen.editor().string, "other")
+        XCTAssertEqual(Drafts.shared.issues[two]?.comment, "other keys")
+        XCTAssertEqual(Drafts.shared.issues[one]?.comment, "other")
+    }
+
+    /// A window closed and opened again at once shows the issue on a page made anew: the keys just before are there.
+    @MainActor func testTheLastKeysOutliveTheirPage() throws {
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        let screen = Screen()
+        defer {
+            screen.window.close()
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+        screen.show(CommentBox(target: target).id(1))
+        try screen.type("one two")
+        screen.show(CommentBox(target: target).id(2))
+        XCTAssertEqual(Drafts.shared.issues[target]?.comment, "one two")
+        XCTAssertEqual(try screen.editor().string, "one two")
+        try screen.type(" three")
+        screen.show(EmptyView())
+        XCTAssertEqual(Drafts.shared.issues[target]?.comment, "one two three")
+    }
+
+    /// The same where the text is the page's and only the editor is made anew: a reply has no draft on disk.
+    @MainActor func testTheLastKeysReachAnOwnerThatOutlivesTheEditor() throws {
+        let (owner, screen) = (Owner("a"), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer.id(1))
+        try screen.type("bcd")
+        screen.show(owner.composer.id(2))
+        XCTAssertEqual(try screen.editor().string, "abcd")
+        try screen.type("ef")
+        screen.show(EmptyView())
+        XCTAssertEqual(owner.text, "abcdef")
+    }
+
+    /// SwiftUI tells the box's owner of the first key in its next update, which can come after the second: the draft on
+    /// disk must not go back to the first.
+    @MainActor func testALateUpdateDoesNotTakeTheDraftBack() throws {
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        let screen = Screen()
+        defer {
+            screen.window.close()
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+        screen.show(CommentBox(target: target))
+        let tv = try screen.editor()
+        tv.insertText("o", replacementRange: tv.selectedRange())
+        tv.insertText("n", replacementRange: tv.selectedRange())
+        screen.turn()
+        XCTAssertEqual(Drafts.shared.issues[target]?.comment, "on")
+    }
+
+    /// CON-330, with the text still being typed as Jira answers: a refused comment comes back above all of it.
+    @MainActor func testARefusedCommentComesBackAboveWhatIsBeingTyped() throws {
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        let screen = Screen()
+        defer {
+            screen.window.close()
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+        screen.show(CommentBox(target: target))
+        try screen.type("sent")
+        Drafts.shared.send(target)
+        let tv = try screen.editor()
+        tv.selectAll(nil)
+        tv.deleteBackward(nil)
+        screen.turn()
+        XCTAssertEqual(Drafts.shared.issues[target]?.comment, "sent", "on disk until Jira has it")
+        try screen.type("typed since")
+        Drafts.shared.sent(target, ok: false, mentions: [:])
+        screen.turn()
+        XCTAssertEqual(Drafts.shared.issues[target]?.comment, "sent\n\ntyped since")
+        XCTAssertEqual(try screen.editor().string, "sent\n\ntyped since")
+    }
+
+    /// Kept while its New Issue window has a draft, and never a draft again once that was deleted or its issue made.
+    @MainActor func testADescriptionBeingTypedIsKeptOnlyInADraftThatExists() {
+        let request = CreateRequest()
+        defer { Drafts.shared.removeCreate(request.id) }
+        var text: String? { Drafts.shared.creates.first { $0.id == request.id }?.text }
+        Drafts.shared.keep(request.id, text: "typed")
+        XCTAssertNil(text)
+        Drafts.shared.set(CreateDraft(request: request, summary: "[QA] unit test", text: "t"))
+        Drafts.shared.keep(request.id, text: "typed")
+        XCTAssertEqual(text, "typed")
+        Drafts.shared.removeCreate(request.id)
+        Drafts.shared.keep(request.id, text: "typed more")
+        XCTAssertNil(text)
+    }
+
     /// The query as it was found before: the pattern over all the text before the caret.
     private func whole(_ head: Substring, _ known: [String]) -> String? {
         guard let m = head.firstMatch(of: /@([\p{L}\p{N}][\p{L}\p{N} .'-]{0,30})$/) else { return nil }
