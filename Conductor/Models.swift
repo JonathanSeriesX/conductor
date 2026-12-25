@@ -310,6 +310,28 @@ extension Issue {
     }
 }
 
+extension Issue {
+    /// The comments this copy carries, in Jira's order, their count following; nil on a row, which has none.
+    var thread: [Comment]? {
+        get { fields.comment?.comments }
+        set {
+            guard let old = fields.comment, let new = newValue else { return }
+            fields.comment = CommentPage(
+                comments: new.sorted { ($0.created, Int($0.id) ?? .max) < ($1.created, Int($1.id) ?? .max) },
+                total: max(0, old.total + new.count - old.comments.count))
+        }
+    }
+    /// The work logs, as `thread`.
+    var logs: [Worklog]? {
+        get { fields.worklog?.worklogs }
+        set {
+            guard let old = fields.worklog, let new = newValue else { return }
+            fields.worklog = WorklogPage(
+                worklogs: new, total: max(0, old.total + new.count - old.worklogs.count))
+        }
+    }
+}
+
 struct Issue: Codable, Hashable, Sendable, Identifiable {
     struct Fields: Codable, Hashable, Sendable {
         var summary: String
@@ -318,7 +340,7 @@ struct Issue: Codable, Hashable, Sendable, Identifiable {
         var assignee: JiraUser?
         let reporter: JiraUser?
         var priority: Priority?
-        let issuetype: IssueType
+        var issuetype: IssueType
         var labels: [String]?
         let created: Date?
         let updated: Date?
@@ -328,7 +350,7 @@ struct Issue: Codable, Hashable, Sendable, Identifiable {
         let subtasks: [IssueRef]?
         var comment: CommentPage?
         var attachment: [Attachment]?
-        let issuelinks: [IssueLink]?
+        var issuelinks: [IssueLink]?
         var worklog: WorklogPage?
         let timetracking: TimeTracking?
         var watches: Watches?

@@ -15,7 +15,9 @@ struct IssueDraft: Codable, Equatable {
     var edit = ""
     var editMentions: [String: String] = [:]
     var editOriginal = ""
-    var isEmpty: Bool { comment.isEmpty && description == nil && editingComment == nil }
+    /// A title Jira refused once the page had moved on, for the way back.
+    var summary: String?
+    var isEmpty: Bool { comment.isEmpty && description == nil && editingComment == nil && summary == nil }
 }
 
 /// A New Issue window's form, kept while the window is open and after it closes, under File > Drafts.

@@ -73,15 +73,45 @@ struct IssueTarget: Hashable, Codable, Sendable {
         var latest: Patch
         var count: Int
     }
-    private var pending: [String: [PartialKeyPath<Issue>: Edit]] = [:]
+    private var pending: [String: [AnyHashable: Edit]] = [:]
 
     func stage<T>(_ issue: Issue, _ field: WritableKeyPath<Issue, T>, _ value: T) -> (Bool) -> Patch? {
-        let key = issue.key
-        let baseline: (Issue) -> Patch = { source in
+        stage(issue, field, { $0[keyPath: field] = value }) { source in
             let original = source[keyPath: field]
             return { $0[keyPath: field] = original }
         }
-        let apply: Patch = { $0[keyPath: field] = value }
+    }
+
+    /// One comment, link, file or work log of `list`, which `change` edits or takes out. Staged by its id, not as the
+    /// whole list: of two on their way, the one Jira refuses comes back alone, to its place. A copy without the list
+    /// (a row) stays as it is.
+    func stage<E: Identifiable>(
+        _ issue: Issue, _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, _ change: @escaping (inout [E]) -> Void
+    ) -> (apply: Patch, finish: (Bool) -> Patch?) {
+        func patch(_ change: @escaping (inout [E]) -> Void) -> Patch {
+            return {
+                guard var all = $0[keyPath: list] else { return }
+                change(&all)
+                $0[keyPath: list] = all
+            }
+        }
+        let apply = patch(change)
+        let finish = stage(issue, [AnyHashable(list), AnyHashable(id)], apply) { source in
+            let at = source[keyPath: list]?.firstIndex { $0.id == id }
+            let was = at.flatMap { source[keyPath: list]?[$0] }
+            return patch { all in
+                let now = all.firstIndex { $0.id == id }
+                if let now { all.remove(at: now) }
+                if let was { all.insert(was, at: min(now ?? at ?? 0, all.count)) }
+            }
+        }
+        return (apply, finish)
+    }
+
+    private func stage(
+        _ issue: Issue, _ field: AnyHashable, _ apply: @escaping Patch, baseline: @escaping (Issue) -> Patch
+    ) -> (Bool) -> Patch? {
+        let key = issue.key
         var edit =
             pending[key]?[field]
             ?? Edit(

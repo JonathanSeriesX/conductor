@@ -45,7 +45,8 @@ final class IssueDetailStore {
         editMeta?.fields["issuetype"]?.allowedValues?.compactMap { v in
             guard let o = v.object, let id = o["id"]?.string, let name = o["name"]?.string else { return nil }
             return IssueType(
-                id: id, name: name, iconUrl: o["iconUrl"]?.string.flatMap(URL.init), subtask: o["subtask"]?.bool)
+                id: id, name: name, iconUrl: o["iconUrl"]?.string.flatMap(URL.init), subtask: o["subtask"]?.bool,
+                hierarchyLevel: o["hierarchyLevel"]?.number.map { Int($0) })
         } ?? []
     }
 
@@ -403,16 +404,6 @@ final class IssueDetailStore {
                 !page.comments.contains(where: { $0.id == comment.id })
             else { return }
             issue.fields.comment = CommentPage(comments: page.comments + [comment], total: page.total + 1)
-        }
-    }
-
-    func edited(_ id: String, body: ADFNode?, on target: IssueTarget) {
-        patchThread(target) { issue in
-            guard let page = issue.fields.comment, let i = page.comments.firstIndex(where: { $0.id == id })
-            else { return }
-            var comments = page.comments
-            if let body { comments[i].body = body } else { comments.remove(at: i) }
-            issue.fields.comment = CommentPage(comments: comments, total: max(0, page.total - (body == nil ? 1 : 0)))
         }
     }
 
@@ -793,6 +784,10 @@ struct IssueDetailView: View {
         editDraft = d.edit
         editMentions = d.editMentions
         editOriginal = d.editOriginal
+        if let summary = d.summary {
+            summaryDraft = summary
+            Drafts.shared.update(target) { $0.summary = nil }
+        }
     }
 
     // MARK: Layout
@@ -1221,7 +1216,7 @@ struct IssueDetailView: View {
                                 get: { t.id == issue.fields.issuetype.id },
                                 set: { on in
                                     if on {
-                                        run {
+                                        optimistic(\.issuetype, t) {
                                             try await $0.editIssue(
                                                 key, fields: ["issuetype": .object(["id": .string(t.id)])])
                                         }
@@ -1487,7 +1482,9 @@ struct IssueDetailView: View {
                         Button("Delete", systemImage: "trash", role: .destructive) {
                             // The bytes first, so the Bin can upload them again.
                             let account = target.accountID
-                            run(ordered: false) { c in
+                            change(
+                                \.fields.attachment, a.id, ordered: false, { $0.removeAll { $0.id == a.id } }
+                            ) { c in
                                 let data = try await c.data(for: a.content)
                                 try await c.deleteAttachment(id: a.id)
                                 await Bin.shared.put(
@@ -1588,7 +1585,9 @@ struct IssueDetailView: View {
                                     // when its side of the link carries the outward wording.
                                     let account = target.accountID
                                     let (from, to) = link.outwardIssue != nil ? (key, o.key) : (o.key, key)
-                                    run {
+                                    change(
+                                        \.fields.issuelinks, link.id, { $0.removeAll { $0.id == link.id } }
+                                    ) {
                                         try await $0.deleteLink(id: link.id)
                                         await Bin.shared.put(
                                             .link(type: link.type.name, from: from, to: to), account: account, key: key)
@@ -1660,7 +1659,7 @@ struct IssueDetailView: View {
             if w.author?.accountId == jira?.me?.accountId {
                 DeleteButton(help: "Delete work log") {
                     let account = target.accountID
-                    run {
+                    change(\.logs, w.id, { $0.removeAll { $0.id == w.id } }) {
                         try await $0.deleteWorklog(key, id: w.id)
                         await Bin.shared.put(
                             .worklog(seconds: w.timeSpentSeconds, comment: w.comment, started: w.started),
@@ -2102,10 +2101,32 @@ struct IssueDetailView: View {
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard live, let issue = store.issue, let jira else { return Task { false } }
-        let finish = jira.writes.stage(issue, field, value)
-        store.issue?[keyPath: field] = value
-        session.announce([target], change: { $0[keyPath: field] = value })
+        return show({ $0[keyPath: field] = value }, jira.writes.stage(issue, field, value), op)
+    }
+
+    /// As `set`, for one comment, link, file or work log, by its id.
+    @discardableResult
+    private func change<E: Identifiable>(
+        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true,
+        _ edit: @escaping (inout [E]) -> Void, _ op: @escaping @Sendable (JiraClient) async throws -> Void
+    ) -> Task<Bool, Never> {
+        guard live, let issue = store.issue, let jira else { return Task { false } }
+        let (apply, finish) = jira.writes.stage(issue, list, id, edit)
+        return show(apply, finish, ordered: ordered, op)
+    }
+
+    /// Shows a staged edit on every copy of the issue at once, and takes it back where Jira refuses it.
+    private func show(
+        _ patch: @escaping IssueWrites.Patch, _ finish: @escaping (Bool) -> IssueWrites.Patch?, ordered: Bool = true,
+        _ op: @escaping @Sendable (JiraClient) async throws -> Void
+    ) -> Task<Bool, Never> {
+        if var issue = store.issue {
+            patch(&issue)
+            store.issue = issue
+        }
+        session.announce([target], change: patch)
         return run(
+            ordered: ordered,
             finish: { ok in
                 guard let rollback = finish(ok) else { return }
                 if store.displayed == target, var issue = store.issue {
@@ -2215,10 +2236,11 @@ struct IssueDetailView: View {
         Task {
             // Reopened only where it was written: the store knows which issue the page is on now, `self.key` (this
             // copy of the view's) only which it was on.
-            if !(await write.value), store.key == key, store.account == target.accountID,
-                summaryDraft == nil, summarySession == session
-            {
-                summaryDraft = draft
+            guard !(await write.value) else { return }
+            if store.key == key, store.account == target.accountID, !store.paused {
+                if summaryDraft == nil, summarySession == session { summaryDraft = draft }
+            } else {
+                Drafts.shared.update(target) { $0.summary = draft }
             }
         }
     }
@@ -2227,18 +2249,22 @@ struct IssueDetailView: View {
     /// instead of dropping it. Empty or too long is dropped: there is no page left to complain on.
     private func commitSummary(of old: IssueTarget) {
         // The old issue's own account: the page may have moved to an issue of another one.
-        guard let state = session.state(old.accountID),
+        guard let state = session.state(old.accountID), let issue = store.issue, issue.key == old.key,
             let draft = summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty,
-            draft.utf16.count <= 255, draft != store.issue?.fields.summary
+            draft.utf16.count <= 255, draft != issue.fields.summary
         else { return }
         let key = old.key
-        let id = store.issue?.id
+        let finish = state.writes.stage(issue, \.fields.summary, draft)
+        session.announce([old]) { $0.fields.summary = draft }
         _ = state.writes.enqueue([key]) {
             do {
                 try await state.client.editIssue(key, fields: ["summary": .string(draft)])
-                state.writes.committed(key, id: id)
+                state.writes.committed(key, id: issue.id)
+                _ = finish(true)
                 session.touched(key)
             } catch {
+                if let undo = finish(false) { session.announce([old], change: undo) }
+                Drafts.shared.update(old) { $0.summary = draft }
                 if !error.isCancelled { store.refused(old, error) }
             }
         }
@@ -2297,10 +2323,10 @@ struct IssueDetailView: View {
         let doc = ADFNode.document(markdown: draft, mentions: descriptionMentions)
         guard let value = try? JSONValue(doc) else { return }
         let (t, mentions, original) = (target, descriptionMentions, descriptionOriginal)
+        // Here, not in the task: the editor closed in this frame, over the text from before the edit.
+        let write = optimistic(\.description, doc) { try await $0.editIssue(key, fields: ["description": value]) }
         Task {
-            let saved = await optimistic(\.description, doc) {
-                try await $0.editIssue(key, fields: ["description": value])
-            }.value
+            let saved = await write.value
             // Back in its issue's editor, kept on disk, as the page may show another issue by now. One opened there
             // since keeps its text; the closed one's stash may not have caught up and still hold this very draft.
             let open = Drafts.shared[t].description
@@ -2365,9 +2391,8 @@ struct IssueDetailView: View {
     private func deleteComment(_ c: Comment) {
         if c.id == replyingTo { replyingTo = nil }  // its thread may go with it
         let account = target.accountID
-        run {
+        change(\.thread, c.id, { $0.removeAll { $0.id == c.id } }) {
             try await $0.deleteComment(key, id: c.id)
-            await store.edited(c.id, body: nil, on: target)
             await Bin.shared.put(.comment(c.body), account: account, key: key)
         }
     }
@@ -2378,11 +2403,12 @@ struct IssueDetailView: View {
         guard editDraft != editOriginal else { return }
         let doc = ADFNode.document(markdown: editDraft, mentions: editMentions)
         let (t, draft, mentions, original) = (target, editDraft, editMentions, editOriginal)
+        // Here, not in the task: the editor closed in this frame, over the text from before the edit.
+        let write = change(
+            \.thread, c.id, { all in all.indices.filter { all[$0].id == c.id }.forEach { all[$0].body = doc } }
+        ) { try await $0.updateComment(key, id: c.id, body: doc) }
         Task {
-            let saved = await run { client in
-                try await client.updateComment(key, id: c.id, body: doc)
-                await store.edited(c.id, body: doc, on: t)
-            }.value
+            let saved = await write.value
             // As a failed description save: an editor opened there since keeps its text.
             let open = Drafts.shared[t]
             guard !saved, open.editingComment == nil || open.edit == draft else { return }

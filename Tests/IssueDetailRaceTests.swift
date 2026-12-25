@@ -157,11 +157,53 @@ extension IssueDetailRaceTests {
         s.receive(c, on: target)
         XCTAssertEqual(s.issue?.fields.comment?.total, 1)
         XCTAssertEqual(s.issue?.fields.comment?.comments, [c])
-        s.edited(c.id, body: .document(markdown: "Two"), on: target)
-        s.edited(c.id, body: nil, on: twin)
-        XCTAssertEqual(s.issue?.fields.comment?.comments.first?.body, .document(markdown: "Two"))
-        s.edited(c.id, body: nil, on: target)
-        XCTAssertEqual(s.issue?.fields.comment?.total, 0)
+    }
+
+    /// Two deletions and an edit at once: each shows at once, and the ones Jira refuses come back alone, in place.
+    @MainActor func testRefusedDeletesAndEditsComeBackAloneAndInPlace() throws {
+        func comment(_ n: Int) -> Comment {
+            let at = Date(timeIntervalSinceReferenceDate: Double(n))
+            return Comment(
+                id: "\(n)", author: nil, body: .document(markdown: "\(n)"), created: at, updated: at, parentId: nil)
+        }
+        for refused in [[1, 2], [2, 1], [1], [2], []] {
+            let writes = IssueWrites()
+            var issue = try XCTUnwrap(store().issue)
+            issue.fields.comment = CommentPage(comments: (1...4).map(comment), total: 4)
+            let jira = issue
+            var finishes: [Int: (Bool) -> IssueWrites.Patch?] = [:]
+            for n in [1, 2] {
+                let (apply, finish) = writes.stage(issue, \.thread, "\(n)") { $0.removeAll { $0.id == "\(n)" } }
+                finishes[n] = finish
+                apply(&issue)
+            }
+            let edit = writes.stage(issue, \.thread, "4") { $0[$0.count - 1].body = .document(markdown: "new") }
+            edit.apply(&issue)
+            XCTAssertEqual(issue.thread?.map(\.id), ["3", "4"])
+            XCTAssertEqual(issue.fields.comment?.total, 2)
+            // Jira's copy from before the writes, landing meanwhile, does not undo them.
+            var late = jira
+            writes.overlay(&late)
+            XCTAssertEqual(late, issue)
+            for n in refused { finishes[n]?(false)?(&issue) }
+            for n in [1, 2] where !refused.contains(n) { XCTAssertNil(finishes[n]?(true)) }
+            edit.finish(false)?(&issue)
+            XCTAssertEqual(issue.thread?.map(\.id), (refused.sorted() + [3, 4]).map(String.init))
+            XCTAssertEqual(issue.fields.comment?.total, refused.count + 2)
+            XCTAssertEqual(issue.thread?.last, comment(4))
+            XCTAssertFalse(writes.hasEdits(issue.key))
+        }
+    }
+
+    /// A list row has no thread, links or files: an edit of one reaches it as nothing, not as an empty list.
+    @MainActor func testAnEditToAThreadLeavesARowWithoutOneAlone() throws {
+        let writes = IssueWrites()
+        var row = try XCTUnwrap(store().issue)
+        let before = row
+        let (apply, finish) = writes.stage(row, \.thread, "1") { $0.removeAll() }
+        apply(&row)
+        finish(false)?(&row)
+        XCTAssertEqual(row, before)
     }
 }
 
