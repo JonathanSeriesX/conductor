@@ -423,31 +423,44 @@ final class WriteQueueRaceTests: XCTestCase {
         }
     }
 
-    /// A comment sent, then ↓ before Jira's receipt; ↑ back. The receipt (CON-330) is on the thread at once, as it is
-    /// when the page stayed: it was dropped while the page showed another issue, so the thread came back without it
-    /// until the page's own fetch, and here, with no network, never.
-    @MainActor func testACommentReceiptThatLandedWhileThePageWasAwayIsThereOnReturn() async throws {
-        let state = account()
-        let a = IssueTarget(accountID: state.id, key: "WQ-41")
-        let b = IssueTarget(accountID: state.id, key: "WQ-42")
-        let store = try page(a)
-        let gate = WriteGate()
-        let c = Comment(
-            id: "9", author: nil, body: .document(markdown: "Sent"), created: .now, updated: .now, parentId: nil)
-        // As `postComment`: the receipt goes to the store inside the write.
-        let post = store.perform(state, key: a.key, refresh: {}) { _ in
-            await gate.wait()
-            await store.receive(c, on: a)
+    /// A comment sent, then ↓ before Jira's receipt; ↑ back: it is on the thread, as Jira's own once that came, and
+    /// gone if Jira refused it. With no network nothing but memory can say so.
+    @MainActor func testACommentSentBeforeLeavingThePageIsThereOnReturn() async throws {
+        for refused in [false, true] {
+            let state = account()
+            let a = IssueTarget(accountID: state.id, key: refused ? "WQ-43" : "WQ-41")
+            let b = IssueTarget(accountID: state.id, key: "WQ-42")
+            let store = try page(a)
+            let gate = WriteGate()
+            let sent = SentComment(.document(markdown: "Sent"), parent: nil, author: me, among: [])
+            let real = Comment(
+                id: "9", author: me, body: .document(markdown: "Sent"), created: .now, updated: .now, parentId: nil)
+            // As the page's `change`.
+            let (apply, finish) = state.writes.stage(try XCTUnwrap(store.issue), \.thread, sent.draft.id) {
+                sent.show(in: &$0)
+            }
+            if var issue = store.issue {
+                apply(&issue)
+                store.issue = issue
+            }
+            let post = store.perform(state, key: a.key, finish: { _ = finish($0) }, refresh: {}) { _ in
+                await gate.wait()
+                if refused { throw URLError(.notConnectedToInternet) }
+                await MainActor.run { sent.receipt = real }
+            }
+            await store.load(state, key: b.key, full: false)
+            await store.load(state, key: a.key, full: false)
+            XCTAssertEqual(store.issue?.thread?.map(\.id), [sent.draft.id], "gone while still on its way")
+            await store.load(state, key: b.key, full: false)
+            await gate.open()
+            let ok = await post.value
+            XCTAssertEqual(ok, !refused)
+            XCTAssertNil(store.issue?.thread, "it landed on another issue's page")
+            await store.load(state, key: a.key, full: false)
+            XCTAssertEqual(store.displayed, a)
+            XCTAssertEqual(store.issue?.thread, refused ? [] : [real])
+            XCTAssertEqual(store.issue?.fields.comment?.total, refused ? 0 : 1)
         }
-        await store.load(state, key: b.key, full: false)
-        await gate.open()
-        let ok = await post.value
-        XCTAssertTrue(ok)
-        XCTAssertNil(store.issue?.fields.comment, "the receipt landed on another issue's page")
-        await store.load(state, key: a.key, full: false)
-        XCTAssertEqual(store.displayed, a)
-        XCTAssertEqual(store.issue?.fields.comment?.comments, [c], "the sent comment was missing on return")
-        XCTAssertEqual(store.issue?.fields.comment?.total, 1)
     }
 }
 

@@ -146,17 +146,68 @@ extension IssueDetailRaceTests {
 }
 
 extension IssueDetailRaceTests {
-    @MainActor func testCommentReceiptsUpdateOnceOnTheRightPage() throws {
-        let s = try store()
-        let c = Comment(
-            id: "1", author: nil, body: .document(markdown: "One"), created: .now, updated: .now, parentId: nil)
-        s.issue?.fields.comment = CommentPage(comments: [], total: 0)
-        s.receive(c, on: twin)
-        XCTAssertEqual(s.issue?.fields.comment?.total, 0)
-        s.receive(c, on: target)
-        s.receive(c, on: target)
-        XCTAssertEqual(s.issue?.fields.comment?.total, 1)
-        XCTAssertEqual(s.issue?.fields.comment?.comments, [c])
+    /// A comment sent is on the thread at once, and there once whichever comes first: the POST's answer or a reload.
+    @MainActor func testASentCommentShowsAtOnceAndOnlyOnce() throws {
+        let me = try JSONDecoder().decode(
+            JiraUser.self, from: Data(#"{"accountId":"me","displayName":"Me"}"#.utf8))
+        func jira(_ id: String, _ text: String) -> Comment {
+            Comment(
+                id: id, author: me, body: .document(markdown: text), created: .now, updated: .now, parentId: nil)
+        }
+        let old = jira("1", "Same words")
+        let writes = IssueWrites()
+        var before = try XCTUnwrap(store().issue)
+        before.fields.comment = CommentPage(comments: [old], total: 1)
+        var after = before
+        let real = jira("2", "Same words")
+        after.fields.comment = CommentPage(comments: [old, real], total: 2)
+
+        let sent = SentComment(.document(markdown: "Same words"), parent: nil, author: me, among: [old])
+        let (apply, finish) = writes.stage(before, \.thread, sent.draft.id) { sent.show(in: &$0) }
+        func shown(_ issue: Issue) -> [String]? {
+            var issue = issue
+            writes.overlay(&issue)
+            XCTAssertEqual(issue.fields.comment?.total, issue.thread?.count)
+            return issue.thread?.map(\.id)
+        }
+        var page = before
+        apply(&page)
+        XCTAssertEqual(page.thread?.map(\.id), ["1", sent.draft.id])
+        XCTAssertTrue(Comment.isPending(sent.draft.id))
+        XCTAssertEqual(shown(page), ["1", sent.draft.id], "shown again over itself")
+        XCTAssertEqual(shown(after), ["1", "2"], "a reload had it before the POST's answer")
+        sent.receipt = real
+        for copy in [before, page, after] { XCTAssertEqual(shown(copy), ["1", "2"]) }
+        XCTAssertNil(finish(true))
+        apply(&page)
+        XCTAssertEqual(page.thread, [old, real])
+
+        let refused = SentComment(.document(markdown: "No"), parent: nil, author: me, among: [old, real])
+        let second = writes.stage(page, \.thread, refused.draft.id) { refused.show(in: &$0) }
+        second.apply(&page)
+        XCTAssertEqual(page.thread?.count, 3)
+        second.finish(false)?(&page)
+        XCTAssertEqual(page.thread, [old, real])
+        XCTAssertEqual(page.fields.comment?.total, 2)
+    }
+
+    /// The box empties as the comment goes, its text on disk meanwhile; refused, it comes back above what was typed.
+    @MainActor func testARefusedCommentGoesBackInTheBox() {
+        let drafts = Drafts.shared
+        defer { drafts.update(target) { $0 = IssueDraft() } }
+        for (ok, typed, left) in [
+            (true, nil, ""), (false, nil, "Sent"), (true, "More", "More"), (false, "More", "Sent\n\nMore"),
+        ] {
+            drafts.update(target) { $0.comment = "Sent" }
+            drafts.send(target)
+            XCTAssertEqual(drafts.sending[target], "Sent")
+            XCTAssertEqual(drafts[target].comment, "Sent")
+            if let typed { drafts.update(target) { $0.comment = typed } }
+            drafts.sent(target, ok: ok, mentions: ["Ann": "1"])
+            XCTAssertNil(drafts.sending[target])
+            XCTAssertEqual(drafts[target].comment, left)
+            if !ok { XCTAssertEqual(drafts[target].commentMentions["Ann"], "1") }
+        }
     }
 
     /// Two deletions and an edit at once: each shows at once, and the ones Jira refuses come back alone, in place.

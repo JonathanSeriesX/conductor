@@ -388,25 +388,6 @@ final class IssueDetailStore {
         }
     }
 
-    /// Keep confirmed thread changes in the open page and in the copy a back step will take.
-    private func patchThread(_ target: IssueTarget, _ change: (inout Issue) -> Void) {
-        Self.patchRecent(target, change)
-        if displayed == target, var copy = issue {
-            change(&copy)
-            issue = copy
-        }
-    }
-
-    /// Use the POST receipt immediately, even when a long thread will take several requests to reload.
-    func receive(_ comment: Comment, on target: IssueTarget) {
-        patchThread(target) { issue in
-            guard let page = issue.fields.comment, page.total == page.comments.count,
-                !page.comments.contains(where: { $0.id == comment.id })
-            else { return }
-            issue.fields.comment = CommentPage(comments: page.comments + [comment], total: page.total + 1)
-        }
-    }
-
     /// Takes a change announced from elsewhere (a card moved on a board) before this page's own reload.
     func apply(_ c: Session.IssueChange) {
         guard let displayed, c.targets.contains(displayed) else { return }
@@ -1790,13 +1771,20 @@ struct IssueDetailView: View {
         return img
     }
 
-    private func postComment(_ doc: ADFNode, parent: String? = nil) async -> Bool {
-        let target = target
-        let store = store
-        return await run { client in
-            guard let comment = try await client.addComment(target.key, body: doc, parentId: parent) else { return }
-            await store.receive(comment, on: target)
-        }.value
+    private func postComment(_ doc: ADFNode, parent: String? = nil) -> Task<Bool, Never> {
+        let (target, session) = (target, session)
+        let sent = SentComment(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
+        return change(\.thread, sent.draft.id, { sent.show(in: &$0) }) { client in
+            let receipt = try await client.addComment(target.key, body: doc, parentId: parent)
+            await MainActor.run {
+                sent.receipt = receipt
+                session.announce([target]) { issue in
+                    guard var thread = issue.thread else { return }
+                    sent.show(in: &thread)
+                    issue.thread = thread
+                }
+            }
+        }
     }
 
     private func commentComposer() -> some View {
@@ -1804,7 +1792,7 @@ struct IssueDetailView: View {
             target: target, disabled: !live || editingCommentID != nil, focusRequest: commentRequest,
             uploadImage: uploadPasted, focus: $commentFocused
         ) { doc in
-            await postComment(doc)
+            postComment(doc)
         }
         .id(ObjectIdentifier(store))  // reads its draft afresh: written elsewhere since, for the same issue
         .pageTarget(PageTarget.composer, in: pageReveal)
@@ -2347,7 +2335,7 @@ struct IssueDetailView: View {
     }
 
     private func beginCommentEdit(_ c: Comment) {
-        guard live else { return }
+        guard live, !Comment.isPending(c.id) else { return }
         var mentions: [String: String] = [:]
         editDraft = c.body.markdown(mentions: &mentions)
         editOriginal = editDraft
@@ -2363,6 +2351,7 @@ struct IssueDetailView: View {
 
     /// Opens the reply composer under a thread, closing the comment editor; another thread starts a new draft.
     private func beginReply(_ root: String) {
+        guard !Comment.isPending(root) else { return }
         editingCommentID = nil
         if replyingTo != root { (replyDraft, replyMentions) = ("", [:]) }
         replyingTo = root
@@ -2373,22 +2362,34 @@ struct IssueDetailView: View {
         returnKeyboard()
     }
 
-    /// Closes once Jira has the reply; a failed post keeps the text.
+    /// Closes at once, the reply in its thread; one Jira refuses comes back in the composer, above anything typed since.
     private func postReply(_ root: String) {
         let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard live, !body.isEmpty, sendingReplies.insert(target).inserted else { return }
-        let doc = ADFNode.document(markdown: body, mentions: replyMentions)
-        let sent = replyDraft
+        let (t, text, mentions) = (target, replyDraft, replyMentions)
+        let write = postComment(ADFNode.document(markdown: body, mentions: mentions), parent: root)
+        (replyDraft, replyMentions) = ("", [:])
+        cancelReply()
         Task {
-            defer { sendingReplies.remove(target) }
-            guard await postComment(doc, parent: root), live, replyingTo == root, replyDraft == sent else { return }
-            (replyDraft, replyMentions) = ("", [:])
-            cancelReply()
+            defer { sendingReplies.remove(t) }
+            guard !(await write.value) else { return }
+            if store.key == t.key, store.account == t.accountID, !store.paused {
+                replyDraft = Drafts.joined(text, replyDraft)
+                replyMentions.merge(mentions) { new, _ in new }
+                replyingTo = replyingTo ?? root
+            } else {
+                // The page shows another issue, or its window closed: a reply has no draft on disk, the comment box has.
+                Drafts.shared.update(t) {
+                    $0.comment = Drafts.joined($0.comment, text)
+                    $0.commentMentions.merge(mentions) { new, _ in new }
+                }
+            }
         }
     }
 
     /// Deletes at once; the comment lands in the Bin.
     private func deleteComment(_ c: Comment) {
+        guard !Comment.isPending(c.id) else { return }
         if c.id == replyingTo { replyingTo = nil }  // its thread may go with it
         let account = target.accountID
         change(\.thread, c.id, { $0.removeAll { $0.id == c.id } }) {
@@ -2479,13 +2480,10 @@ struct CommentComposer: View {
     let focusRequest: Int
     let uploadImage: (Data, String) async throws -> URL
     var focus: FocusState<Bool>.Binding
-    /// Posts the comment; true once Jira has it. The draft stays on failure.
-    let send: (ADFNode) async -> Bool
+    /// Shows the comment and posts it; true once Jira has it.
+    let send: (ADFNode) -> Task<Bool, Never>
     @State private var text = ""
     @State private var mentions: [String: String] = [:]
-    /// The issue whose draft the box holds.
-    @State private var loaded: IssueTarget?
-    @State private var sending: Set<IssueTarget> = []
 
     var body: some View {
         Composer(
@@ -2498,16 +2496,18 @@ struct CommentComposer: View {
                     .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .disabled(
                         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
-                            || sending.contains(target)))
+                            || Drafts.shared.sending[target] != nil))
         )
         .onChange(of: focusRequest) { focus.wrappedValue = true }
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
         // swaps its text by hand.
         .onAppear { load(target) }
         .onChange(of: target) { _, new in load(new) }
+        .onChange(of: Drafts.shared.sending[target]) { _, sending in if sending == nil { load(target) } }
         .onChange(of: text) {
             Drafts.shared.update(target) {
-                $0.comment = text
+                // An empty box still has the comment on its way to Jira on disk: the app can quit meanwhile.
+                $0.comment = text.isEmpty ? Drafts.shared.sending[target] ?? "" : text
                 $0.commentMentions = mentions
             }
         }
@@ -2515,29 +2515,21 @@ struct CommentComposer: View {
 
     private func load(_ t: IssueTarget) {
         let d = Drafts.shared[t]
-        (loaded, text, mentions) = (t, d.comment, d.commentMentions)
+        (text, mentions) = d.comment == Drafts.shared.sending[t] ? ("", [:]) : (d.comment, d.commentMentions)
     }
 
     private func post() {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, !disabled, sending.insert(target).inserted else { return }
-        let doc = ADFNode.document(markdown: body, mentions: mentions)
-        let (t, sent) = (target, text)
-        Task {
-            defer { sending.remove(t) }
-            guard await send(doc) else { return }
-            // Only the text sent goes, from its own issue: the box may hold another issue's draft by now, or more.
-            if loaded == t, text == sent {
-                text = ""
-                mentions = [:]
-                if focus.wrappedValue {
-                    focus.wrappedValue = false
-                    NSApp.keyWindow?.focusList()
-                }
-            } else if Drafts.shared[t].comment == sent {
-                Drafts.shared.update(t) { ($0.comment, $0.commentMentions) = ("", [:]) }
-            }
+        guard !body.isEmpty, !disabled, Drafts.shared.sending[target] == nil else { return }
+        let (t, named) = (target, mentions)
+        Drafts.shared.send(t)
+        let write = send(ADFNode.document(markdown: body, mentions: named))
+        (text, mentions) = ("", [:])
+        if focus.wrappedValue {
+            focus.wrappedValue = false
+            NSApp.keyWindow?.focusList()
         }
+        Task { Drafts.shared.sent(t, ok: await write.value, mentions: named) }
     }
 }
 

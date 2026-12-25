@@ -42,6 +42,8 @@ struct CreateDraft: Codable, Equatable, Identifiable {
 @MainActor @Observable
 final class Drafts {
     static let shared = Drafts()
+    /// The comment on its way to Jira, per issue: gone from the box, kept in its draft on disk until Jira has it.
+    private(set) var sending: [IssueTarget: String] = [:]
     private(set) var issues: [IssueTarget: IssueDraft] = Drafts.load("issueDrafts") ?? [:]
     /// Newest first. Not observed: the File menu reads `createTitles`, which changes only when a draft comes, goes
     /// or is renamed. Reading this, the whole menu bar rebuilt itself on every keystroke in a New Issue window.
@@ -80,6 +82,22 @@ final class Drafts {
         issues[target] = d.isEmpty ? nil : d
         issueWriter.save(issues)
     }
+
+    /// The box was emptied into the thread.
+    func send(_ target: IssueTarget) { sending[target] = self[target].comment }
+
+    /// Jira answered. Refused, the text goes back in the box, above anything typed there since.
+    func sent(_ target: IssueTarget, ok: Bool, mentions: [String: String]) {
+        guard let text = sending[target] else { return }
+        update(target) {
+            let typed = $0.comment == text ? "" : $0.comment
+            $0.comment = ok ? typed : Self.joined(text, typed)
+            if !ok { $0.commentMentions.merge(mentions) { new, _ in new } }
+        }
+        sending[target] = nil  // last: the box reads its draft again
+    }
+
+    static func joined(_ a: String, _ b: String) -> String { [a, b].filter { !$0.isEmpty }.joined(separator: "\n\n") }
 
     func set(_ d: CreateDraft) {
         // Publish the replacement once. Removing and reinserting it rebuilt the
