@@ -1,0 +1,99 @@
+import SwiftUI
+import XCTest
+
+@testable import Conductor
+
+/// An issue window is kept once closed, its page and all: what happens in it out of sight.
+@MainActor final class KeptWindowTests: XCTestCase {
+    private var session: Session!
+    private var state: AccountState!
+    private var hint: Data?
+
+    override func setUp() async throws {
+        session = Session()
+        try XCTSkipUnless(session.accounts.isEmpty)
+        hint = UserDefaults.standard.data(forKey: "lastIssueWindows")
+        state = AccountState(account: Account(site: URL(string: "https://kept.invalid")!, email: "e", token: "t"))
+        state.colorName = "blue"  // not dealt one, which is saved
+        session.attach(state)
+    }
+
+    override func tearDown() async throws {
+        guard state != nil else { return }
+        for w in NSApp.windows where w.delegate is IssueWindowController && w.isVisible { w.close() }
+        try await Task.sleep(for: .milliseconds(100))  // their bookkeeping
+        UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
+    }
+
+    /// An issue whose page was shown lately, as by the preview.
+    private func shown(_ key: String, at date: Date = .now) async throws -> IssueTarget {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
+        let d = f.string(from: date)
+        let json =
+            #"{"id":"\#(key)","key":"\#(key)","fields":{"summary":"S","created":"\#(d)","updated":"\#(d)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[{"id":"9","author":{"accountId":"a","displayName":"Someone"},"created":"\#(d)","updated":"\#(d)","body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}}],"total":1}}}"#
+        let target = IssueTarget(accountID: state.id, key: key)
+        let issue = try state.client.decoder.decode(Issue.self, from: Data(json.utf8))
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        let next = Task { await store.load(state, key: "QA-0") }  // leaving it keeps it among the recent pages
+        await next.value
+        XCTAssertNotNil(IssueDetailStore.recentSeed(target, writes: state.writes))
+        return target
+    }
+
+    private func texts(_ v: NSView?) -> [String] {
+        guard let v else { return [] }
+        return ((v as? NSTextField).map { [$0.stringValue] } ?? []) + v.subviews.flatMap(texts)
+    }
+
+    /// What a SwiftUI view draws: its texts are in no view's hands.
+    private func picture(_ v: NSView) throws -> Data {
+        v.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(v.bitmapImageRepForCachingDisplay(in: v.bounds))
+        v.cacheDisplay(in: v.bounds, to: rep)
+        return try XCTUnwrap(rep.tiffRepresentation)
+    }
+
+    /// A page laid out ahead said "1 minute ago" however much later its window came up.
+    func testAPageLaidOutAheadComesUpWithItsAgesAsOfNow() async throws {
+        let made = Date(timeIntervalSinceNow: -116)
+        try XCTSkipUnless(Calendar.current.isDateInToday(made))
+        let target = try await shown("QA-1", at: made)
+        let other = try await shown("QA-2")
+        IssueWindows.open(other)
+        let window = try XCTUnwrap(IssueWindows.window(for: other))
+        await IssueWindows.opening?.value
+        window.close()
+        let c = try XCTUnwrap(window.delegate as? IssueWindowController)
+        XCTAssertTrue(c.prepare(target))
+        let store = c.page.store
+        // The sidebar's Updated, beside the comment in the window itself.
+        let sidebar = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 200, height: 24), styleMask: .borderless, backing: .buffered,
+            defer: false)
+        sidebar.isReleasedWhenClosed = false
+        let updated = NSHostingView(rootView: AgeText(date: made, age: "", store: store))
+        updated.sizingOptions = []  // or it gives the window its own size, and no two pictures compare
+        sidebar.contentView = updated
+        try await Task.sleep(for: .milliseconds(100))
+        let (before, old) = (relativeTime(made), try picture(updated))
+        XCTAssertTrue(texts(window.contentView).contains(before))
+        try await Task.sleep(for: .seconds(121 + made.timeIntervalSinceNow))
+        let now = relativeTime(made)
+        XCTAssertNotEqual(now, before)
+        XCTAssertTrue(texts(window.contentView).contains(before), "the closed page is as it was laid out")
+        XCTAssertEqual(try picture(updated), old)
+
+        IssueWindows.open(target)
+        await IssueWindows.opening?.value
+        XCTAssertTrue(IssueWindows.window(for: target) === window)
+        XCTAssertTrue(c.page.store === store, "the page is the one laid out ahead, not a new one")
+        XCTAssertTrue(texts(window.contentView).contains(now), "\(texts(window.contentView))")
+        XCTAssertFalse(texts(window.contentView).contains(before))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNotEqual(try picture(updated), old)
+    }
+}

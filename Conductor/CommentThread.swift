@@ -34,6 +34,8 @@ struct CommentThread: NSViewRepresentable {
     let loadImage: (URL, Int) async -> NSImage?
     /// Downloads an inline image or file dragged or copied out; Server's has no replies.
     let client: JiraClient?
+    /// The page's, for `shown`, which only the thread follows.
+    let store: IssueDetailStore
 
     func makeNSView(context: Context) -> CommentThreadView { CommentThreadView() }
 
@@ -46,7 +48,7 @@ struct CommentThread: NSViewRepresentable {
         v.client = client
         v.update(
             comments: comments, newestFirst: newestFirst, attachments: attachments, meID: meID, editingID: editingID,
-            replyingTo: replyingTo, editor: editor, replier: replier)
+            replyingTo: replyingTo, editor: editor, replier: replier, opening: store.shown)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView v: CommentThreadView, context: Context) -> CGSize? {
@@ -116,6 +118,7 @@ private struct HostedEditor: View {
     private var shown: [Int: CommentRowView] = [:]
     /// When the rows' ages were last brought up to date (see `update`).
     private var agesAt: CFTimeInterval = 0
+    private var opening = 0
     private var pool: [CommentRowView] = []
     private var editorHost: NSHostingController<AnyView>?
     private var editorHeight: CGFloat = 0
@@ -133,7 +136,7 @@ private struct HostedEditor: View {
     func update(
         comments: [Comment], newestFirst: Bool, attachments: [Attachment], meID: String?, editingID: String?,
         replyingTo: String?, editor: @escaping (Comment, FocusState<Bool>.Binding) -> AnyView,
-        replier: @escaping (String, FocusState<Bool>.Binding) -> AnyView
+        replier: @escaping (String, FocusState<Bool>.Binding) -> AnyView, opening: Int = 0
     ) {
         // Laid out again only for a change here: the page updates the thread on every keystroke in its editors, and
         // each update had the whole page laid out again around it. (The client is the account's and never changes.)
@@ -196,8 +199,8 @@ private struct HostedEditor: View {
         // A row's age ("2 minutes ago") was written as the row was shown, and stood through every refresh of a thread
         // that had not changed (CON-346). Not on every pass: the page updates the thread on each keystroke.
         let now = CACurrentMediaTime()
-        if now - agesAt > 10 {
-            agesAt = now
+        if now - agesAt > 10 || opening != self.opening {
+            (agesAt, self.opening) = (now, opening)
             for row in shown.values { row.refreshAge() }
         }
         guard changed || editorHeight != editorWas else { return }

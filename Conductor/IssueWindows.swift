@@ -5,7 +5,8 @@ import SwiftUI
 /// and glass with it, 200 and 130 ms of the main thread. Here a closed window is kept, and the next issue goes into
 /// it out of sight, so it comes up with its page in its first frame.
 @MainActor enum IssueWindows {
-    static weak var session: Session?
+    /// The windows are its own: another one's go with it (each unit test has one).
+    static weak var session: Session? { didSet { if session !== oldValue { all = [] } } }
     /// Open ones and spares, the oldest first.
     fileprivate static var all: [IssueWindowController] = []
 
@@ -214,7 +215,7 @@ import SwiftUI
 
     /// Lays `target`'s page out in the closed window from what is in memory, asking Jira for nothing, unless it is
     /// there as it would be made now. False when there is no such page yet, or no window with a toolbar for it.
-    @discardableResult fileprivate func prepare(_ target: IssueTarget) -> Bool {
+    @discardableResult func prepare(_ target: IssueTarget) -> Bool {
         guard !isOpen, window.contentViewController != nil, let state = session.state(target.accountID),
             let seed = IssueDetailStore.recentSeed(target, writes: state.writes)
         else { return false }
@@ -240,6 +241,7 @@ import SwiftUI
         // Laid out ahead, and nothing it was made from has changed since (the page, a draft, a folded card): as it is.
         if let prepared, page.target == target, prepared == seed.map(made) {
             page.store.paused = false
+            page.store.shown += 1
             LaunchProbe.mark("issue.asPrepared")
         } else {
             let store = IssueDetailStore(seed: seed)

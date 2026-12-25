@@ -82,6 +82,8 @@ final class IssueDetailStore {
     @ObservationIgnored private(set) var asking: IssueTarget?
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
     var paused = false
+    /// Counts the times the page came on screen as it was laid out ahead: its ages are written anew each time.
+    var shown = 0
     /// What the page's content is, to SwiftUI: a window opened on another issue draws its page anew, as a new window
     /// did. Moved over from the last issue's, some lines of its comments stood a pixel off.
     @ObservationIgnored var content = UUID()
@@ -1392,7 +1394,7 @@ struct IssueDetailView: View {
         }
         if let c = issue.fields.created { field("Created") { Text(c.formatted(date: .abbreviated, time: .shortened)) } }
         if let u = issue.fields.updated {
-            field("Updated") { Text(relativeTime(u)).help(u.formatted()) }
+            field("Updated") { AgeText(date: u, age: relativeTime(u), store: store).help(u.formatted()) }
         }
     }
 
@@ -1709,7 +1711,7 @@ struct IssueDetailView: View {
                     editor: { c, focus in AnyView(commentEditor(c, focus: focus)) },
                     replier: { root, focus in AnyView(replyComposer(root, focus: focus)) },
                     onEdit: beginCommentEdit, onDelete: deleteComment, onReply: beginReply, onPreview: preview,
-                    loadImage: loadImage, client: jira?.client)
+                    loadImage: loadImage, client: jira?.client, store: store)
             }
             if !newestFirst {
                 Divider()
@@ -2571,6 +2573,20 @@ private struct PageLoader: View {
                     Task { await store.load(jira, key: target.key) }
                 }
             }
+    }
+}
+
+/// "3 minutes ago". A view of its own, as `PageLoader` is: a page laid out ahead comes on screen with its ages as of now,
+/// and nothing else of it drawn again.
+struct AgeText: View {
+    let date: Date
+    /// As of the page's last pass: a new one brings the text up to date too.
+    let age: String
+    let store: IssueDetailStore
+
+    var body: some View {
+        let _ = store.shown
+        Text(relativeTime(date))
     }
 }
 
