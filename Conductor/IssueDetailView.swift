@@ -1803,18 +1803,11 @@ struct IssueDetailView: View {
     }
 
     private func postComment(_ doc: ADFNode, parent: String? = nil) -> Task<Bool, Never> {
-        let (target, session) = (target, session)
+        let key = key
         let sent = Sent(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
-        return change(\.thread, sent.draft.id, { sent.show(in: &$0) }) { client in
-            let receipt = try await client.addComment(target.key, body: doc, parentId: parent)
-            await MainActor.run {
-                sent.receipt = receipt
-                session.announce([target]) { issue in
-                    guard var thread = issue.thread else { return }
-                    sent.show(in: &thread)
-                    issue.thread = thread
-                }
-            }
+        let land = landing(sent, in: \.thread)
+        return change(\.thread, sent.draft.id, { sent.show(in: &$0) }) {
+            await land(try await $0.addComment(key, body: doc, parentId: parent))
         }
     }
 
@@ -2134,6 +2127,19 @@ struct IssueDetailView: View {
     ) {
         guard !PendingID.holds(id) else { return }
         change(list, id, ordered: ordered, { $0.removeAll { $0.id == id } }, op)
+    }
+
+    /// Puts Jira's copy in the draft's place, wherever the issue shows.
+    private func landing<E>(_ sent: Sent<E>, in list: WritableKeyPath<Issue, [E]?>) -> @MainActor (E?) -> Void {
+        let (target, session) = (target, session)
+        return { receipt in
+            sent.receipt = receipt
+            session.announce([target]) { issue in
+                guard var all = issue[keyPath: list] else { return }
+                sent.show(in: &all)
+                issue[keyPath: list] = all
+            }
+        }
     }
 
     private func logWork(_ entry: LogWorkView.Entry) {
@@ -2513,14 +2519,27 @@ struct IssueDetailView: View {
     }
 
     private func upload(urls: [URL]) {
-        let files = urls.filter(\.isFileURL)
-        guard !files.isEmpty else { return }
-        run(ordered: false) { client in
-            for url in files {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let data = try Data(contentsOf: url)
-                try await client.uploadAttachment(key, data: data, filename: url.lastPathComponent)
+        upload(urls.filter(\.isFileURL).map { PastedImage(source: .file($0), name: $0.lastPathComponent) })
+    }
+
+    /// Every tile at once, the files one after another. One Jira refuses takes its own tile back; the rest go on.
+    private func upload(_ files: [PastedImage]) {
+        let (key, me) = (key, jira?.me)
+        var before: Task<Bool, Never>?
+        for file in files {
+            let name = file.name
+            let sent = Sent(
+                Attachment(
+                    id: PendingID.new(), filename: name,
+                    mimeType: UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType,
+                    size: file.size, content: URL(filePath: name), thumbnail: nil, created: .now, author: me),
+                among: store.issue?.fields.attachment ?? []
+            ) { $0.filename == name && $0.author?.accountId == me?.accountId }
+            let land = landing(sent, in: \.fields.attachment)
+            before = change(\.fields.attachment, sent.draft.id, ordered: false, { sent.show(in: &$0) }) {
+                [before] client in
+                _ = await before?.value
+                await land(try await client.uploadAttachment(key, data: try await file.bytes(), filename: name).first)
             }
         }
     }
@@ -2532,7 +2551,7 @@ struct IssueDetailView: View {
             return
         }
         guard let image = PastedImage.read() else { return }
-        run(ordered: false) { try await $0.uploadAttachment(key, data: image.bytes(), filename: image.name) }
+        upload([image])
     }
 
     /// For composers: the pasted image becomes an attachment, and the draft links to it.

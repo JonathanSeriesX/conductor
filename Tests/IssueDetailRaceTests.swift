@@ -191,6 +191,31 @@ extension IssueDetailRaceTests {
         XCTAssertEqual(page.fields.comment?.total, 2)
     }
 
+    /// Files on their way have their tiles; the one Jira refuses takes its own back, also from a file of the same name.
+    @MainActor func testARefusedFileTakesBackItsOwnTile() throws {
+        func file(_ id: String, _ name: String) -> Attachment {
+            Attachment(
+                id: id, filename: name, mimeType: nil, size: 1, content: URL(filePath: name), thumbnail: nil,
+                created: .now, author: nil)
+        }
+        let writes = IssueWrites()
+        var page = try XCTUnwrap(store().issue)
+        page.fields.attachment = [file("1", "a.txt")]
+        let sent = ["a.txt", "b.txt"].map { name in
+            Sent(file(PendingID.new(), name), among: page.fields.attachment ?? []) { $0.filename == name }
+        }
+        let edits = sent.map { s in writes.stage(page, \.fields.attachment, s.draft.id) { s.show(in: &$0) } }
+        for e in edits { e.apply(&page) }
+        XCTAssertEqual(page.fields.attachment?.map(\.id), ["1"] + sent.map(\.draft.id))
+        sent[0].receipt = file("2", "a.txt")
+        edits[0].apply(&page)
+        XCTAssertNil(edits[0].finish(true))
+        XCTAssertEqual(page.fields.attachment?.map(\.id), ["1", sent[1].draft.id, "2"])
+        edits[1].finish(false)?(&page)
+        XCTAssertEqual(page.fields.attachment?.map(\.id), ["1", "2"])
+        XCTAssertFalse(writes.hasEdits(page.key))
+    }
+
     /// The box empties as the comment goes, its text on disk meanwhile; refused, it comes back above what was typed.
     @MainActor func testARefusedCommentGoesBackInTheBox() {
         let drafts = Drafts.shared

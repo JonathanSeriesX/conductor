@@ -355,8 +355,7 @@ struct Composer: View {
         return true
     }
 
-    private func pasteImage(_ image: PastedImage, _ upload: @escaping (Data, String) async throws -> URL)
-    {
+    private func pasteImage(_ image: PastedImage, _ upload: @escaping (Data, String) async throws -> URL) {
         uploads += 1
         error = nil
         Task {
@@ -410,20 +409,34 @@ struct PastedImage: Sendable {
         if let png = pb.data(forType: .png) {
             source = .png(png)
         } else if let tiff = pb.data(forType: .tiff)
-            ?? (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first?.tiffRepresentation {
+            ?? (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first?.tiffRepresentation
+        {
             source = .tiff(tiff)
-        } else { return nil }
+        } else {
+            return nil
+        }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         return PastedImage(source: source, name: String(localized: "Pasted image \(f.string(from: .now)).png"))
     }
 
+    /// Of the bytes in hand, for a tile until the upload answers; a TIFF's before it becomes a PNG.
+    var size: Int {
+        switch source {
+        case .file(let url): (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        case .png(let data), .tiff(let data): data.count
+        }
+    }
+
     func bytes() async throws -> Data {
         if case .png(let data) = source { return data }
         return try await Task.detached(priority: .userInitiated) { [source] in
             switch source {
-            case .file(let url): return try Data(contentsOf: url)
+            case .file(let url):
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                return try Data(contentsOf: url)
             case .png(let data): return data
             case .tiff(let data):
                 guard let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
