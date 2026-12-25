@@ -883,7 +883,8 @@ final class Session {
                 let waiting = self?.pendingOpens ?? []
                 self?.pendingOpens = nil
                 for t in waiting { IssueWindows.open(t, activate: true) }
-                IssueWindows.keepSpare()
+                // Not beside a restored issue window: made at once, the spare one held up its page by some 70 ms.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { IssueWindows.keepSpare() }
             }
         }
         LaunchProbe.once("session.ready")
