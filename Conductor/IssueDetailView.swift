@@ -810,21 +810,25 @@ struct IssueDetailView: View {
                             .pageTarget(PageTarget.fields, in: pageReveal)
                             commentsCard(issue)
                             metadata { fields(issue) }
+                            moreFields(issue, columns: 2)
                         } else {
                             HStack(alignment: .top, spacing: 16) {
                                 VStack(alignment: .leading, spacing: 16) {
                                     cards(issue)
                                     commentsCard(issue)
                                 }
-                                GlassCard {
-                                    VStack(alignment: .leading, spacing: 14) {
-                                        statusField(issue)
-                                        priorityField(issue)
-                                        assigneeField(issue)
-                                        reporterField(issue)
-                                        fields(issue)
+                                VStack(alignment: .leading, spacing: 16) {
+                                    GlassCard {
+                                        VStack(alignment: .leading, spacing: 14) {
+                                            statusField(issue)
+                                            priorityField(issue)
+                                            assigneeField(issue)
+                                            reporterField(issue)
+                                            fields(issue)
+                                        }
+                                        .font(.callout)
                                     }
-                                    .font(.callout)
+                                    moreFields(issue, columns: 1)
                                 }
                                 .frame(width: 250)
                             }
@@ -1101,6 +1105,18 @@ struct IssueDetailView: View {
                 alignment: .leading, spacing: 14
             ) { fields() }
             .font(.callout)
+        }
+    }
+
+    @ViewBuilder private func moreFields(_ issue: Issue, columns: Int) -> some View {
+        if !store.moreFields.isEmpty {
+            MoreFieldsCard(fields: store.moreFields, columns: columns) { doc in
+                DescriptionText(
+                    node: doc, attachments: issue.fields.attachment ?? [], loadImage: loadImage, onPreview: preview,
+                    client: jira?.client, toggleTask: nil
+                )
+                .padding(.horizontal, -TextLayout.pad)
+            }
         }
     }
 

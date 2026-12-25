@@ -567,7 +567,12 @@ func issues(_ n: Int, more: Bool = false) -> String {
 @MainActor func field<V: View>(_ name: LocalizedStringKey, hint: String? = nil, @ViewBuilder _ value: () -> V)
     -> some View
 {
-    let caption = Text(name).textCase(.uppercase).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+    field(Text(name), hint: hint, value)
+}
+
+/// The same under a name that is not the app's to translate.
+@MainActor func field<V: View>(_ name: Text, hint: String? = nil, @ViewBuilder _ value: () -> V) -> some View {
+    let caption = name.textCase(.uppercase).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
     return VStack(alignment: .leading, spacing: 4) {
         // "ASSIGNEE • A to assign to…" on one line where it fits; in a narrow column the hint takes a line of its own
         // rather than breaking mid-phrase.

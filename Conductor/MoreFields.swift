@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// A custom field with a value on this issue that the page has no place of its own for.
 struct MoreField: Codable, Hashable, Sendable, Identifiable {
@@ -113,6 +113,52 @@ extension MoreField.Value {
             }
             return o.filter { !$0.key.hasPrefix("_") && !["self", "id", "iconUrl", "avatarUrls"].contains($0.key) }
                 .sorted { $0.key < $1.key }.flatMap { texts($0.value) }
+        }
+    }
+}
+
+/// The issue's other filled fields, read-only, in the look of the sidebar above it. The preview, which has the
+/// sidebar's fields in two columns, has these so too.
+struct MoreFieldsCard<Rich: View>: View {
+    let fields: [MoreField]
+    let columns: Int
+    /// The page's own view of a document: it knows the issue's files.
+    @ViewBuilder let rich: (ADFNode) -> Rich
+
+    var body: some View {
+        GlassCard(title: "More Fields") {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: columns),
+                alignment: .leading, spacing: 14
+            ) {
+                ForEach(fields) { f in field(Text(verbatim: f.name)) { value(f.value) } }
+            }
+            .font(.callout)
+        }
+    }
+
+    @ViewBuilder private func value(_ value: MoreField.Value) -> some View {
+        switch value {
+        case .text(let all): Text(verbatim: all.formatted(.list(type: .and, width: .narrow)))
+        case .number(let n): Text(verbatim: n.formatted())
+        case .day(let day):
+            Text(verbatim: DueDate.parse(day)?.formatted(date: .abbreviated, time: .omitted) ?? day)
+        case .time(let date): Text(verbatim: date.formatted(date: .abbreviated, time: .shortened))
+        case .people(let users):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(users) { u in
+                    HStack(spacing: 6) {
+                        Avatar(user: u, size: 20).accessibilityHidden(true)  // the text beside it says the same
+                        Text(verbatim: u.displayName)
+                    }
+                }
+            }
+        case .link(let url):
+            Link(destination: url) {
+                Text(verbatim: url.absoluteString).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+            }
+            .help(Text(verbatim: url.absoluteString))
+        case .rich(let doc): rich(doc)
         }
     }
 }
