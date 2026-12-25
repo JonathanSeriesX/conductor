@@ -4,14 +4,19 @@ import XCTest
 
 @testable import Conductor
 
-/// Answers the Agile board endpoints of race.atlassian.net from memory, board N's configuration after N tenths of a
-/// second, so a test decides which of two picks answers first. A board's issues are R-1, R-2 and R-3 of status 1; a
-/// rank is kept as sent, and a rank of R-3 refused. Board 2 draws them against their rank.
+/// Answers the board endpoints of race.atlassian.net, and of the Jira Server race.invalid, from memory, board N's
+/// configuration after N tenths of a second, so a test decides which of two picks answers first. A board's issues are
+/// R-1, R-2 and R-3 of status 1, board 4's R-1 to R-250; a rank is kept as sent, and a rank of R-3 refused. Board 2
+/// draws them against their rank.
 final class BoardStub: URLProtocol {
     /// Each rank asked for: its method, path and body.
     static let ranks = Mutex<[String]>([])
+    /// Each page of cards asked for: its path, and its query but for the fields.
+    static let pages = Mutex<[String]>([])
 
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "race.atlassian.net" }
+    override class func canInit(with request: URLRequest) -> Bool {
+        ["race.atlassian.net", "race.invalid"].contains(request.url?.host())
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
@@ -37,11 +42,32 @@ final class BoardStub: URLProtocol {
             body =
                 #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]},"ranking":{"rankCustomFieldId":7}}"#
         case "quickfilter": body = #"{"values":[]}"#
-        default:
-            let cards = (1...3).map {
+        case "issue":
+            // Cloud pages by token, 120 cards at most here whatever is asked, and no longer answers under /agile/;
+            // Server pages by offset and counts.
+            let cloud = url.host() == "race.atlassian.net"
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.filter {
+                $0.name != "fields"
+            }
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            Self.pages.withLock {
+                $0.append("\(url.path()) " + query.map { "\($0.name)=\($0.value!)" }.sorted().joined(separator: "&"))
+            }
+            if cloud == (parts[2] == "agile") { status = 410 }
+            let total = id == 4 ? 250 : 3
+            let start = Int(value(cloud ? "nextPageToken" : "startAt")?.dropFirst(cloud ? 1 : 0) ?? "0")!
+            let end = min(total, start + min(Int(value("maxResults")!)!, 120))
+            let paging =
+                cloud
+                ? end < total ? #""isLast":false,"nextPageToken":"t\#(end)""# : #""isLast":true"#
+                : #""total":\#(total),"startAt":\#(start),"maxResults":100"#
+            let cards = (start + 1..<end + 1).map {
                 #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : $0):"}}"#
             }
-            body = #"{"issues":[\#(cards.joined(separator: ","))],"total":3,"startAt":0,"maxResults":100}"#
+            body = #"{"issues":[\#(cards.joined(separator: ","))],\#(paging)}"#
+        default:
+            status = 404
+            body = "{}"
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         nonisolated(unsafe) let me = self
@@ -124,6 +150,49 @@ final class MetaRaceTests: XCTestCase {
         await b.value
         XCTAssertEqual(store.config?.columnConfig.columns.first?.name, "Board 5")
         XCTAssertFalse(store.isLoading)
+    }
+
+    /// CON-348: Cloud's cards come from the calls that replace the Agile ones it retires, page by page on the last
+    /// one's token. A refresh behind cards asks for a large page at once; every page names the issues just written.
+    @MainActor func testACloudBoardPagesByToken() async throws {
+        let store = BoardStore()
+        store.board = Board(id: 4, name: "4", type: "kanban")
+        BoardStub.pages.withLock { $0 = [] }
+        for _ in 0..<2 {
+            await store.loadIssues(client)
+            XCTAssertNil(store.error)
+            XCTAssertEqual(store.issues.map(\.key), (1...250).map { "R-\($0)" })
+            XCTAssertFalse(store.truncated)
+        }
+        let first = try await client.boardIssues(4, sprint: 8, jql: "a = b", written: ["9"])
+        _ = try await client.boardIssues(4, sprint: 8, jql: "a = b", nextPageToken: first.nextPageToken)
+        let board = "/rest/software/1.0/board/4"
+        XCTAssertEqual(
+            BoardStub.pages.withLock { $0 },
+            [
+                "\(board)/issue maxResults=100",
+                "\(board)/issue maxResults=1000&nextPageToken=t100",
+                "\(board)/issue maxResults=1000&nextPageToken=t220",
+                "\(board)/issue maxResults=1000",
+                "\(board)/issue maxResults=1000&nextPageToken=t120",
+                "\(board)/issue maxResults=1000&nextPageToken=t240",
+                "\(board)/sprint/8/issue jql=a = b&maxResults=100&reconcileIssues=9",
+                "\(board)/sprint/8/issue jql=a = b&maxResults=100&nextPageToken=t100&reconcileIssues=9",
+            ])
+    }
+
+    /// A Server has only the Agile calls, which count: a board's pages after the first go out together by offset and land
+    /// in Jira's order, each asked once.
+    @MainActor func testAServerBoardPagesByOffset() async {
+        let server = JiraClient(account: Account(site: URL(string: "https://race.invalid")!, email: "", token: "t"))
+        let store = BoardStore()
+        store.board = Board(id: 4, name: "4", type: "kanban")
+        BoardStub.pages.withLock { $0 = [] }
+        await store.loadIssues(server)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.issues.map(\.key), (1...250).map { "R-\($0)" })
+        let path = "/rest/agile/1.0/board/4/issue maxResults=100&startAt="
+        XCTAssertEqual(BoardStub.pages.withLock { $0 }.sorted(), ["\(path)0", "\(path)100", "\(path)200"])
     }
 
     /// CON-298: a card dropped between two others is there at once, is ranked there in Jira and stays there over a

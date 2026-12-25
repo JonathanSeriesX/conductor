@@ -204,41 +204,60 @@ final class BoardStore {
         truncated = false
         let (id, sprintID, filter) = (board.id, sprint?.id, jql.isEmpty ? nil : jql)
         do {
-            let first = try await client.boardIssues(id, sprint: sprintID, jql: filter, startAt: 0)
+            // The first page lands at once only while the board is empty; a refresh behind cards already on screen
+            // would otherwise shrink the board to its first page and grow it back. Another board's cards go at once.
+            let empty = issues.isEmpty || cardsBoard != id
+            let first = try await client.boardIssues(
+                id, sprint: sprintID, jql: filter, maxResults: empty || client.account.isServer ? 100 : 1000,
+                written: state?.writes.recent ?? [])
             guard gen == generation else { return }
             all = first.issues
             warmImages(all)
-            // The first page lands at once only while the board is empty; a refresh behind cards already on screen
-            // would otherwise shrink the board to its first page and grow it back. Another board's cards go at once.
-            if issues.isEmpty || cardsBoard != id {
+            if empty {
                 issues = state?.writes.reconcile(all, since: versions, current: issues) ?? all
                 cardsBoard = id
             }
-            // The first page says how many there are, so the rest go out four at a time rather than one after
-            // another: a sprint or quick filter picked on a 1,000-card board waited ten round trips for its cards.
             // ponytail: 2,000 cards at most; past that a board wants server-side filtering
-            let size = all.count
-            let starts = size == 0 ? [] : Array(stride(from: size, to: min(first.total, 2000), by: size))
-            for chunk in stride(from: 0, to: starts.count, by: 4) {
-                let pages = try await withThrowingTaskGroup(of: (Int, [Issue]).self) { group in
-                    for start in starts[chunk..<min(chunk + 4, starts.count)] {
-                        group.addTask {
-                            (
-                                start,
-                                try await client.boardIssues(id, sprint: sprintID, jql: filter, startAt: start).issues
-                            )
+            if let total = first.total {
+                // Server says how many there are, so the rest go out four at a time rather than one after another: a
+                // sprint or quick filter picked on a 1,000-card board waited ten round trips for its cards.
+                let size = all.count
+                let starts = size == 0 ? [] : Array(stride(from: size, to: min(total, 2000), by: size))
+                for chunk in stride(from: 0, to: starts.count, by: 4) {
+                    let pages = try await withThrowingTaskGroup(of: (Int, [Issue]).self) { group in
+                        for start in starts[chunk..<min(chunk + 4, starts.count)] {
+                            group.addTask {
+                                (
+                                    start,
+                                    try await client.boardIssues(
+                                        id, sprint: sprintID, jql: filter, nextPageToken: "\(start)"
+                                    ).issues
+                                )
+                            }
                         }
+                        var got: [(Int, [Issue])] = []
+                        for try await page in group { got.append(page) }
+                        return got.sorted { $0.0 < $1.0 }
                     }
-                    var got: [(Int, [Issue])] = []
-                    for try await page in group { got.append(page) }
-                    return got.sorted { $0.0 < $1.0 }
+                    guard gen == generation else { return }
+                    let more = pages.flatMap(\.1)
+                    warmImages(more)
+                    all += more
                 }
-                guard gen == generation else { return }
-                let more = pages.flatMap(\.1)
-                warmImages(more)
-                all += more
+                truncated = all.count >= 2000 && all.count < total
+            } else {
+                // Cloud names only the next page, so the rest come one after another in pages of up to 1,000.
+                var token = first.nextPageToken
+                while let next = token, all.count < 2000 {
+                    let page = try await client.boardIssues(
+                        id, sprint: sprintID, jql: filter, nextPageToken: next, maxResults: min(1000, 2000 - all.count))
+                    guard gen == generation else { return }
+                    warmImages(page.issues)
+                    all += page.issues
+                    token = page.nextPageToken
+                }
+                truncated = token != nil
             }
-            truncated = all.count >= 2000 && all.count < first.total
         } catch {
             // The cards and the snapshot on disk stay as they were; a failed page must not empty them, unless they
             // are another board's.

@@ -598,13 +598,6 @@ struct QuickFilter: Codable, Hashable, Sendable, Identifiable {
 
 struct QuickFilterPage: Codable, Sendable { let values: [QuickFilter] }
 
-struct AgileIssuePage: Codable, Sendable {
-    var issues: [Issue]
-    let total: Int
-    let startAt: Int
-    let maxResults: Int
-}
-
 // MARK: - JQL assist
 
 struct JQLAutocomplete: Codable, Sendable {

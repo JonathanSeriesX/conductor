@@ -6,7 +6,7 @@ import XCTest
 @testable import Conductor
 
 /// Answers paging.atlassian.net from memory: issue P-1 with the newest 100 of its 250 comments, the comment endpoint
-/// 100 a page, and board 7's 250 cards 100 a page; every request's path and `startAt` is kept.
+/// 100 a page, and board 7's 250 cards by token; every request's path and `startAt` is kept.
 final class PagingStub: URLProtocol {
     static let asked = Mutex<[String]>([])
     /// The `fields` each request named, by the path's last component.
@@ -28,6 +28,8 @@ final class PagingStub: URLProtocol {
         let url = request.url!
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let start = query.first { $0.name == "startAt" }?.value.flatMap(Int.init) ?? 0
+        let offset = query.first { $0.name == "nextPageToken" }?.value.flatMap(Int.init) ?? 0
+        let size = query.first { $0.name == "maxResults" }?.value.flatMap(Int.init) ?? 50
         let last = url.lastPathComponent
         Self.asked.withLock { $0.append("\(last) \(start)") }
         if let f = query.first(where: { $0.name == "fields" })?.value { Self.fieldsAsked.withLock { $0[last] = f } }
@@ -44,8 +46,6 @@ final class PagingStub: URLProtocol {
             let jql = query.first { $0.name == "jql" }?.value ?? ""
             if jql.contains("project = LONGLIST") {
                 if jql.contains("updated >=") { return answer(200, #"{"issues":[],"isLast":true}"#) }
-                let offset = query.first { $0.name == "nextPageToken" }?.value.flatMap(Int.init) ?? 0
-                let size = query.first { $0.name == "maxResults" }?.value.flatMap(Int.init) ?? 50
                 let end = min(offset + size, 5076)
                 let keys = query.first { $0.name == "fields" }?.value == "key"
                 let page = (offset..<end).map { i in
@@ -56,7 +56,8 @@ final class PagingStub: URLProtocol {
             }
             let inside = jql.split(separator: "(").last?.split(separator: ")").first ?? ""
             let page = inside.split(separator: ",").map {
-                Self.issue(String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\""))).replacingOccurrences(of: #""summary":"s""#, with: #""summary":"fresh""#)
+                Self.issue(String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\""))).replacingOccurrences(
+                    of: #""summary":"s""#, with: #""summary":"fresh""#)
             }
             let me = Unchecked(value: self)
             let reply = #"{"issues":[\#(page.joined(separator: ","))],"isLast":true}"#
@@ -69,15 +70,18 @@ final class PagingStub: URLProtocol {
             let end = min(start + 40, 250)
             let at = { (n: Int) in String(format: "2026-10-05T%02d:%02d:00.000Z", n / 60, n % 60) }
             let page = (start..<end).map { #"{"id":"\#($0)","created":"\#(at($0))","items":[]}"# }
-            body = #"{"values":[\#(page.joined(separator: ","))],"startAt":\#(start),"maxResults":40,"total":250,"isLast":\#(end >= 250)}"#
+            body =
+                #"{"values":[\#(page.joined(separator: ","))],"startAt":\#(start),"maxResults":40,"total":250,"isLast":\#(end >= 250)}"#
         case "C-1":
             body = Self.issue("C-1")
         case "P-1":
             let newest = (150..<250).map { Self.comment($0 + 1) }.joined(separator: ",")
             body = Self.issue("P-1", comments: #","comment":{"comments":[\#(newest)],"total":250}"#)
         default:  // board 7's cards
-            let page = (start..<min(start + 100, 250)).map { Self.issue("P-\($0 + 1)") }.joined(separator: ",")
-            body = #"{"issues":[\#(page)],"total":250,"startAt":\#(start),"maxResults":100}"#
+            let end = min(offset + size, 250)
+            let page = (offset..<end).map { Self.issue("P-\($0 + 1)") }.joined(separator: ",")
+            let next = end < 250 ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
+            body = #"{"issues":[\#(page)],\#(next)}"#
         }
         answer(200, body)
     }
@@ -142,17 +146,6 @@ final class PagingTests: XCTestCase {
         XCTAssertEqual(
             PagingStub.asked.withLock { $0.filter { $0.hasPrefix("comment") }.sorted() },
             ["comment 0", "comment 100", "comment 200"])
-    }
-
-    /// A board's pages after the first go out together and land in Jira's order, each asked once.
-    @MainActor func testABoardLoadsEveryPageInOrder() async {
-        let store = BoardStore()
-        store.board = Board(id: 7, name: "7", type: "kanban")
-        await store.loadIssues(client)
-        XCTAssertEqual(store.issues.map(\.key), (1...250).map { "P-\($0)" })
-        XCTAssertFalse(store.truncated)
-        XCTAssertNil(store.error)
-        XCTAssertEqual(PagingStub.asked.withLock { $0.sorted() }, ["issue 0", "issue 100", "issue 200"])
     }
 
     @MainActor private func boardSeven() async -> BoardStore {
@@ -248,7 +241,8 @@ final class PagingTests: XCTestCase {
         }
         let parent = store.lanes(.parent)
         XCTAssertEqual(parent.map(\.id), ["E-1", "A-1", "none"])
-        XCTAssertEqual(parent.map { $0.columns.map { $0.map(\.key) } }, [[["A-1"], ["A-2"]], [["A-3"], []], [["E-1"], []]])
+        XCTAssertEqual(
+            parent.map { $0.columns.map { $0.map(\.key) } }, [[["A-1"], ["A-2"]], [["A-3"], []], [["E-1"], []]])
         XCTAssertEqual(BoardView.grid(parent, columns: 2), [["A-1", "A-3", "E-1"], ["A-2"]])
         XCTAssertEqual(BoardView.grid(store.lanes(.none), columns: 2), [["E-1", "A-1"], ["A-2"]], "A-3 folds")
     }
@@ -259,7 +253,8 @@ final class PagingTests: XCTestCase {
         XCTAssertEqual(PagingStub.asked.withLock { $0 }, ["C-1 0"])
         let fields = Set((PagingStub.fieldsAsked.withLock { $0["C-1"] } ?? "").split(separator: ","))
         XCTAssertEqual(
-            fields, ["summary", "description", "status", "issuetype", "assignee", "priority", "labels", "parent", "attachment"])
+            fields,
+            ["summary", "description", "status", "issuetype", "assignee", "priority", "labels", "parent", "attachment"])
         let server = JiraClient(
             account: Account(site: URL(string: "https://jira.example.com")!, email: "", token: "t"),
             epics: EpicFields(link: "customfield_10008", name: nil, type: "10000"))

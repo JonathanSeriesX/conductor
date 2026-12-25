@@ -149,6 +149,9 @@ struct JiraClient: Sendable {
     private var server: Bool { account.isServer }
     private var api: URL { account.site.appending(path: server ? "rest/api/2" : "rest/api/3") }
     private var agile: URL { account.site.appending(path: "rest/agile/1.0") }
+    /// Where a board's cards are read. Cloud's Agile API stops serving them on 30 January 2027 (CHANGE-3193, CON-348);
+    /// Server has only that one.
+    private var boardCards: URL { server ? agile : account.site.appending(path: "rest/software/1.0") }
     private var authHeader: String {
         server
             ? "Bearer " + account.token
@@ -435,12 +438,23 @@ struct JiraClient: Sendable {
     func search(
         jql: String, nextPageToken: String? = nil, fields: String? = nil, maxResults: Int = 50, written: [String] = []
     ) async throws -> SearchPage {
-        var q = ["jql": jql, "maxResults": "\(maxResults)", "fields": fields ?? listFields]
+        try await page(
+            server ? "search" : "search/jql",
+            query: [
+                "jql": server ? Self.serverJQL(jql) : jql, "maxResults": "\(maxResults)",
+                "fields": fields ?? listFields,
+            ], nextPageToken: nextPageToken, written: written)
+    }
+
+    /// One page of issues, for `search` and `boardIssues`.
+    private func page(
+        _ path: String, query: [String: String], base: URL? = nil, nextPageToken: String?, written: [String]
+    ) async throws -> SearchPage {
+        var q = query
         if server {
-            q["jql"] = Self.serverJQL(jql)
             let start = Int(nextPageToken ?? "") ?? 0
             q["startAt"] = "\(start)"
-            let page: SearchPage = try await get("search", query: q)
+            let page: SearchPage = try await get(path, query: q, base: base)
             let end = start + page.issues.count
             let more = end < (page.total ?? 0) && !page.issues.isEmpty
             return SearchPage(
@@ -451,7 +465,7 @@ struct JiraClient: Sendable {
         let carried = nextPageToken?.split(separator: "|").map(String.init)
         if let token = carried?.first { q["nextPageToken"] = token }
         let ids = carried.map { Array($0.dropFirst()) } ?? written
-        let page: SearchPage = try await get("search/jql", query: q, reconcile: ids)
+        let page: SearchPage = try await get(path, query: q, base: base, reconcile: ids)
         return SearchPage(
             issues: page.issues, nextPageToken: page.nextPageToken.map { ([$0] + ids).joined(separator: "|") },
             isLast: page.isLast)
@@ -1105,14 +1119,17 @@ struct JiraClient: Sendable {
         return p.values
     }
 
-    /// `jql` narrows the board, e.g. with its quick filters. `parent` comes along for swimlanes.
-    func boardIssues(_ id: Int, sprint: Int?, jql: String? = nil, startAt: Int = 0) async throws -> AgileIssuePage {
-        let path = sprint.map { "board/\(id)/sprint/\($0)/issue" } ?? "board/\(id)/issue"
-        var q = ["maxResults": "100", "startAt": "\(startAt)", "fields": listFields]
+    /// `jql` narrows the board, e.g. with its quick filters. `parent` comes along for swimlanes. Pages and
+    /// `written` as in `search`: Cloud reads a board's cards from the same index.
+    func boardIssues(
+        _ id: Int, sprint: Int?, jql: String? = nil, nextPageToken: String? = nil, maxResults: Int = 100,
+        written: [String] = []
+    ) async throws -> SearchPage {
+        var q = ["maxResults": "\(maxResults)", "fields": listFields]
         if let jql { q["jql"] = jql }
-        var page: AgileIssuePage = try await get(path, query: q, base: agile)
-        page.issues = await serverDetails(page.issues)
-        return page
+        return try await page(
+            sprint.map { "board/\(id)/sprint/\($0)/issue" } ?? "board/\(id)/issue", query: q, base: boardCards,
+            nextPageToken: nextPageToken, written: written)
     }
 
     /// Whether a board draws its cards by Rank. A filter may sort them by anything else: a rank then moves nothing on
@@ -1129,7 +1146,7 @@ struct JiraClient: Sendable {
         let config: Config = try await get("board/\(board)/configuration", base: agile)
         guard let field = config.ranking.map({ "customfield_\($0.rankCustomFieldId)" }) else { return false }
         let page: Page = try await get(
-            "board/\(board)/issue", query: ["maxResults": "100", "fields": field], base: agile)
+            "board/\(board)/issue", query: ["maxResults": "100", "fields": field], base: boardCards)
         let ranks = page.issues.compactMap { $0.fields[field]?.string }
         return ranks == ranks.sorted()
     }
