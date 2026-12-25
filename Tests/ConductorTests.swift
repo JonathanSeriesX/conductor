@@ -1319,12 +1319,21 @@ final class RowDateTests: XCTestCase {
 
 final class ServerTests: XCTestCase {
     func testBusyProxyMayRetryReadsButNeverRepeatWrites() {
-        XCTAssertTrue(JiraClient.canRetry("GET", path: "issue/QA-14"))
-        XCTAssertTrue(JiraClient.canRetry("POST", path: "search/approximate-count"))
-        for path in ["issue", "issue/QA-14/comment", "issue/QA-14/transitions", "issue/QA-14/worklog"] {
-            XCTAssertFalse(JiraClient.canRetry("POST", path: path))
+        for status in [429, 503] {
+            for told in [true, false] {
+                XCTAssertTrue(JiraClient.canRetry(status, "GET", path: "issue/QA-14", told: told))
+                XCTAssertTrue(JiraClient.canRetry(status, "POST", path: "search/approximate-count", told: told))
+            }
         }
-        XCTAssertFalse(JiraClient.canRetry("PUT", path: "issue/QA-14"))
+        XCTAssertFalse(JiraClient.canRetry(500, "GET", path: "issue/QA-14", told: true))
+        for (method, path) in [
+            ("POST", "issue"), ("POST", "issue/QA-14/comment"), ("POST", "issue/QA-14/transitions"),
+            ("POST", "issue/QA-14/worklog"), ("PUT", "issue/QA-14"), ("DELETE", "issue/QA-14/comment/1"),
+        ] {
+            XCTAssertFalse(JiraClient.canRetry(503, method, path: path, told: true), path)
+            XCTAssertFalse(JiraClient.canRetry(429, method, path: path, told: false), path)
+            XCTAssertTrue(JiraClient.canRetry(429, method, path: path, told: true), "turned away undone: \(path)")
+        }
     }
 
     private let server = JiraClient(

@@ -214,10 +214,13 @@ struct JiraClient: Sendable {
 
     // MARK: Requests
 
-    /// A proxy can return 503 after Jira has already posted a comment or created an issue.
-    /// Only replay reads, including the count endpoint which accepts JQL in a POST body.
-    static func canRetry(_ method: String, path: String) -> Bool {
-        method == "GET" || (method == "POST" && path == "search/approximate-count")
+    /// A proxy can return 503 after Jira has already posted a comment or created an issue: only reads go out again,
+    /// the count endpoint, which takes its JQL in a POST body, among them. A write waits out Jira's rate limiter
+    /// alone, a 429 with the time to wait, which turned it away undone: without that a bulk Change Status that ran
+    /// into the limit failed on the rest of its rows.
+    static func canRetry(_ status: Int, _ method: String, path: String, told: Bool) -> Bool {
+        let reads = method == "GET" || (method == "POST" && path == "search/approximate-count")
+        return reads ? status == 429 || status == 503 : status == 429 && told
     }
 
     private func request(
@@ -259,11 +262,12 @@ struct JiraClient: Sendable {
             }
             if (200..<300).contains(status) { return data }
             // Rate limited or busy: wait as long as Jira asks (2 s when it doesn't say, 30 s at most), then once more.
-            guard !retried, Self.canRetry(method, path: path), status == 429 || status == 503 else {
+            let retryAfter = http?.value(forHTTPHeaderField: "Retry-After")
+            guard !retried, Self.canRetry(status, method, path: path, told: retryAfter != nil) else {
                 throw JiraError(status: status, data: data, server: server)
             }
             retried = true
-            let after = http?.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) } ?? 2
+            let after = retryAfter.flatMap { Int($0) } ?? 2
             try await Task.sleep(for: .seconds(min(max(after, 0), 30)))
         }
     }
