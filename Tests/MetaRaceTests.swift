@@ -675,11 +675,10 @@ final class ComposerLongTextTests: XCTestCase {
     /// The comment box as the issue page holds it.
     private struct CommentBox: View {
         let target: IssueTarget
-        @FocusState private var focused: Bool
         var body: some View {
             CommentComposer(
                 target: target, disabled: false, focusRequest: 0, uploadImage: { _, _ in throw CancellationError() },
-                focus: $focused, send: { _ in Task { false } })
+                send: { _ in Task { false } })
         }
     }
 

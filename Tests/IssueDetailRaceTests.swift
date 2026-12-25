@@ -71,6 +71,47 @@ final class IssueDetailRaceTests: XCTestCase {
         XCTAssertEqual(s.issue?.fields.summary, "New")
     }
 
+    /// A part of the page is drawn again for the fields it reads and for no other: read as one value, the issue drew the
+    /// whole page again for a W (CON-349).
+    @MainActor func testAPartOfThePageHearsOnlyOfTheFieldsItReads() throws {
+        let s = try store()
+        // A set: a listener of an earlier step that heard nothing yet still listens.
+        let heard = Mutex<Set<String>>([])
+        func listen() {
+            withObservationTracking {
+                _ = s.page.status
+            } onChange: {
+                heard.withLock { _ = $0.insert("status") }
+            }
+            withObservationTracking {
+                _ = s.page.watches
+            } onChange: {
+                heard.withLock { _ = $0.insert("watches") }
+            }
+            withObservationTracking {
+                _ = s.hasIssue
+            } onChange: {
+                heard.withLock { _ = $0.insert("issue") }
+            }
+        }
+        func changes(_ change: () -> Void) -> Set<String> {
+            heard.withLock { $0 = [] }
+            listen()
+            change()
+            return heard.withLock { $0 }
+        }
+        let watches = Watches(watchCount: 1, isWatching: true)
+        XCTAssertEqual(changes { s.issue?.fields.watches = watches }, ["watches"])
+        XCTAssertEqual(s.page.watches, watches)
+        XCTAssertEqual(changes { s.issue?.fields.watches = watches }, [])  // the same again
+        XCTAssertEqual(changes { s.issue?.fields.summary = "New" }, [])
+        XCTAssertEqual(s.page.summary, "New")  // first asked for after it changed
+        let status = try XCTUnwrap(s.issue?.fields.status)
+        // Gone from Jira: the page around the parts goes, and a part asked once more still has its issue.
+        XCTAssertEqual(changes { s.issue = nil }, ["issue"])
+        XCTAssertEqual(s.page.status, status)
+    }
+
     @MainActor func testAFailedWriteTakesBackOnlyWhatItSetAndStillHolds() throws {
         let s = try store()
         s.issue?.fields.summary = "First"  // provisional

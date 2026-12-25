@@ -16,9 +16,50 @@ struct PageSeed: Sendable, Equatable {
     var moreFields: [MoreField] = []
 }
 
+/// The issue on a page, a field at a time: a view that reads `status` here is drawn again when the status changes and
+/// by nothing else. Read off `IssueDetailStore.issue`, one value to SwiftUI, a watcher more drew the whole page again.
+@MainActor @dynamicMemberLookup
+final class ShownIssue {
+    private protocol Taking { @MainActor func take(_ issue: Issue) }
+    @Observable final class Field<Value: Equatable>: Taking {
+        fileprivate(set) var value: Value
+        @ObservationIgnored private let path: KeyPath<Issue, Value>
+        init(_ path: KeyPath<Issue, Value>, of issue: Issue) { (self.path, value) = (path, issue[keyPath: path]) }
+        func take(_ issue: Issue) { if value != issue[keyPath: path] { value = issue[keyPath: path] } }
+    }
+    private var fields: [PartialKeyPath<Issue>: any Taking] = [:]
+    /// The last one there was: a part of the page can be asked once more after its issue is gone.
+    private var issue: Issue?
+
+    func take(_ new: Issue?) {
+        guard let new else { return }
+        issue = new
+        for f in fields.values { f.take(new) }
+    }
+
+    subscript<Value: Equatable>(path: KeyPath<Issue, Value>) -> Value {
+        if let f = fields[path] as? Field<Value> { return f.value }
+        guard let issue else { preconditionFailure("a part of the page with no issue") }
+        let f = Field(path, of: issue)
+        fields[path] = f
+        return f.value
+    }
+    subscript<Value: Equatable>(dynamicMember path: KeyPath<Issue.Fields, Value>) -> Value {
+        self[(\Issue.fields).appending(path: path)]
+    }
+}
+
 @MainActor @Observable
 final class IssueDetailStore {
-    var issue: Issue?
+    /// For actions and loads. The page on screen reads `page`, or all of it is drawn again with every change.
+    var issue: Issue? {
+        didSet {
+            page.take(issue)
+            if hasIssue != (issue != nil) { hasIssue = issue != nil }
+        }
+    }
+    @ObservationIgnored let page = ShownIssue()
+    private(set) var hasIssue = false
     var transitions: [Transition] = []
     var editMeta: EditMeta?
     var sprints: [Sprint] = []
@@ -71,8 +112,7 @@ final class IssueDetailStore {
     /// The story points field on this issue's edit screen, out of the site's candidates.
     func pointsField(_ client: JiraClient?) -> String? { client?.pointsFields.first { editMeta?.fields[$0] != nil } }
 
-    /// A row from a list has the summary and status but no description or comments yet.
-    var isPartial: Bool { issue?.fields.comment == nil }
+    var isPartial: Bool { issue?.isPartial ?? true }
 
     /// The issue this store holds, and its account: one store serves the preview column across selections, and a
     /// search for a key lists that key once per site. By the key alone, QA-16 of another site was the same issue,
@@ -87,7 +127,8 @@ final class IssueDetailStore {
     @ObservationIgnored private(set) var asking: IssueTarget?
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
     var paused = false
-    /// Counts the times the page's window came up or was come back to: its ages are written anew each time.
+    /// Counts the times the page's ages ("2 minutes ago") are written anew: as its window comes up or is come back to,
+    /// and with every answer of Jira's, a changed issue or not.
     var shown = 0
     /// What the page's content is, to SwiftUI: a window opened on another issue draws its page anew, as a new window
     /// did. Moved over from the last issue's, some lines of its comments stood a pixel off.
@@ -336,18 +377,27 @@ final class IssueDetailStore {
             // Compared off the main thread (QA-101 has 250 comment trees, an edit screen runs to hundreds of KB) and
             // put in place in one step: Jira's copy lands a moment after the page shows, often mid-scroll, and the
             // page renders once for whatever changed.
+            // The long parts that are the same stay the ones on screen, or each would be compared whole again here.
             let (old, oldMeta) = (issue, editMeta)
-            let (sameIssue, sameMeta) = await Task.detached(priority: .userInitiated) {
-                (old == fresh, meta == nil || meta == oldMeta)
+            let (sameIssue, sameMeta, merged) = await Task.detached(priority: .userInitiated) {
+                var merged = fresh
+                if let f = old?.fields {
+                    if f.comment == fresh.fields.comment { merged.fields.comment = f.comment }
+                    if f.description == fresh.fields.description { merged.fields.description = f.description }
+                    if f.attachment == fresh.fields.attachment { merged.fields.attachment = f.attachment }
+                    if f.worklog == fresh.fields.worklog { merged.fields.worklog = f.worklog }
+                }
+                return (old == fresh, meta == nil || meta == oldMeta, merged)
             }.value
             guard current() else { return }
             state.writes.rebase(fresh)
             if !sameIssue {
-                var next = fresh
+                var next = merged
                 state.writes.overlay(&next)
                 issue = next
             }
             update(\.displayed, IssueTarget(accountID: state.id, key: key))  // a Refresh can land before the first load
+            shown += 1
             LaunchProbe.once("issue.fresh")
             DiskCache.saveAsync(fresh, account: state.account, name: "issue-\(key)")
             Spotlight.index([fresh], host: state.host)
@@ -542,6 +592,60 @@ private struct Shown: Equatable {
     let store: ObjectIdentifier
 }
 
+/// What the page's parts share of its state: the open editors and popovers, the folds. An object, so that a change is
+/// followed by the parts that read it; as the page's own state it drew the whole page again.
+@MainActor @Observable
+private final class PageState {
+    var summaryDraft: String?
+    var descriptionDraft: String?
+    var descriptionMentions: [String: String] = [:]
+    /// The comment whose editor is open. An id, not the comment: the draft outlives the page's copy of the issue.
+    var editingCommentID: String?
+    var editDraft = ""
+    var editMentions: [String: String] = [:]
+    /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
+    var replyingTo: String?
+    var sendingReplies: Set<IssueTarget> = []
+    // ponytail: the reply draft lives in memory only, unlike the comment box's (`Drafts`); a relaunch or another
+    // issue drops it. Move it into `Drafts` if replies get lost that way.
+    var replyDraft = ""
+    var replyMentions: [String: String] = [:]
+    enum Editor { case summary, description, comment, reply }
+    /// Open for a draft left there or a save Jira refused, and not touched by the reader in this showing: such an editor
+    /// leaves the keyboard where it is, or the arrows stop on its issue and the letters land in the draft (CON-353). Nor
+    /// is Escape, pressed in the list, its Cancel.
+    var broughtBack: Set<Editor> = []
+    var showAssign = false
+    var showLabels = false
+    var showLink = false
+    var showLogWork = false
+    /// A work log Jira refused: its form opens with it the next time.
+    var refusedLog: (target: IssueTarget, entry: LogWorkView.Entry)?
+    var showDueDate = false
+    var showRemind = false
+    var showParent = false
+    var showWatchers = false
+    var showStatus = false
+    var showPriority = false
+    var commentRequest = 0
+    /// Folded cards and work-log groups, per issue, as this Mac remembers them.
+    var folded = Folds.load()
+    /// Refresh Issue is loading: the Refresh button spins meanwhile.
+    var refreshing = false
+
+    // Read by actions alone, never drawn. Here all the same: as the page's `@State`, a part's older copy of the page
+    // answers with the value of its own last pass when the action runs inside an update.
+    /// A failed summary save can reopen its draft while a different field or upload is busy.
+    @ObservationIgnored var summarySession = 0
+    /// What the editors opened with, so an untouched draft is never written back (the Markdown trip loses panels and media).
+    @ObservationIgnored var descriptionOriginal = ""
+    @ObservationIgnored var editOriginal = ""
+    /// Where the click that started an edit landed, so the caret goes there and not to the end.
+    @ObservationIgnored var editClick: NSPoint?
+    /// The summary editor just opened and its caret still has to be placed.
+    @ObservationIgnored var caretPending = false
+}
+
 struct IssueDetailView: View {
     let target: IssueTarget
     var open: (IssueTarget) -> Void
@@ -587,75 +691,44 @@ struct IssueDetailView: View {
     }
 
     // Editing state
-    @State private var summaryDraft: String?
-    /// A failed summary save can reopen its draft while a different field or upload is busy.
-    @State private var summarySession = 0
-    @State private var descriptionDraft: String?
-    @State private var descriptionMentions: [String: String] = [:]
-    /// What the editors opened with, so an untouched draft is never written back (the Markdown trip loses panels and media).
-    @State private var descriptionOriginal = ""
-    /// Where the click that started an edit landed, so the caret goes there and not to the end.
-    @State private var editClick: NSPoint?
-    /// The summary editor just opened and its caret still has to be placed.
-    @State private var caretPending = false
-    /// The same for the description, handed to its composer, which owns that editor's selection.
-    /// When a link in the description was last clicked, so that click does not also start editing.
-    @State private var editOriginal = ""
-    /// The comment whose editor is open. An id, not the comment: the draft outlives the page's copy of the issue.
-    @State private var editingCommentID: String?
-    @State private var editDraft = ""
-    @State private var editMentions: [String: String] = [:]
-    /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
-    @State private var replyingTo: String?
-    @State private var sendingReplies: Set<IssueTarget> = []
-    // ponytail: the reply draft lives in memory only, unlike the comment box's (`Drafts`); a relaunch or another
-    // issue drops it. Move it into `Drafts` if replies get lost that way.
-    @State private var replyDraft = ""
-    @State private var replyMentions: [String: String] = [:]
-    private enum Editor { case summary, description, comment, reply }
-    /// Open for a draft left there or a save Jira refused, and not touched by the reader in this showing: such an editor
-    /// leaves the keyboard where it is, or the arrows stop on its issue and the letters land in the draft (CON-353). Nor
-    /// is Escape, pressed in the list, its Cancel.
-    @State private var broughtBack: Set<Editor> = []
-    private func cancelKey(_ e: Editor) -> KeyboardShortcut? { broughtBack.contains(e) ? nil : .cancelAction }
-    @State private var showAssign = false
-    @State private var showLabels = false
+    @State private var ui = PageState()
+    private func cancelKey(_ e: PageState.Editor) -> KeyboardShortcut? {
+        ui.broughtBack.contains(e) ? nil : .cancelAction
+    }
     /// Too near the bottom of the window for the labels editor to open below its row: see `LabelsSide`.
     @State private var labelsSide = LabelsSide()
     /// Scrolls what a key acts on into view first: see `PageReveal`.
     @State private var pageReveal = PageReveal()
-    @State private var showLink = false
-    @State private var showLogWork = false
-    /// A work log Jira refused: its form opens with it the next time.
-    @State private var refusedLog: (target: IssueTarget, entry: LogWorkView.Entry)?
-    @State private var showDueDate = false
-    @State private var showRemind = false
-    @State private var showParent = false
-    @State private var showWatchers = false
-    @State private var showStatus = false
-    @State private var showPriority = false
     @State private var isDropTargeted = false
     @FocusState private var summaryFocused: Bool
     @FocusState private var descriptionFocused: Bool
-    @FocusState private var commentFocused: Bool
-    @State private var commentRequest = 0
-    /// The issue on screen: the previous one stays until the next has loaded, and its folds go with it.
-    private var shownKey: String { store.issue?.key ?? key }
+    /// The issue on screen, for the page's parts to read: the previous one stays until the next has loaded, and its
+    /// folds go with it.
+    private var shown: ShownIssue { store.page }
+    private var shownKey: String { store.hasIssue ? shown[\.key] : key }
     /// The page shows this issue, not the previous one it keeps until this one's is in place: anything read off the
     /// page (a watch state, a transition, a description) is acted on only then.
     private var live: Bool { store.displayed == target }
-    /// Folded cards and work-log groups, per issue, as this Mac remembers them.
-    @State private var folded = Folds.load()
+
+    /// A part of the page: see `Part`.
+    private func part<Also: Equatable, Content: View>(
+        _ also: Also, @ViewBuilder _ content: @escaping @MainActor (IssueDetailView) -> Content
+    ) -> some View {
+        Part(page: self, state: jira, also: also, content: content)
+    }
+    private func part<Content: View>(
+        @ViewBuilder _ content: @escaping @MainActor (IssueDetailView) -> Content
+    ) -> some View { part(0, content) }
 
     private func fold(_ id: String) -> Binding<Bool> {
         Binding(
-            get: { folded.contains(id) },
+            get: { ui.folded.contains(id) },
             set: { on in
                 // From the disk, not this window's copy: another window may have folded a card since this one opened,
                 // and saving the copy undid that.
                 var now = Folds.load()
                 if on { now.insert(id) } else { now.remove(id) }
-                withAnimation(.smooth(duration: 0.25)) { folded = now }
+                withAnimation(.smooth(duration: 0.25)) { ui.folded = now }
                 Folds.save(now)
             })
     }
@@ -673,16 +746,14 @@ struct IssueDetailView: View {
     }
     /// The thread's order, the same on every issue.
     @AppStorage("commentsNewestFirst") private var newestFirst = true
-    /// Refresh Issue is loading: the Refresh button spins meanwhile.
-    @State private var refreshing = false
     /// Skip the full reload when a write has already scheduled a lighter refresh.
     @State private var ownLoad = ""
 
     var body: some View {
         Group {
-            let _ = LaunchProbe.tick(store.issue == nil ? "detail.body.empty" : "detail.body")
-            if let issue = store.issue {
-                content(issue).id(store.content)
+            let _ = LaunchProbe.tick(store.hasIssue ? "detail.body" : "detail.body.empty")
+            if store.hasIssue {
+                content.id(store.content)
             } else if store.gone {
                 ContentUnavailableView(
                     "Can't find \(key) in Jira", systemImage: "magnifyingglass",
@@ -702,7 +773,7 @@ struct IssueDetailView: View {
         // Not customizable: in the preview column this toolbar comes and goes with the selection, and SwiftUI
         // crashed applying saved customizations while it swapped with the empty column's in one pass.
         .toolbar { toolbar }
-        .focusedSceneValue(\.issueActions, actions)
+        .background(part { Color.clear.focusedSceneValue(\.issueActions, $0.actions) })
         .onCopyCommand { keyItems([key]) }
         .background(PageLoader(target: target, store: store, ownLoad: $ownLoad))
         // The same view serves one issue after another (a fresh view would take the toolbar with it for a frame).
@@ -711,28 +782,34 @@ struct IssueDetailView: View {
             if old.store == new.store {
                 pageReveal.keep()  // the page still shows the issue it leaves, where the reader has it
                 // A title Jira refused, passed by untouched, is not sent again: its draft still has it.
-                if !broughtBack.contains(.summary) { commitSummary(of: old.target) }
+                if !ui.broughtBack.contains(.summary) { commitSummary(of: old.target) }
             } else {
                 pageReveal.open(at: nil)
-                folded = Folds.load()
-                (refreshing, ownLoad) = (false, "")
+                ui.folded = Folds.load()
+                (ui.refreshing, ownLoad) = (false, "")
             }
-            summarySession += 1
-            summaryDraft = nil
-            caretPending = false
-            replyingTo = nil
+            ui.summarySession += 1
+            ui.summaryDraft = nil
+            ui.caretPending = false
+            ui.replyingTo = nil
             for show in [
-                $showAssign, $showLabels, $showLink, $showLogWork, $showDueDate, $showRemind, $showParent,
-                $showWatchers, $showStatus, $showPriority,
+                $ui.showAssign, $ui.showLabels, $ui.showLink, $ui.showLogWork, $ui.showDueDate, $ui.showRemind,
+                $ui.showParent,
+                $ui.showWatchers, $ui.showStatus, $ui.showPriority,
             ] { show.wrappedValue = false }
             unstash()
         }
         // The open editors and their text are the issue's, kept on disk: back from another issue, or after a
         // relaunch, they are as they were. Every change goes straight to the store; the switch only reads it.
         .onAppear(perform: { unstash() })
-        .onChange(of: descriptionDraft) { stash() }
-        .onChange(of: editDraft) { stash() }
-        .onChange(of: editingCommentID) { stash() }
+        .background(
+            part { page in
+                Color.clear
+                    .onChange(of: page.ui.descriptionDraft) { page.stash() }
+                    .onChange(of: page.ui.editDraft) { page.stash() }
+                    .onChange(of: page.ui.editingCommentID) { page.stash() }
+            }
+        )
         .errorAlert(Bindable(store).error)
         .quickLookPreview(Bindable(store).previewURL)
         .dropDestination(for: URL.self) { urls, _ in
@@ -773,73 +850,73 @@ struct IssueDetailView: View {
 
     private func stash() {
         Drafts.shared.update(target) {
-            $0.description = descriptionDraft
-            $0.descriptionMentions = descriptionMentions
-            $0.descriptionOriginal = descriptionOriginal
-            $0.editingComment = editingCommentID
-            $0.edit = editDraft
-            $0.editMentions = editMentions
-            $0.editOriginal = editOriginal
+            $0.description = ui.descriptionDraft
+            $0.descriptionMentions = ui.descriptionMentions
+            $0.descriptionOriginal = ui.descriptionOriginal
+            $0.editingComment = ui.editingCommentID
+            $0.edit = ui.editDraft
+            $0.editMentions = ui.editMentions
+            $0.editOriginal = ui.editOriginal
         }
     }
 
     /// `refused`: a save of this showing came back, and an editor the reader has open meanwhile stays theirs.
     private func unstash(refused: Bool = false) {
         let d = Drafts.shared[target]
-        if d.description != nil, !refused || descriptionDraft == nil { broughtBack.insert(.description) }
-        if d.editingComment != nil, !refused || editingCommentID == nil { broughtBack.insert(.comment) }
-        descriptionDraft = d.description
-        descriptionMentions = d.descriptionMentions
-        descriptionOriginal = d.descriptionOriginal
-        editingCommentID = d.editingComment
-        editDraft = d.edit
-        editMentions = d.editMentions
-        editOriginal = d.editOriginal
+        if d.description != nil, !refused || ui.descriptionDraft == nil { ui.broughtBack.insert(.description) }
+        if d.editingComment != nil, !refused || ui.editingCommentID == nil { ui.broughtBack.insert(.comment) }
+        ui.descriptionDraft = d.description
+        ui.descriptionMentions = d.descriptionMentions
+        ui.descriptionOriginal = d.descriptionOriginal
+        ui.editingCommentID = d.editingComment
+        ui.editDraft = d.edit
+        ui.editMentions = d.editMentions
+        ui.editOriginal = d.editOriginal
         if let summary = d.summary {
-            summaryDraft = summary
-            broughtBack.insert(.summary)
+            ui.summaryDraft = summary
+            ui.broughtBack.insert(.summary)
         }
     }
 
     // MARK: Layout
 
-    private func content(_ issue: Issue) -> some View {
+    private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    header(issue)
+                    part(summaryFocused) { $0.header }
                     GlassGroup(spacing: 16) {
                         if embedded {
                             // The preview column is narrow: the fields go under the body, the first four above the comments.
-                            cards(issue)
+                            cards
                             metadata {
-                                statusField(issue)
-                                assigneeField(issue)
-                                priorityField(issue)
-                                reporterField(issue)
+                                part { $0.statusField }
+                                part { $0.assigneeField }
+                                part { $0.priorityField }
+                                part { $0.reporterField }
                             }
                             .pageTarget(PageTarget.fields, in: pageReveal)
-                            commentsCard(issue)
-                            metadata { fields(issue) }
-                            moreFields(issue, columns: 2)
+                            commentsCard
+                            metadata { fields }
+                            part { $0.moreFields(columns: 2) }
                         } else {
                             HStack(alignment: .top, spacing: 16) {
                                 VStack(alignment: .leading, spacing: 16) {
-                                    cards(issue)
-                                    commentsCard(issue)
+                                    cards
+                                    commentsCard
                                 }
                                 VStack(alignment: .leading, spacing: 16) {
                                     GlassCard {
                                         VStack(alignment: .leading, spacing: 14) {
-                                            statusField(issue)
-                                            priorityField(issue)
-                                            assigneeField(issue)
-                                            reporterField(issue)
-                                            fields(issue)
+                                            part { $0.statusField }
+                                            part { $0.priorityField }
+                                            part { $0.assigneeField }
+                                            part { $0.reporterField }
+                                            fields
                                         }
                                         .font(.callout)
                                     }
-                                    moreFields(issue, columns: 1)
+                                    part { $0.moreFields(columns: 1) }
                                 }
                                 .frame(width: 250)
                             }
@@ -875,14 +952,25 @@ struct IssueDetailView: View {
     }
 
     /// Everything between the description and the comments.
-    @ViewBuilder private func cards(_ issue: Issue) -> some View {
-        descriptionCard(issue).pageTarget(PageTarget.description, in: pageReveal)
-        if let atts = issue.fields.attachment, !atts.isEmpty {
+    @ViewBuilder private var cards: some View {
+        part(descriptionFocused) { $0.descriptionCard.pageTarget(PageTarget.description, in: $0.pageReveal) }
+        part { $0.attachmentsCard }
+        part(childSorts) { $0.subtasksCard }
+        part(childSorts) { $0.childrenCard }
+        part { $0.linksCard }
+        part { $0.worklogCard }
+    }
+
+    @ViewBuilder private var attachmentsCard: some View {
+        if let atts = shown.attachment, !atts.isEmpty {
             GlassCard(title: "Attachments", hint: hint(.attach) { String(localized: "\($0) to add") }) {
                 attachments(atts)
             }
         }
-        if let subs = issue.fields.subtasks, !subs.isEmpty {
+    }
+
+    @ViewBuilder private var subtasksCard: some View {
+        if let subs = shown.subtasks, !subs.isEmpty {
             // No Key: a subtask is always in its parent's project, so its key runs with its creation date.
             GlassCard(
                 title: "Subtasks", detail: "• " + String(localized: "\(subs.count) tasks"),
@@ -891,47 +979,56 @@ struct IssueDetailView: View {
                 collapsed: fold("\(shownKey)|subtasks")
             ) { refs(ordered(subs)) }
         }
+    }
+
+    @ViewBuilder private var childrenCard: some View {
         if !store.children.isEmpty {
             // Key stays: an epic's children may come from other projects.
             let sort = childSort.wrappedValue
             GlassCard(
                 title: "Child Issues", detail: "• " + String(localized: "\(store.children.count) issues"),
                 accessory: store.children.count > 1 ? sortMenu(ListFilters.Sort.Field.allCases) : nil,
-                hint: issue.isEpic ? hint(.subtask) { String(localized: "\($0) to add") } : nil,
+                hint: shown[\.isEpic] ? hint(.subtask) { String(localized: "\($0) to add") } : nil,
                 collapsed: fold("\(shownKey)|children")
             ) {
                 children(sort.ordered(store.children, by: sort.compare))
             }
         }
-        if let links = issue.fields.issuelinks, !links.isEmpty {
+    }
+
+    @ViewBuilder private var linksCard: some View {
+        if let links = shown.issuelinks, !links.isEmpty {
             GlassCard(
                 title: "Linked Issues", detail: "• " + String(localized: "\(links.count) issues"),
                 hint: hint(.link) { String(localized: "\($0) to add") },
                 collapsed: fold("\(shownKey)|links")
             ) { linksList(links) }
         }
-        // Always there and never folded: who spent how long matters, and it is rarely more than a few lines, as
-        // each person's entries are folded under their total.
-        let logs = issue.fields.worklog?.worklogs ?? []
-        GlassCard(
-            title: "Work Log", detail: worklogTotals(issue, logs),
+    }
+
+    /// Always there and never folded: who spent how long matters, and it is rarely more than a few lines, as each
+    /// person's entries are folded under their total.
+    private var worklogCard: some View {
+        let logs = shown.worklog?.worklogs ?? []
+        return GlassCard(
+            title: "Work Log", detail: worklogTotals(logs),
             hint: hint(.logWork) { String(localized: "\($0) to log") },
-            empty: logs.isEmpty && !store.isPartial ? "No work logged" : nil
+            empty: logs.isEmpty && !shown[\.isPartial] ? "No work logged" : nil
         ) {
-            if store.isPartial { DelayedSpinner() } else { worklogs(logs) }
+            if shown[\.isPartial] { DelayedSpinner() } else { worklogs(logs) }
         }
     }
 
-    private func header(_ issue: Issue) -> some View {
+    private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if embedded { Crumb(issue: store.issue, key: key, open: open) }  // a window carries it in its toolbar
-            if summaryDraft != nil {
+            if embedded { Crumb(issue: shown[\.heading], key: key, open: open) }  // a window carries it in its toolbar
+            if ui.summaryDraft != nil {
                 // The field takes the title's place exactly: the padding inside the background equals the negative
                 // padding outside it, so the text does not move. The title's text sizes the header, not the field: a
                 // field stands a point taller than its text, and everything below dropped a point while it was open.
                 // Unfocused, the field leaves out its last line when SwiftUI rounds its height a fraction of a point
                 // under the text's, so until it has the keyboard the text shows through; clicks go to the field.
-                Text(summaryDraft ?? "")
+                Text(ui.summaryDraft ?? "")
                     .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -939,12 +1036,12 @@ struct IssueDetailView: View {
                     // The field, not to be seen yet, takes no click.
                     .contentShape(.rect)
                     .onTapGesture {
-                        editClick = NSEvent.mouseLocation
-                        caretPending = true
+                        ui.editClick = NSEvent.mouseLocation
+                        ui.caretPending = true
                         refocus($summaryFocused)
                     }
                     .overlay(alignment: .topLeading) {
-                        TextField("Summary", text: Binding($summaryDraft, or: ""), axis: .vertical)
+                        TextField("Summary", text: Binding($ui.summaryDraft, or: ""), axis: .vertical)
                             .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                             .textFieldStyle(.plain)
                             .lineLimit(1...)
@@ -956,7 +1053,7 @@ struct IssueDetailView: View {
                             .onChange(of: summaryFocused) { _, focused in
                                 guard !focused else {
                                     // The page's from here on: saved, dropped, or refused into the draft again.
-                                    if broughtBack.remove(.summary) != nil {
+                                    if ui.broughtBack.remove(.summary) != nil {
                                         Drafts.shared.update(target) { $0.summary = nil }
                                     }
                                     return
@@ -965,7 +1062,7 @@ struct IssueDetailView: View {
                                 DispatchQueue.main.async {
                                     let fr = NSApp.keyWindow?.firstResponder as? NSTextView
                                     let stillHere = fr?.isFieldEditor == true && !(fr?.delegate is NSSearchField)
-                                    guard summaryDraft != nil, !summaryFocused, !stillHere, store.displayed == shown,
+                                    guard ui.summaryDraft != nil, !summaryFocused, !stillHere, store.displayed == shown,
                                         NSApp.isActive
                                     else { return }
                                     saveSummary(blurred: true)
@@ -973,7 +1070,7 @@ struct IssueDetailView: View {
                             }
                             .onSubmit { saveSummary() }
                             .onExitCommand {
-                                summaryDraft = nil
+                                ui.summaryDraft = nil
                                 NSApp.keyWindow?.focusList()
                             }
                             .opacity(summaryFocused ? 1 : 0)
@@ -982,12 +1079,12 @@ struct IssueDetailView: View {
                     .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
                     .padding(.horizontal, -8).padding(.vertical, -4)
                     .help("↩ to save · esc to cancel")
-                    .focusSoon($summaryFocused, if: !broughtBack.contains(.summary))
+                    .focusSoon($summaryFocused, if: !ui.broughtBack.contains(.summary))
                     .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) {
                         placeCaret(in: $0.object as? NSTextView)
                         alignSummaryEditor($0.object as? NSTextView)
                     }
-                let length = summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count ?? 0
+                let length = ui.summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count ?? 0
                 if length > 255 {
                     Text("A summary can be 255 characters at most; this one is \(length).")
                         .font(.callout).foregroundStyle(.red)
@@ -997,34 +1094,38 @@ struct IssueDetailView: View {
                 // editor as a selection (see `placeCaret`), so a part of the title can be selected and copied. A
                 // right-click is the issue's menu. Not selectable text, whose menu (Cut, Paste, Font…) treated the
                 // title as a writing field.
-                Text(issue.fields.summary)
+                Text(shown.summary)
                     .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                     .contentShape(.rect)
                     .gesture(
                         DragGesture(minimumDistance: 0).onChanged { _ in
-                            guard summaryDraft == nil, store.canEdit("summary"), live else { return }
-                            editClick = NSEvent.mouseLocation
-                            caretPending = true
-                            summarySession += 1
-                            broughtBack.remove(.summary)
-                            summaryDraft = issue.fields.summary
+                            guard ui.summaryDraft == nil, store.canEdit("summary"), live else { return }
+                            ui.editClick = NSEvent.mouseLocation
+                            ui.caretPending = true
+                            ui.summarySession += 1
+                            ui.broughtBack.remove(.summary)
+                            ui.summaryDraft = store.issue?.fields.summary
                         }
                     )
                     // The press VoiceOver makes, which the tap this replaced answered.
                     .accessibilityAction { perform(.editSummary) }
                     .contextMenu {
-                        if let jira { IssueMenu(issues: [issue], state: jira) { op in run { _ in try await op() } } }
+                        part { page in
+                            if let jira = page.jira, let issue = page.store.issue {
+                                IssueMenu(issues: [issue], state: jira) { op in page.run { _ in try await op() } }
+                            }
+                        }
                     }
             }
         }
         .pageTarget(PageTarget.summary, in: pageReveal)
     }
 
-    private func descriptionCard(_ issue: Issue) -> some View {
+    private var descriptionCard: some View {
         GlassCard(title: "Description", hint: hint(.editDescription) { String(localized: "\($0) to edit") }) {
-            if descriptionDraft != nil {
+            if ui.descriptionDraft != nil {
                 Composer(
-                    text: Binding($descriptionDraft, or: ""), mentions: $descriptionMentions,
+                    text: Binding($ui.descriptionDraft, or: ""), mentions: $ui.descriptionMentions,
                     placeholder: "Description", minHeight: 140, maxHeight: 420, uploadImage: uploadPasted,
                     focus: $descriptionFocused,
                     actions: AnyView(
@@ -1040,39 +1141,39 @@ struct IssueDetailView: View {
                         Drafts.shared.keep(target) { if $0.description != nil { $0.description = draft } }
                     }
                 )
-                .focusSoon($descriptionFocused, if: !broughtBack.contains(.description))
-                .onChange(of: descriptionFocused) { _, focused in if focused { broughtBack.remove(.description) } }
-                if issue.fields.description?.hasLossyNodes == true, let web = jira?.client.browseURL(key) {
+                .focusSoon($descriptionFocused, if: !ui.broughtBack.contains(.description))
+                .onChange(of: descriptionFocused) { _, focused in if focused { ui.broughtBack.remove(.description) } }
+                if shown.description?.hasLossyNodes == true, let web = jira?.client.browseURL(key) {
                     LossyNote(
                         text:
                             "This description has images, panels or other content the editor can't keep. Saving replaces them with the text shown here; Cancel leaves the description as it is.",
                         url: web, onOpen: cancelDescriptionEdit)
                 }
-            } else if let d = issue.fields.description, !(d.content ?? []).isEmpty {
+            } else if let d = shown.description, !(d.content ?? []).isEmpty {
                 let flip: ((String) -> Void)? = store.canEdit("description") ? { toggleTask($0) } : nil
                 DescriptionText(
-                    node: d, attachments: issue.fields.attachment ?? [], loadImage: loadImage, onPreview: preview,
+                    node: d, attachments: shown.attachment ?? [], loadImage: loadImage, onPreview: preview,
                     client: jira?.client, toggleTask: flip
                 )
                 .padding(.horizontal, -TextLayout.pad)  // the view's gutter for code pills, outside the card's text
                 .frame(maxWidth: .infinity, alignment: .leading)
-            } else if store.isPartial {
+            } else if shown[\.isPartial] {
                 DelayedSpinner()
             } else if store.canEdit("description") {
                 Text("Add a description…").foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                    .onTapGesture { beginDescriptionEdit(issue) }
+                    .onTapGesture(perform: beginDescriptionEdit)
             } else {
                 Text("No description").foregroundStyle(.tertiary)
             }
             // Labels close the description, as tags close a post. A click edits them. Shown while the edit screen is
             // still unknown, as Due is: for a type and status not seen before, the row arrived a moment late.
-            let labels = issue.fields.labels ?? []
+            let labels = shown.labels ?? []
             if !labels.isEmpty || store.canEdit("labels") || store.editMeta == nil {
                 // Read so the page renders as the editor opens, and takes the side the row is on then.
-                let _ = showLabels
+                let _ = ui.showLabels
                 Button {
-                    showLabels = true
+                    ui.showLabels = true
                 } label: {
                     if labels.isEmpty {
                         Label(
@@ -1102,9 +1203,9 @@ struct IssueDetailView: View {
                 } action: {
                     labelsSide.low = $0
                 }
-                .popover(isPresented: $showLabels, arrowEdge: labelsSide.low ? .top : .bottom) {
+                .popover(isPresented: $ui.showLabels, arrowEdge: labelsSide.low ? .top : .bottom) {
                     LabelsEditor(labels: labels, suggestions: store.allLabels) { new in
-                        showLabels = false
+                        ui.showLabels = false
                         // Sorted, as Jira sends them back: the chips stay put when its copy lands.
                         optimistic(\.labels, new.sorted()) {
                             try await $0.editIssue(key, fields: ["labels": .array(new.map(JSONValue.string))])
@@ -1138,11 +1239,11 @@ struct IssueDetailView: View {
         }
     }
 
-    @ViewBuilder private func moreFields(_ issue: Issue, columns: Int) -> some View {
+    @ViewBuilder private func moreFields(columns: Int) -> some View {
         if !store.moreFields.isEmpty {
             MoreFieldsCard(fields: store.moreFields, columns: columns) { doc in
                 DescriptionText(
-                    node: doc, attachments: issue.fields.attachment ?? [], loadImage: loadImage, onPreview: preview,
+                    node: doc, attachments: shown.attachment ?? [], loadImage: loadImage, onPreview: preview,
                     client: jira?.client, toggleTask: nil
                 )
                 .padding(.horizontal, -TextLayout.pad)
@@ -1151,27 +1252,27 @@ struct IssueDetailView: View {
     }
 
     /// The four values a reader wants first, above the comments.
-    @ViewBuilder private func statusField(_ issue: Issue) -> some View {
+    private var statusField: some View {
         field("Status", hint: hint(.changeStatus) { String(localized: "\($0) to change") }) {
             Menu {
                 ForEach(store.transitions) { t in
                     Toggle(
                         isOn: Binding(
-                            get: { t.to.id == issue.fields.status.id },
+                            get: { t.to.id == shown.status.id },
                             set: { on in if on { transition(t.id) } })
                     ) { Text(t.name) }
                 }
             } label: {
-                StatusPill(status: issue.fields.status)
+                StatusPill(status: shown.status)
             }
             .menuStyle(.button).buttonStyle(.plain).fixedSize()
             .disabled(store.transitions.isEmpty)
             .editable(!store.transitions.isEmpty)
             .pageTarget(PageTarget.status, in: pageReveal)
             // The keyboard's way in (Linear's S): a menu cannot be opened from code, a popover can.
-            .popover(isPresented: $showStatus, arrowEdge: embedded ? .bottom : .leading) {
-                PickList(items: store.transitions.map { ($0.id, $0.name, $0.to.id == issue.fields.status.id) }) { id in
-                    showStatus = false
+            .popover(isPresented: $ui.showStatus, arrowEdge: embedded ? .bottom : .leading) {
+                PickList(items: store.transitions.map { ($0.id, $0.name, $0.to.id == shown.status.id) }) { id in
+                    ui.showStatus = false
                     transition(id)
                 }
             }
@@ -1183,7 +1284,7 @@ struct IssueDetailView: View {
         optimistic(\.priority, p) { try await $0.editIssue(key, fields: ["priority": .object(["id": .string(p.id)])]) }
     }
 
-    @ViewBuilder private func priorityField(_ issue: Issue) -> some View {
+    private var priorityField: some View {
         field("Priority", hint: hint(.changePriority) { String(localized: "\($0) to change") }) {
             if store.canEdit("priority"), !store.priorities.isEmpty {
                 Menu {
@@ -1191,27 +1292,27 @@ struct IssueDetailView: View {
                         Button(p.name) { setPriority(p) }
                     }
                 } label: {
-                    priorityLabel(issue.fields.priority)
+                    priorityLabel(shown.priority)
                 }
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
                 .pageTarget(PageTarget.priority, in: pageReveal)
-                .popover(isPresented: $showPriority, arrowEdge: embedded ? .bottom : .leading) {
-                    PickList(items: store.priorities.map { ($0.id, $0.name, $0.id == issue.fields.priority?.id) }) {
+                .popover(isPresented: $ui.showPriority, arrowEdge: embedded ? .bottom : .leading) {
+                    PickList(items: store.priorities.map { ($0.id, $0.name, $0.id == shown.priority?.id) }) {
                         id in
-                        showPriority = false
+                        ui.showPriority = false
                         if let p = store.priorities.first(where: { $0.id == id }) { setPriority(p) }
                     }
                 }
             } else {
-                priorityLabel(issue.fields.priority)
+                priorityLabel(shown.priority)
             }
         }
     }
 
-    @ViewBuilder private func assigneeField(_ issue: Issue) -> some View {
+    @ViewBuilder private var assigneeField: some View {
         // I sets me on someone else's issue and unassigns my own.
-        let mine = IssueActions.isMine(assignee: issue.fields.assignee?.accountId, me: jira?.me?.accountId)
+        let mine = IssueActions.isMine(assignee: shown.assignee?.accountId, me: jira?.me?.accountId)
         field(
             "Assignee",
             hint: hint(.assign) { a in
@@ -1222,36 +1323,48 @@ struct IssueDetailView: View {
             }
         ) {
             Button {
-                showAssign = true
+                ui.showAssign = true
             } label: {
                 HStack(spacing: 6) {
-                    Avatar(user: issue.fields.assignee, size: 20).accessibilityHidden(true)  // the text beside it says the same
-                    Text(issue.fields.assignee?.displayName ?? String(localized: "Unassigned")).foregroundStyle(
-                        issue.fields.assignee == nil ? .secondary : .primary)
+                    Avatar(user: shown.assignee, size: 20).accessibilityHidden(true)  // the text beside it says the same
+                    Text(shown.assignee?.displayName ?? String(localized: "Unassigned")).foregroundStyle(
+                        shown.assignee == nil ? .secondary : .primary)
                 }
             }
             .buttonStyle(.plain)
             .editable()
             .pageTarget(PageTarget.assignee, in: pageReveal)
-            .popover(isPresented: $showAssign, arrowEdge: embedded ? .bottom : .leading) {
-                PeoplePicker(scope: .issue(key), current: issue.fields.assignee) { user in
-                    showAssign = false
+            .popover(isPresented: $ui.showAssign, arrowEdge: embedded ? .bottom : .leading) {
+                PeoplePicker(scope: .issue(key), current: shown.assignee) { user in
+                    ui.showAssign = false
                     optimistic(\.assignee, user) { try await $0.assign(key, to: user?.accountId) }
                 }
             }
         }
     }
 
-    @ViewBuilder private func reporterField(_ issue: Issue) -> some View {
+    private var reporterField: some View {
         field("Reporter") {
             HStack(spacing: 6) {
-                Avatar(user: issue.fields.reporter, size: 20)
-                Text(issue.fields.reporter?.displayName ?? "—")
+                Avatar(user: shown.reporter, size: 20)
+                Text(shown.reporter?.displayName ?? "—")
             }
         }
     }
 
-    @ViewBuilder private func fields(_ issue: Issue) -> some View {
+    @ViewBuilder private var fields: some View {
+        part { $0.typeField }
+        part { $0.parentField }
+        part { $0.sprintField }
+        part { $0.dueField }
+        part { $0.pointsField }
+        part { $0.multiValue("Components", field: "components", current: $0.shown.components ?? []) }
+        part { $0.multiValue("Fix Versions", field: "fixVersions", current: $0.shown.fixVersions ?? []) }
+        part { $0.watchersField }
+        part { $0.datesFields }
+    }
+
+    private var typeField: some View {
         field("Type") {
             let types = store.issueTypes
             if !types.isEmpty {
@@ -1259,7 +1372,7 @@ struct IssueDetailView: View {
                     ForEach(types) { t in
                         Toggle(
                             isOn: Binding(
-                                get: { t.id == issue.fields.issuetype.id },
+                                get: { t.id == shown.issuetype.id },
                                 set: { on in
                                     if on {
                                         optimistic(\.issuetype, t) {
@@ -1272,20 +1385,23 @@ struct IssueDetailView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        RemoteImage(url: issue.fields.issuetype.iconUrl).frame(width: 14, height: 14)
-                        Text(issue.fields.issuetype.name)
+                        RemoteImage(url: shown.issuetype.iconUrl).frame(width: 14, height: 14)
+                        Text(shown.issuetype.name)
                     }
-                    .accessibilityLabel("Type: \(issue.fields.issuetype.name)")
+                    .accessibilityLabel("Type: \(shown.issuetype.name)")
                 }
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
             } else {
-                Text(issue.fields.issuetype.name)
+                Text(shown.issuetype.name)
             }
         }
+    }
+
+    private var parentField: some View {
         field("Parent") {
             Group {
-                if let p = issue.fields.parent {
+                if let p = shown.parent {
                     // Click goes to the parent, ⌘-click opens it beside; changing it is on the menu.
                     Button {
                         open(p.key)
@@ -1309,13 +1425,13 @@ struct IssueDetailView: View {
                         }
                         if store.canEdit("parent") {
                             Divider()
-                            Button("Replace…", systemImage: "arrow.triangle.2.circlepath") { showParent = true }
+                            Button("Replace…", systemImage: "arrow.triangle.2.circlepath") { ui.showParent = true }
                             Button("Remove", systemImage: "minus.circle", role: .destructive) { setParent(nil) }
                         }
                     }
                 } else {
                     Button {
-                        showParent = true
+                        ui.showParent = true
                     } label: {
                         Text("None").foregroundStyle(.secondary)
                     }
@@ -1324,17 +1440,20 @@ struct IssueDetailView: View {
                     .editable(store.canEdit("parent"))
                 }
             }
-            .popover(isPresented: $showParent, arrowEdge: .leading) {
+            .popover(isPresented: $ui.showParent, arrowEdge: .leading) {
                 ParentPicker(
-                    key: key, current: issue.fields.parent?.key,
+                    key: key, current: shown.parent?.key,
                     jql:
-                        "project = \"\(issue.fields.project?.key ?? "")\" AND \(jira?.client.levelJQL((issue.fields.issuetype.hierarchyLevel ?? 0) + 1) ?? "") ORDER BY updated DESC"
+                        "project = \"\(shown.project?.key ?? "")\" AND \(jira?.client.levelJQL((shown.issuetype.hierarchyLevel ?? 0) + 1) ?? "") ORDER BY updated DESC"
                 ) { new in
-                    showParent = false
+                    ui.showParent = false
                     setParent(new)
                 }
             }
         }
+    }
+
+    @ViewBuilder private var sprintField: some View {
         // Sprint, due date and points rows are there from the first frame: a site that has the field shows the
         // row, and the menu wakes up once the edit screen is known. Nothing moves when it arrives.
         if store.canEdit(jira?.client.sprintField), !store.sprints.isEmpty {
@@ -1345,7 +1464,7 @@ struct IssueDetailView: View {
                         Button {
                             setSprint(s)
                         } label: {
-                            if s.id == issue.activeSprint?.id {
+                            if s.id == shown[\.activeSprint]?.id {
                                 Label(s.name, systemImage: "checkmark")
                             } else {
                                 Text(s.name)
@@ -1353,29 +1472,33 @@ struct IssueDetailView: View {
                         }
                     }
                 } label: {
-                    Text(issue.activeSprint?.name ?? String(localized: "None")).foregroundStyle(
-                        issue.activeSprint == nil ? .secondary : .primary)
+                    Text(shown[\.activeSprint]?.name ?? String(localized: "None")).foregroundStyle(
+                        shown[\.activeSprint] == nil ? .secondary : .primary)
                 }
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
             }
         } else if jira?.client.sprintField != nil,
-            issue.fields.project?.projectTypeKey == "software" || issue.activeSprint != nil
+            shown.project?.projectTypeKey == "software" || shown[\.activeSprint] != nil
         {
             field("Sprint") {
-                Text(issue.activeSprint?.name ?? String(localized: "None")).foregroundStyle(
-                    issue.activeSprint == nil ? .secondary : .primary)
+                Text(shown[\.activeSprint]?.name ?? String(localized: "None")).foregroundStyle(
+                    shown[\.activeSprint] == nil ? .secondary : .primary)
             }
         }
-        let due = issue.fields.duedate.flatMap(DueDate.parse)
+    }
+
+    @ViewBuilder private var dueField: some View {
+        let _ = store.shown  // overdue as of today, as the ages are
+        let due = shown.duedate.flatMap(DueDate.parse)
         if due != nil || store.canEdit("duedate") || store.editMeta == nil {
             field("Due") {
                 Button {
-                    showDueDate = true
+                    ui.showDueDate = true
                 } label: {
                     let overdue =
                         due.map { $0 < Calendar.current.startOfDay(for: .now) } == true
-                        && issue.fields.status.statusCategory.key != "done"
+                        && shown.status.statusCategory.key != "done"
                     Text(due?.formatted(date: .abbreviated, time: .omitted) ?? String(localized: "None"))
                         .foregroundStyle(
                             due == nil
@@ -1384,9 +1507,9 @@ struct IssueDetailView: View {
                 .buttonStyle(.plain)
                 .disabled(!store.canEdit("duedate"))
                 .editable(store.canEdit("duedate"))
-                .popover(isPresented: $showDueDate, arrowEdge: .leading) {
+                .popover(isPresented: $ui.showDueDate, arrowEdge: .leading) {
                     DueDatePicker(date: due) { new in
-                        showDueDate = false
+                        ui.showDueDate = false
                         let day = new.map { DueDate.string($0) }
                         optimistic(\.duedate, day) {
                             try await $0.editIssue(key, fields: ["duedate": day.map(JSONValue.string) ?? .null])
@@ -1395,6 +1518,9 @@ struct IssueDetailView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var pointsField: some View {
         if let pf = store.pointsField(jira?.client) {
             field("Story Points") {
                 Menu {
@@ -1405,21 +1531,22 @@ struct IssueDetailView: View {
                         }
                     }
                 } label: {
-                    Text(issue.points?.formatted() ?? String(localized: "None")).foregroundStyle(
-                        issue.points == nil ? .secondary : .primary)
+                    Text(shown[\.points]?.formatted() ?? String(localized: "None")).foregroundStyle(
+                        shown[\.points] == nil ? .secondary : .primary)
                 }
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
             }
-        } else if issue.points != nil || !(jira?.client.pointsFields.isEmpty ?? true) {
+        } else if shown[\.points] != nil || !(jira?.client.pointsFields.isEmpty ?? true) {
             field("Story Points") {
-                Text(issue.points?.formatted() ?? String(localized: "None")).foregroundStyle(
-                    issue.points == nil ? .secondary : .primary)
+                Text(shown[\.points]?.formatted() ?? String(localized: "None")).foregroundStyle(
+                    shown[\.points] == nil ? .secondary : .primary)
             }
         }
-        multiValue("Components", field: "components", current: issue.fields.components ?? [])
-        multiValue("Fix Versions", field: "fixVersions", current: issue.fields.fixVersions ?? [])
-        if let w = issue.fields.watches {
+    }
+
+    @ViewBuilder private var watchersField: some View {
+        if let w = shown.watches {
             field(
                 "Watchers",
                 hint: hint(.watch) {
@@ -1427,7 +1554,7 @@ struct IssueDetailView: View {
                 }
             ) {
                 Button {
-                    showWatchers = true
+                    ui.showWatchers = true
                 } label: {
                     Label("\(w.watchCount) watching", systemImage: w.isWatching ? "eye.fill" : "eye")
                         .foregroundStyle(w.isWatching ? Color.accentColor : .primary)
@@ -1437,13 +1564,16 @@ struct IssueDetailView: View {
                 .editable()
                 .help("Who is watching; right-click to watch or unwatch")
                 .contextMenu { watchToggle(w) }
-                .popover(isPresented: $showWatchers, arrowEdge: .leading) {
+                .popover(isPresented: $ui.showWatchers, arrowEdge: .leading) {
                     WatchersView(key: key) { watchToggle(w) }
                 }
             }
         }
-        if let c = issue.fields.created { field("Created") { Text(c.formatted(date: .abbreviated, time: .shortened)) } }
-        if let u = issue.fields.updated {
+    }
+
+    @ViewBuilder private var datesFields: some View {
+        if let c = shown.created { field("Created") { Text(c.formatted(date: .abbreviated, time: .shortened)) } }
+        if let u = shown.updated {
             field("Updated") { AgeText(date: u, age: relativeTime(u), store: store).help(u.formatted()) }
         }
     }
@@ -1563,11 +1693,12 @@ struct IssueDetailView: View {
     }
 
     private func refs(_ refs: [IssueRef]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let related = store.related  // here, for the part to follow: the rows are built apart from it
+        return VStack(alignment: .leading, spacing: 6) {
             ForEach(refs) { r in
                 relatedRow(
                     r.key, icon: r.fields.issuetype?.iconUrl, summary: r.fields.summary, status: r.fields.status,
-                    assignee: store.related[r.key]?.fields.assignee)
+                    assignee: related[r.key]?.fields.assignee)
             }
         }
     }
@@ -1612,6 +1743,7 @@ struct IssueDetailView: View {
     }
 
     private func linksList(_ links: [IssueLink]) -> some View {
+        let related = store.related  // as in `refs`
         let grouped = Dictionary(grouping: links, by: \.relation)
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(grouped.keys.sorted(), id: \.self) { relation in
@@ -1621,7 +1753,7 @@ struct IssueDetailView: View {
                         if let o = link.other {
                             relatedRow(
                                 o.key, icon: o.fields.issuetype?.iconUrl, summary: o.fields.summary,
-                                status: o.fields.status, assignee: store.related[o.key]?.fields.assignee
+                                status: o.fields.status, assignee: related[o.key]?.fields.assignee
                             )
                             .contextMenu {
                                 Button("Remove Link", systemImage: "link.badge.minus", role: .destructive) {
@@ -1645,8 +1777,8 @@ struct IssueDetailView: View {
 
     /// "• 1d 7h logged • 3h remaining", in the title's weight: the time sits with the work log, not among the
     /// fields. The total only when two or more people logged time; with one, their group shows the same sum.
-    private func worklogTotals(_ issue: Issue, _ logs: [Worklog]) -> String? {
-        let tt = issue.fields.timetracking
+    private func worklogTotals(_ logs: [Worklog]) -> String? {
+        let tt = shown.timetracking
         var parts: [String] = []
         if WorklogGroup.make(logs).count > 1 {
             parts.append(String(localized: "\(LogWorkView.format(logs.reduce(0) { $0 + $1.timeSpentSeconds })) logged"))
@@ -1714,8 +1846,12 @@ struct IssueDetailView: View {
     }
 
     /// "Comments • M to add • 250 comments • newest first ↓". The order is a click on it, as the list's "sorted by".
-    private func commentsCard(_ issue: Issue) -> some View {
-        let count = issue.fields.comment?.total ?? 0
+    private var commentsCard: some View {
+        part(newestFirst) { $0.commentsPart }.id("comments")
+    }
+
+    private var commentsPart: some View {
+        let count = shown.comment?.total ?? 0
         return GlassCard(
             title: "Comments", detail: count > 0 ? "• " + String(localized: "\(count) comments") : nil,
             accessory: count > 1
@@ -1735,38 +1871,40 @@ struct IssueDetailView: View {
                     .buttonStyle(.plain).help("Sort order")) : nil,
             hint: hint(.comment) { String(localized: "\($0) to add") },
             collapsed: fold("\(shownKey)|comments")
-        ) { comments(issue) }
-        .id("comments")
+        ) { comments }
     }
 
-    private func comments(_ issue: Issue) -> some View {
+    private var comments: some View {
         VStack(alignment: .leading, spacing: 16) {
-            let list = issue.fields.comment?.comments ?? []
             // The composer sits at the newest end: above the thread newest first, below it oldest first.
             if newestFirst {
-                commentComposer()
+                part { $0.commentComposer }
                 Divider()
             }
-            if store.isPartial {
+            if shown[\.isPartial] {
                 DelayedSpinner()
-            } else if list.isEmpty {
+            } else if shown.comment?.comments.isEmpty != false {
                 Text("No comments yet").foregroundStyle(.tertiary)
             }
-            // AppKit: rows reused as they scroll, text laid out once, so a thread of a thousand comments scrolls at
-            // the display's rate (see CommentThread.swift).
-            if !list.isEmpty {
-                CommentThread(
-                    comments: list, newestFirst: newestFirst, attachments: issue.fields.attachment ?? [],
-                    meID: jira?.me?.accountId, editingID: editingCommentID, replyingTo: replyingTo,
-                    editor: { c, focus in AnyView(commentEditor(c, focus: focus)) },
-                    replier: { root, focus in AnyView(replyComposer(root, focus: focus)) },
-                    onEdit: beginCommentEdit, onDelete: deleteComment, onReply: beginReply, onPreview: preview,
-                    loadImage: loadImage, client: jira?.client, store: store)
-            }
+            part(newestFirst) { $0.thread }
             if !newestFirst {
                 Divider()
-                commentComposer()
+                part { $0.commentComposer }
             }
+        }
+    }
+
+    @ViewBuilder private var thread: some View {
+        // AppKit: rows reused as they scroll, text laid out once, so a thread of a thousand comments scrolls at the
+        // display's rate (see CommentThread.swift).
+        if let list = shown.comment?.comments, !list.isEmpty {
+            CommentThread(
+                comments: list, newestFirst: newestFirst, attachments: shown.attachment ?? [],
+                meID: jira?.me?.accountId, editingID: ui.editingCommentID, replyingTo: ui.replyingTo,
+                editor: { c, focus in AnyView(commentEditor(c, focus: focus)) },
+                replier: { root, focus in AnyView(replyComposer(root, focus: focus)) },
+                onEdit: beginCommentEdit, onDelete: deleteComment, onReply: beginReply, onPreview: preview,
+                loadImage: loadImage, client: jira?.client, store: store)
         }
     }
 
@@ -1774,18 +1912,18 @@ struct IssueDetailView: View {
     private func commentEditor(_ c: Comment, focus: FocusState<Bool>.Binding) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Composer(
-                text: $editDraft, mentions: $editMentions, placeholder: "Edit comment", uploadImage: uploadPasted,
+                text: $ui.editDraft, mentions: $ui.editMentions, placeholder: "Edit comment", uploadImage: uploadPasted,
                 focus: focus,
                 actions: AnyView(
                     HStack(spacing: 10) {
                         Button("Cancel") { cancelCommentEdit() }.glassButton().keyboardShortcut(cancelKey(.comment))
                         Button("Save") { saveCommentEdit(c) }.glassButton(prominent: true)
                             .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                            .disabled(editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(ui.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }), keep: { draft in Drafts.shared.keep(target) { $0.edit = draft } }, floatingSuggestions: false
             )
-            .focusSoon(focus, if: !broughtBack.contains(.comment))
-            .onChange(of: focus.wrappedValue) { _, focused in if focused { broughtBack.remove(.comment) } }
+            .focusSoon(focus, if: !ui.broughtBack.contains(.comment))
+            .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.comment) } }
             if c.body.hasLossyNodes, let web = jira?.client.browseURL(key) {
                 LossyNote(
                     text:
@@ -1801,7 +1939,7 @@ struct IssueDetailView: View {
     /// The reply composer under a thread, hosted in the AppKit thread as the comment editor is.
     private func replyComposer(_ root: String, focus: FocusState<Bool>.Binding) -> some View {
         Composer(
-            text: $replyDraft, mentions: $replyMentions, placeholder: "Reply…  ⌘↩ to send", minHeight: 44,
+            text: $ui.replyDraft, mentions: $ui.replyMentions, placeholder: "Reply…  ⌘↩ to send", minHeight: 44,
             uploadImage: uploadPasted, focus: focus,
             actions: AnyView(
                 HStack(spacing: 10) {
@@ -1809,12 +1947,12 @@ struct IssueDetailView: View {
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(
-                            replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                || sendingReplies.contains(target))
+                            ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || ui.sendingReplies.contains(target))
                 }), floatingSuggestions: false
         )
-        .focusSoon(focus, if: !broughtBack.contains(.reply))
-        .onChange(of: focus.wrappedValue) { _, focused in if focused { broughtBack.remove(.reply) } }
+        .focusSoon(focus, if: !ui.broughtBack.contains(.reply))
+        .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.reply) } }
         .environment(session)
         .environment(\.jira, jira)
     }
@@ -1845,10 +1983,10 @@ struct IssueDetailView: View {
         }
     }
 
-    private func commentComposer() -> some View {
+    private var commentComposer: some View {
         CommentComposer(
-            target: target, disabled: !live || editingCommentID != nil, focusRequest: commentRequest,
-            uploadImage: uploadPasted, focus: $commentFocused
+            target: target, disabled: !live || ui.editingCommentID != nil, focusRequest: ui.commentRequest,
+            uploadImage: uploadPasted
         ) { doc in
             postComment(doc)
         }
@@ -1880,31 +2018,17 @@ struct IssueDetailView: View {
             ToolbarItem(placement: .navigation) {
                 // A new window has no issue yet: the list's copy names the parent and type, so the title is whole
                 // from the first frame instead of growing a parent half a second later.
-                WindowTitle(
-                    issue: store.issue ?? jira?.peek[key], key: key, back: back, forward: forward, open: open
-                )
+                part { page in
+                    WindowTitle(
+                        issue: page.store.hasIssue ? page.shown[\.heading] : page.jira?.peek[page.key]?.heading,
+                        key: page.key, back: page.back, forward: page.forward, open: page.open)
+                }
                 .id(ObjectIdentifier(store))  // a window opening has its title at once, no step from the last one's
             }
             .glassTitle()
         }
         ToolbarItem {
-            Button {
-                perform(.refresh)
-            } label: {
-                // While a write or a refresh runs, the button is the spinner, then the arrow again. Symbols, not a
-                // ProgressView: a custom view took the button out of its glass group. Both always laid out, so the
-                // button keeps the wider one's width and nothing beside it moves.
-                let busy = store.isWorking || refreshing
-                Label {
-                    Text("Refresh")
-                } icon: {
-                    ZStack {
-                        Image(systemName: "progress.indicator").opacity(0).overlay { BusySymbol(on: busy) }
-                        Image(systemName: "arrow.clockwise").opacity(busy ? 0 : 1)
-                    }
-                }
-            }
-            .help("Refresh (⇧⌘R)")
+            part { $0.refreshButton }
         }
         // A window's history sits with Refresh; the preview keeps it on the Description card.
         if !embedded {
@@ -1915,7 +2039,7 @@ struct IssueDetailView: View {
                     Label("Activity History", systemImage: "clock.arrow.circlepath")
                 }
                 .help("Activity history (⌥⌘H)")
-                .disabled(store.issue == nil)
+                .disabled(!store.hasIssue)
             }
         }
         // The Issue menu's actions, one click each, in one group; Copy Link and Open in Browser stay in the menu
@@ -1928,6 +2052,27 @@ struct IssueDetailView: View {
         actionItems  // the search field after it brings its own flexible space
     }
 
+    /// Apart from the toolbar around it, which would be made anew as a write starts and ends.
+    private var refreshButton: some View {
+        Button {
+            perform(.refresh)
+        } label: {
+            // While a write or a refresh runs, the button is the spinner, then the arrow again. Symbols, not a
+            // ProgressView: a custom view took the button out of its glass group. Both always laid out, so the
+            // button keeps the wider one's width and nothing beside it moves.
+            let busy = store.isWorking || ui.refreshing
+            Label {
+                Text("Refresh")
+            } icon: {
+                ZStack {
+                    Image(systemName: "progress.indicator").opacity(0).overlay { BusySymbol(on: busy) }
+                    Image(systemName: "arrow.clockwise").opacity(busy ? 0 : 1)
+                }
+            }
+        }
+        .help("Refresh (⇧⌘R)")
+    }
+
     /// Attach and the Issue menu's actions that open a form, one click each.
     @ToolbarContentBuilder private var actionItems: some ToolbarContent {
         ToolbarItem {
@@ -1937,68 +2082,70 @@ struct IssueDetailView: View {
                 Label("Attach Files", systemImage: "paperclip")
             }
             .help("Attach files (⌥⌘A). You can also drop them anywhere or paste an image.")
-            .disabled(store.issue == nil)
+            .disabled(!store.hasIssue)
         }
         ToolbarItem {
             Button {
                 perform(.subtask)
             } label: {
-                if store.issue?.isEpic == true {
+                if store.hasIssue && shown[\.isEpic] {
                     Label("Create Child Issue…", systemImage: "plus.square.on.square")
                 } else {
                     Label("Create Subtask…", systemImage: "plus.square.on.square")
                 }
             }
             .help(
-                store.issue?.isEpic == true
+                store.hasIssue && shown[\.isEpic]
                     ? "Create child issue (⇧⌘N)"
-                    : store.issue?.fields.issuetype.isSubtask == true
+                    : store.hasIssue && shown.issuetype.isSubtask
                         ? "A subtask can't have subtasks in Jira" : "Create subtask (⇧⌘N)"
             )
-            .disabled(store.issue == nil || store.issue?.fields.issuetype.isSubtask == true)
+            .disabled(!store.hasIssue || shown.issuetype.isSubtask)
         }
         ToolbarItem {
             Button {
-                showLink = true
+                ui.showLink = true
             } label: {
                 Label("Link Issue…", systemImage: "link")
             }
             .help("Link issue (⇧⌘L)")
-            .disabled(store.issue == nil)
-            .popover(isPresented: $showLink, arrowEdge: .bottom) {
+            .disabled(!store.hasIssue)
+            .popover(isPresented: $ui.showLink, arrowEdge: .bottom) {
                 LinkIssueView(key: key, types: store.linkTypes) { type, outward, inward in
-                    showLink = false
+                    ui.showLink = false
                     addLink(type, from: outward, to: inward)
                 }
             }
         }
         ToolbarItem {
             Button {
-                showLogWork = true
+                ui.showLogWork = true
             } label: {
                 Label("Log Work…", systemImage: "clock")
             }
             .help("Log work (⌥⌘L)")
-            .disabled(store.issue == nil)
-            .popover(isPresented: $showLogWork, arrowEdge: .bottom) {
-                LogWorkView(refused: refusedLog?.target == target ? refusedLog?.entry : nil) {
+            .disabled(!store.hasIssue)
+            .popover(isPresented: $ui.showLogWork, arrowEdge: .bottom) {
+                LogWorkView(refused: ui.refusedLog?.target == target ? ui.refusedLog?.entry : nil) {
                     seconds, comment, started in
-                    showLogWork = false
+                    ui.showLogWork = false
                     logWork(.init(seconds: seconds, comment: comment, started: started))
                 }
             }
         }
         ToolbarItem {
             Button {
-                showRemind = true
+                ui.showRemind = true
             } label: {
                 Label("Remind Me…", systemImage: "bell")
             }
             .help("Remind me (⌥⌘R)")
-            .disabled(store.issue == nil)
-            .popover(isPresented: $showRemind, arrowEdge: .bottom) {
+            .disabled(!store.hasIssue)
+            .popover(isPresented: $ui.showRemind, arrowEdge: .bottom) {
                 if let url = jira?.client.browseURL(key) {
-                    ReminderView(url: url, key: key, summary: store.issue?.fields.summary ?? "") { showRemind = false }
+                    ReminderView(url: url, key: key, summary: store.hasIssue ? shown.summary : "") {
+                        ui.showRemind = false
+                    }
                 }
             }
         }
@@ -2007,23 +2154,23 @@ struct IssueDetailView: View {
     // MARK: Actions
 
     private var actions: IssueActions? {
-        guard let issue = store.issue else { return nil }
+        guard store.hasIssue else { return nil }
         // Nothing read off the previous issue is offered while it is on screen (`perform` refuses it too), but Back
         // and Escape keep working.
         return IssueActions(
             target: target,
-            watching: live && issue.fields.watches?.isWatching == true,
+            watching: live && shown.watches?.isWatching == true,
             assignedToMe: live
-                && IssueActions.isMine(assignee: issue.fields.assignee?.accountId, me: jira?.me?.accountId),
+                && IssueActions.isMine(assignee: shown.assignee?.accountId, me: jira?.me?.accountId),
             transitions: live ? store.transitions : [],
             canEditSummary: live && store.canEdit("summary"),
             canEditDescription: live && store.canEdit("description"),
-            isEpic: live && issue.isEpic,
-            isSubtask: issue.fields.issuetype.isSubtask,
-            isEditing: summaryDraft != nil && !broughtBack.contains(.summary)
-                || descriptionDraft != nil && !broughtBack.contains(.description)
-                || editingCommentID != nil && !broughtBack.contains(.comment)
-                || replyingTo != nil && !broughtBack.contains(.reply),
+            isEpic: live && shown[\.isEpic],
+            isSubtask: shown.issuetype.isSubtask,
+            isEditing: ui.summaryDraft != nil && !ui.broughtBack.contains(.summary)
+                || ui.descriptionDraft != nil && !ui.broughtBack.contains(.description)
+                || ui.editingCommentID != nil && !ui.broughtBack.contains(.comment)
+                || ui.replyingTo != nil && !ui.broughtBack.contains(.reply),
             back: back,
             embedded: embedded,
             perform: perform
@@ -2040,7 +2187,7 @@ struct IssueDetailView: View {
         case .openInBrowser: NSWorkspace.shared.open(jira.client.browseURL(key))
         case .openInWindow: IssueWindows.open(target)
         case .copyLink: copyToPasteboard(jira.client.browseURL(key).absoluteString)
-        case .assign: reveal(.assignee, .middle) { showAssign = true }
+        case .assign: reveal(.assignee, .middle) { ui.showAssign = true }
         // I and W toggle from the store, so each shows its change at once: a second press then reads the first one's
         // outcome, not the issue from before it, and sends the opposite write rather than the same one again.
         case .assignToMe:
@@ -2048,9 +2195,9 @@ struct IssueDetailView: View {
             let to =
                 IssueActions.isMine(assignee: store.issue?.fields.assignee?.accountId, me: me.accountId) ? nil : me
             optimistic(\.assignee, to) { try await $0.assign(key, to: to?.accountId) }
-        case .changeStatus: reveal(.status, .middle) { showStatus = true }
-        case .changePriority: reveal(.priority, .middle) { showPriority = true }
-        case .editLabels: reveal(.labels, .middle) { showLabels = true }
+        case .changeStatus: reveal(.status, .middle) { ui.showStatus = true }
+        case .changePriority: reveal(.priority, .middle) { ui.showPriority = true }
+        case .editLabels: reveal(.labels, .middle) { ui.showLabels = true }
         case .watch:
             let w = store.issue?.fields.watches
             let on = w?.isWatching != true
@@ -2059,21 +2206,20 @@ struct IssueDetailView: View {
                 try await $0.watch(key, on, me: me)
             }
         case .transition(let id): transition(id)
-        case .remind: showRemind = true
+        case .remind: ui.showRemind = true
         // An editor already open keeps its draft and only takes the keyboard back: starting over dropped the typing.
         case .editSummary:
             reveal(.summary, .start) {
-                guard summaryDraft == nil else { return refocus($summaryFocused) }
-                caretPending = true
-                summarySession += 1
-                broughtBack.remove(.summary)
-                summaryDraft = summary
+                guard ui.summaryDraft == nil else { return refocus($summaryFocused) }
+                ui.caretPending = true
+                ui.summarySession += 1
+                ui.broughtBack.remove(.summary)
+                ui.summaryDraft = summary
             }
         case .editDescription:
-            guard let issue = store.issue else { return }
             reveal(.description, .start) {
-                guard descriptionDraft == nil else { return refocus($descriptionFocused) }
-                beginDescriptionEdit(issue)
+                guard ui.descriptionDraft == nil else { return refocus($descriptionFocused) }
+                beginDescriptionEdit()
             }
         case .comment:
             // A folded thread opens first, so there is a box to write in.
@@ -2082,11 +2228,11 @@ struct IssueDetailView: View {
             thread.wrappedValue = false
             Task {
                 if opening { try? await Task.sleep(for: .milliseconds(300)) }
-                reveal(.composer, .middle) { commentRequest += 1 }
+                reveal(.composer, .middle) { ui.commentRequest += 1 }
             }
         case .attach: attachFiles()
-        case .link: showLink = true
-        case .logWork: showLogWork = true
+        case .link: ui.showLink = true
+        case .logWork: ui.showLogWork = true
         case .subtask:
             // On an epic, a task in it.
             openWindow(
@@ -2101,9 +2247,9 @@ struct IssueDetailView: View {
                     accountID: target.accountID, projectKey: store.issue?.fields.project?.key, cloneKey: key))
         case .refresh:
             Task {
-                refreshing = true
+                ui.refreshing = true
                 await store.load(jira, key: key)
-                refreshing = false
+                ui.refreshing = false
             }
         case .history: openWindow(id: "history", value: target)
         }
@@ -2192,12 +2338,12 @@ struct IssueDetailView: View {
             $0.author?.accountId == me?.accountId && $0.timeSpentSeconds == seconds
                 && abs($0.started.timeIntervalSince(started)) < 1
         }
-        refusedLog = nil
+        ui.refusedLog = nil
         let write = change(\.logs, sent.draft.id, { sent.show(in: &$0) }) {
             try await $0.addWorklog(
                 key, seconds: seconds, comment: comment, started: started, adjustsEstimate: estimated)
         }
-        Task { if !(await write.value) { refusedLog = (t, entry) } }
+        Task { if !(await write.value) { ui.refusedLog = (t, entry) } }
     }
 
     /// `from` <the type's outward wording> `to`, this issue being either: the row names the other as this Mac knows it.
@@ -2280,24 +2426,25 @@ struct IssueDetailView: View {
     /// (when SwiftUI rounded the field's height under its text's), which drew the text half a point above the title it
     /// replaced. Called on every selection change, as typing a new line lays the clip view out again.
     private func alignSummaryEditor(_ tv: NSTextView?) {
-        guard summaryDraft != nil, let tv, tv.isFieldEditor, tv.window?.firstResponder === tv, let clip = tv.superview,
+        guard ui.summaryDraft != nil, let tv, tv.isFieldEditor, tv.window?.firstResponder === tv,
+            let clip = tv.superview,
             (clip.superview as? NSTextField)?.cell?.wraps == true, clip.bounds.origin != clip.frame.origin
         else { return }
         clip.setBoundsOrigin(clip.frame.origin)
     }
 
     private func placeCaret(in tv: NSTextView?) {
-        guard caretPending, let tv, let window = tv.window, window.isKeyWindow, window.firstResponder === tv,
+        guard ui.caretPending, let tv, let window = tv.window, window.isKeyWindow, window.firstResponder === tv,
             tv.selectedRange().length == (tv.string as NSString).length, tv.selectedRange().length > 0
         else { return }
-        caretPending = false
+        ui.caretPending = false
         var index = (tv.string as NSString).length
-        if let at = editClick {
+        if let at = ui.editClick {
             let local = tv.convert(window.convertPoint(fromScreen: at), from: nil)
             index = tv.characterIndexForInsertion(at: local)
         }
-        let pressed = editClick != nil
-        editClick = nil
+        let pressed = ui.editClick != nil
+        ui.editClick = nil
         tv.setSelectedRange(NSRange(location: index, length: 0))
         // The button still down: the press goes on as a drag that selects from the caret, as in any text field. A
         // turn later: the loop runs until the button is let go, and this is inside the editor's selection change.
@@ -2326,16 +2473,16 @@ struct IssueDetailView: View {
     /// ↩ saves and hands the keyboard back. `blurred`: the keyboard went elsewhere on the page and stays there, and an
     /// emptied field goes back to the title as it was.
     private func saveSummary(blurred: Bool = false) {
-        guard let draft = summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty else {
-            if blurred { summaryDraft = nil }
+        guard let draft = ui.summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty else {
+            if blurred { ui.summaryDraft = nil }
             return
         }
         guard draft.utf16.count <= 255 else { return }
-        summaryDraft = nil
+        ui.summaryDraft = nil
         if !blurred { returnKeyboard() }
         guard draft != store.issue?.fields.summary else { return }
         let key = key
-        let session = summarySession
+        let session = ui.summarySession
         let write = optimistic(\.summary, draft) {
             try await $0.editIssue(key, fields: ["summary": .string(draft)])
         }
@@ -2344,11 +2491,11 @@ struct IssueDetailView: View {
             // copy of the view's) only which it was on.
             guard !(await write.value) else { return }
             let shown = store.key == key && store.account == target.accountID && !store.paused
-            if shown, summaryDraft != nil || summarySession != session { return }
+            if shown, ui.summaryDraft != nil || ui.summarySession != session { return }
             Drafts.shared.update(target) { $0.summary = draft }
             guard shown else { return }
-            broughtBack.insert(.summary)
-            summaryDraft = draft
+            ui.broughtBack.insert(.summary)
+            ui.summaryDraft = draft
         }
     }
 
@@ -2357,7 +2504,7 @@ struct IssueDetailView: View {
     private func commitSummary(of old: IssueTarget) {
         // The old issue's own account: the page may have moved to an issue of another one.
         guard let state = session.state(old.accountID), let issue = store.issue, issue.key == old.key,
-            let draft = summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty,
+            let draft = ui.summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty,
             draft.utf16.count <= 255, draft != issue.fields.summary
         else { return }
         let key = old.key
@@ -2401,19 +2548,19 @@ struct IssueDetailView: View {
         pageReveal.reveal([target] + card, placement) { if store.displayed == shown { action() } }
     }
 
-    private func beginDescriptionEdit(_ issue: Issue) {
-        guard live else { return }
-        broughtBack.remove(.description)
+    private func beginDescriptionEdit() {
+        guard live, let issue = store.issue else { return }
+        ui.broughtBack.remove(.description)
         var mentions: [String: String] = [:]
-        descriptionDraft = issue.fields.description?.markdown(mentions: &mentions) ?? ""
-        descriptionOriginal = descriptionDraft ?? ""
-        descriptionMentions = mentions
+        ui.descriptionDraft = issue.fields.description?.markdown(mentions: &mentions) ?? ""
+        ui.descriptionOriginal = ui.descriptionDraft ?? ""
+        ui.descriptionMentions = mentions
     }
 
     /// Escape or Cancel closes at once, no question asked: a draft is only ever lost by this deliberate step,
     /// never by a switch to another issue or a relaunch.
     private func cancelDescriptionEdit() {
-        descriptionDraft = nil
+        ui.descriptionDraft = nil
         returnKeyboard()
     }
 
@@ -2425,13 +2572,13 @@ struct IssueDetailView: View {
 
     private func saveDescription() {
         Composer.handOverTyping()
-        guard let draft = descriptionDraft else { return }
-        descriptionDraft = nil
+        guard let draft = ui.descriptionDraft else { return }
+        ui.descriptionDraft = nil
         returnKeyboard()
-        guard draft != descriptionOriginal else { return }
-        let doc = ADFNode.document(markdown: draft, mentions: descriptionMentions)
+        guard draft != ui.descriptionOriginal else { return }
+        let doc = ADFNode.document(markdown: draft, mentions: ui.descriptionMentions)
         guard let value = try? JSONValue(doc) else { return }
-        let (t, mentions, original) = (target, descriptionMentions, descriptionOriginal)
+        let (t, mentions, original) = (target, ui.descriptionMentions, ui.descriptionOriginal)
         // Here, not in the task: the editor closed in this frame, over the text from before the edit.
         let write = optimistic(\.description, doc) { try await $0.editIssue(key, fields: ["description": value]) }
         Task {
@@ -2457,53 +2604,53 @@ struct IssueDetailView: View {
 
     private func beginCommentEdit(_ c: Comment) {
         guard live, !PendingID.holds(c.id) else { return }
-        broughtBack.remove(.comment)
+        ui.broughtBack.remove(.comment)
         var mentions: [String: String] = [:]
-        editDraft = c.body.markdown(mentions: &mentions)
-        editOriginal = editDraft
-        editMentions = mentions
-        replyingTo = nil
-        editingCommentID = c.id
+        ui.editDraft = c.body.markdown(mentions: &mentions)
+        ui.editOriginal = ui.editDraft
+        ui.editMentions = mentions
+        ui.replyingTo = nil
+        ui.editingCommentID = c.id
     }
 
     private func cancelCommentEdit() {
-        editingCommentID = nil
+        ui.editingCommentID = nil
         returnKeyboard()
     }
 
     /// Opens the reply composer under a thread, closing the comment editor; another thread starts a new draft.
     private func beginReply(_ root: String) {
         guard !PendingID.holds(root) else { return }
-        broughtBack.remove(.reply)
-        editingCommentID = nil
-        if replyingTo != root { (replyDraft, replyMentions) = ("", [:]) }
-        replyingTo = root
+        ui.broughtBack.remove(.reply)
+        ui.editingCommentID = nil
+        if ui.replyingTo != root { (ui.replyDraft, ui.replyMentions) = ("", [:]) }
+        ui.replyingTo = root
     }
 
     private func cancelReply() {
-        replyingTo = nil
+        ui.replyingTo = nil
         returnKeyboard()
     }
 
     /// Closes at once, the reply in its thread; one Jira refuses comes back in the composer, above anything typed since.
     private func postReply(_ root: String) {
         Composer.handOverTyping()
-        let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard live, !body.isEmpty, sendingReplies.insert(target).inserted else { return }
-        let (t, text, mentions) = (target, replyDraft, replyMentions)
+        let body = ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard live, !body.isEmpty, ui.sendingReplies.insert(target).inserted else { return }
+        let (t, text, mentions) = (target, ui.replyDraft, ui.replyMentions)
         let write = postComment(ADFNode.document(markdown: body, mentions: mentions), parent: root)
-        (replyDraft, replyMentions) = ("", [:])
+        (ui.replyDraft, ui.replyMentions) = ("", [:])
         cancelReply()
         Task {
-            defer { sendingReplies.remove(t) }
+            defer { ui.sendingReplies.remove(t) }
             guard !(await write.value) else { return }
             Composer.handOverTyping()
             if store.key == t.key, store.account == t.accountID, !store.paused, !OutgoingWrites.shared.quitting {
-                replyDraft = Drafts.joined(text, replyDraft)
-                replyMentions.merge(mentions) { new, _ in new }
-                if replyingTo == nil {
-                    broughtBack.insert(.reply)
-                    replyingTo = root
+                ui.replyDraft = Drafts.joined(text, ui.replyDraft)
+                ui.replyMentions.merge(mentions) { new, _ in new }
+                if ui.replyingTo == nil {
+                    ui.broughtBack.insert(.reply)
+                    ui.replyingTo = root
                 }
             } else {
                 // The page shows another issue, its window closed, or the app is quitting: a reply has no draft on disk,
@@ -2519,7 +2666,7 @@ struct IssueDetailView: View {
     /// Deletes at once; the comment lands in the Bin.
     private func deleteComment(_ c: Comment) {
         guard !PendingID.holds(c.id) else { return }
-        if c.id == replyingTo { replyingTo = nil }  // its thread may go with it
+        if c.id == ui.replyingTo { ui.replyingTo = nil }  // its thread may go with it
         let account = target.accountID
         remove(\.thread, c.id) {
             try await $0.deleteComment(key, id: c.id)
@@ -2529,11 +2676,11 @@ struct IssueDetailView: View {
 
     private func saveCommentEdit(_ c: Comment) {
         Composer.handOverTyping()
-        editingCommentID = nil
+        ui.editingCommentID = nil
         returnKeyboard()
-        guard editDraft != editOriginal else { return }
-        let doc = ADFNode.document(markdown: editDraft, mentions: editMentions)
-        let (t, draft, mentions, original) = (target, editDraft, editMentions, editOriginal)
+        guard ui.editDraft != ui.editOriginal else { return }
+        let doc = ADFNode.document(markdown: ui.editDraft, mentions: ui.editMentions)
+        let (t, draft, mentions, original) = (target, ui.editDraft, ui.editMentions, ui.editOriginal)
         // Here, not in the task: the editor closed in this frame, over the text from before the edit.
         let write = change(
             \.thread, c.id, { all in all.indices.filter { all[$0].id == c.id }.forEach { all[$0].body = doc } }
@@ -2627,27 +2774,29 @@ struct CommentComposer: View {
     let disabled: Bool
     let focusRequest: Int
     let uploadImage: (Data, String) async throws -> URL
-    var focus: FocusState<Bool>.Binding
     /// Shows the comment and posts it; true once Jira has it.
     let send: (ADFNode) -> Task<Bool, Never>
     @State private var text = ""
     @State private var mentions: [String: String] = [:]
+    /// Its own, not the page's: ⌘↩ is on the button only while the box has the keyboard, and the page's focus changing
+    /// draws no part of the page again.
+    @FocusState private var focused: Bool
 
     var body: some View {
         Composer(
             text: $text, mentions: $mentions, placeholder: "Add a comment…  ⌘↩ to send", minHeight: 44,
-            uploadImage: uploadImage, focus: focus,
+            uploadImage: uploadImage, focus: $focused,
             actions: AnyView(
                 Button("Comment") { post() }
                     .glassButton(prominent: true)
                     // Only while this box has focus: the description and comment editors share the shortcut.
-                    .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .disabled(
                         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
                             || Drafts.shared.sending[target] != nil)),
             keep: { draft in Drafts.shared.keep(target) { $0.comment = kept(draft) } }
         )
-        .onChange(of: focusRequest) { focus.wrappedValue = true }
+        .onChange(of: focusRequest) { focused = true }
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
         // swaps its text by hand.
         .onAppear { load(target) }
@@ -2677,8 +2826,8 @@ struct CommentComposer: View {
         Drafts.shared.send(t)
         let write = send(ADFNode.document(markdown: body, mentions: named))
         (text, mentions) = ("", [:])
-        if focus.wrappedValue {
-            focus.wrappedValue = false
+        if focused {
+            focused = false
             NSApp.keyWindow?.focusList()
         }
         Task { Drafts.shared.sent(t, ok: await write.value, mentions: named) }
@@ -2759,7 +2908,7 @@ private struct PageLoader: View {
 /// and nothing else of it drawn again.
 struct AgeText: View {
     let date: Date
-    /// As of the page's last pass: a new one brings the text up to date too.
+    /// As of the last pass of the page's part: a new one brings the text up to date too.
     let age: String
     let store: IssueDetailStore
 
@@ -2821,10 +2970,10 @@ extension IssueDetailView: @MainActor Equatable {
 
 /// Parent → key. A click on the parent opens it (⌘-click beside); a click on the key copies it. Not selectable
 /// text: a double-click selected "CON" of "CON-7", and the parent is a link, not a quotation.
-/// Built from one issue as a whole: the key, its parent and its icon change together. Read off a store that had
+/// Built from one issue's `Heading` as a whole: the key, its parent and its icon change together. Read off a store that had
 /// moved on, the new key showed beside the old issue's parent for as long as the new issue took to load.
 private struct Crumb: View {
-    let issue: Issue?
+    let issue: Issue.Heading?
     /// Shown while there is no issue yet.
     let key: String
     let open: (String) -> Void
@@ -2834,7 +2983,7 @@ private struct Crumb: View {
     var body: some View {
         let key = issue?.key ?? self.key
         HStack(spacing: 6) {
-            if let p = issue?.fields.parent {
+            if let p = issue?.parent {
                 Button {
                     open(p.key)
                 } label: {
@@ -2853,7 +3002,7 @@ private struct Crumb: View {
                     .accessibilityHidden(true)  // a separator, not "Forward"
             }
             // Decorative: the Type field names the type, and in a toolbar the icon's label became the copy button's.
-            RemoteImage(url: issue?.fields.issuetype.iconUrl, placeholder: "circle").frame(width: 14, height: 14)
+            RemoteImage(url: issue?.icon, placeholder: "circle").frame(width: 14, height: 14)
                 .accessibilityHidden(true)
             Button {
                 copyToPasteboard(key)
@@ -2886,13 +3035,13 @@ private struct Crumb: View {
 /// arrive and leave with the title's motion instead of shoving it sideways in a single frame. A view of its own
 /// with its own state, so a step re-renders the title alone, not the page.
 private struct WindowTitle: View {
-    let issue: Issue?
+    let issue: Issue.Heading?
     let key: String
     let back: (() -> Void)?
     let forward: Bool
     let open: (String) -> Void
     /// The issue the title shows: it follows `issue` only once the next issue's page is on screen.
-    @State private var shown: Issue?
+    @State private var shown: Issue.Heading?
     /// Whether that title carries a Back: set with it, so Back comes and goes with the title it belongs to.
     @State private var hasBack = false
 
@@ -2921,7 +3070,7 @@ private struct WindowTitle: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: title?.key ?? key))
         .onChange(
-            of: [issue?.key, issue?.fields.parent?.key, issue?.fields.issuetype.iconUrl?.absoluteString], initial: true
+            of: [issue?.key, issue?.parent?.key, issue?.icon?.absoluteString], initial: true
         ) {
             guard let issue else { return }
             let b = back != nil
@@ -3105,6 +3254,34 @@ final class BusySymbolView: NSView {
             spoke.add(light, forKey: "light")
         }
     }
+}
+
+/// A part of the issue page, drawn again when something it reads changes: a field of the issue (`ShownIssue`), the
+/// store, the page's `PageState`, or `also`, which carries what the page holds in properties of its own (a focus, a
+/// default). The parts around it stay as they are. Read in the page's body, every field made every card, menu and
+/// button of the page anew: 30 ms for a W (CON-349).
+private struct Part<Also: Equatable, Content: View>: View, @MainActor Equatable {
+    let page: IssueDetailView
+    let state: AccountState?
+    let also: Also
+    let content: @MainActor (IssueDetailView) -> Content
+    // No `.equatable()`: its wrapper is one view to a stack, and an empty part (no subtasks) then took a gap. SwiftUI
+    // compares by `==` without it, as this holds references.
+    var body: some View { content(page) }
+    /// Not by `content`: every part has one of its own, and the same at every pass.
+    static func == (a: Self, b: Self) -> Bool { a.page == b.page && a.state === b.state && a.also == b.also }
+}
+
+extension Issue {
+    /// What a title shows of its issue.
+    fileprivate struct Heading: Equatable {
+        let key: String
+        let parent: IssueRef?
+        let icon: URL?
+    }
+    fileprivate var heading: Heading { Heading(key: key, parent: fields.parent, icon: fields.issuetype.iconUrl) }
+    /// A row from a list has the summary and status but no description or comments yet.
+    fileprivate var isPartial: Bool { fields.comment == nil }
 }
 
 /// A small spinner that shows only once a wait has lasted: the full record of an issue usually lands within a
