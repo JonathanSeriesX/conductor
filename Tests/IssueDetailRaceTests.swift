@@ -442,4 +442,113 @@ extension IssueDetailRaceTests {
             XCTAssertEqual(Drafts.shared.issues[target], draft, "kept until the reader does something with it")
         }
     }
+
+    /// The window server turns the busy symbol from a write's start to its end, and in full screen too, where the
+    /// toolbar moves to a window of its own (CON-349).
+    @MainActor func testTheBusySymbolTurnsForAsLongAsItIsOn() throws {
+        let windows = (0..<2).map { _ in
+            NSWindow(
+                contentRect: .init(x: 0, y: 0, width: 80, height: 80), styleMask: .borderless, backing: .buffered,
+                defer: false)
+        }
+        for w in windows { w.isReleasedWhenClosed = false }
+        let symbol = BusySymbolView()
+        windows[0].contentView?.addSubview(symbol)
+        symbol.draw()
+        let spokes = try XCTUnwrap(symbol.layer?.sublayers)
+        XCTAssertEqual(spokes.count, 8)
+        XCTAssertTrue(spokes.allSatisfy { $0.contents != nil })
+        func turning() -> Int { spokes.count { $0.animation(forKey: "light") != nil } }
+        func pass() {
+            CATransaction.flush()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        XCTAssertTrue(symbol.isHidden)
+        symbol.on = true
+        pass()
+        XCTAssertFalse(symbol.isHidden)
+        XCTAssertEqual(turning(), 8)
+        windows[1].contentView?.addSubview(symbol)
+        pass()
+        XCTAssertEqual(turning(), 8, "in the window it moved to")
+        symbol.on = false
+        XCTAssertTrue(symbol.isHidden)
+        XCTAssertEqual(turning(), 0)
+    }
+
+    /// The busy symbol in a toolbar has the pixels of the system's own, at 1x and 2x, light and dark, also when the
+    /// look changes under it (CON-349).
+    @MainActor func testTheBusySymbolLooksAsTheSystemsDoes() throws {
+        final class Scaled: NSWindow {
+            var scale: CGFloat = 1
+            override var backingScaleFactor: CGFloat { scale }
+            override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+        }
+        struct Bar: View {
+            let ours: Bool
+            var body: some View {
+                Color.clear.frame(width: 600, height: 80).toolbar {
+                    ToolbarItem {
+                        Button {
+                        } label: {
+                            Label {
+                                Text("Refresh")
+                            } icon: {
+                                Image(systemName: "progress.indicator").opacity(ours ? 0 : 1)
+                                    .overlay { if ours { BusySymbol(on: true) } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        func find(_ v: NSView, _ name: String) -> NSView? {
+            String(describing: type(of: v)).hasPrefix(name) ? v : v.subviews.lazy.compactMap { find($0, name) }.first
+        }
+        /// The toolbar button's pixels, every spoke at full light.
+        func pixels(_ w: NSWindow) throws -> [UInt8] {
+            let item = try XCTUnwrap(w.contentView?.superview.flatMap { find($0, "ToolbarItemHostingView") })
+            for spoke in find(item, "BusySymbolView")?.layer?.sublayers ?? [] {
+                spoke.removeAllAnimations()
+                spoke.opacity = 1
+            }
+            item.layoutSubtreeIfNeeded()
+            item.displayIfNeeded()
+            let s = w.backingScaleFactor
+            let (width, height) = (Int(item.bounds.width * s), Int(item.bounds.height * s))
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            try bytes.withUnsafeMutableBytes {
+                let ctx = try XCTUnwrap(
+                    CGContext(
+                        data: $0.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                ctx.scaleBy(x: s, y: s)
+                item.layer?.render(in: ctx)
+            }
+            return bytes
+        }
+        for scale in [1, 2] as [CGFloat] {
+            let windows = [false, true].map { ours in
+                let w = Scaled(contentViewController: NSHostingController(rootView: Bar(ours: ours)))
+                w.scale = scale
+                w.isReleasedWhenClosed = false
+                w.alphaValue = 0  // a toolbar has no items until its window is on screen
+                w.setFrameOrigin(NSPoint(x: -9000, y: -9000))
+                w.orderBack(nil)
+                return w
+            }
+            defer { for w in windows { w.close() } }
+            for look in [
+                NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+            ] {
+                for w in windows { w.appearance = NSAppearance(named: look) }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+                let (system, ours) = (try pixels(windows[0]), try pixels(windows[1]))
+                XCTAssertGreaterThan(system.max() ?? 0, 40, "nothing drawn to compare with")
+                XCTAssertEqual(system.count, ours.count)
+                let apart = zip(system, ours).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                XCTAssertLessThan(apart, 16, "\(look.rawValue) at \(scale)x")
+            }
+        }
+    }
 }

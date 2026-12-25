@@ -1895,8 +1895,7 @@ struct IssueDetailView: View {
                     Text("Refresh")
                 } icon: {
                     ZStack {
-                        Image(systemName: "progress.indicator").opacity(busy ? 1 : 0)
-                            .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, isActive: busy)
+                        Image(systemName: "progress.indicator").opacity(0).overlay { BusySymbol(on: busy) }
                         Image(systemName: "arrow.clockwise").opacity(busy ? 0 : 1)
                     }
                 }
@@ -2946,6 +2945,146 @@ private struct GlassCircle: ViewModifier {
             content.glassEffect(.regular.interactive(), in: .circle)
         } else {
             content.background(.regularMaterial, in: .circle)
+        }
+    }
+}
+
+/// The symbol `progress.indicator` with its variable colour running round it, as `symbolEffect` draws it, but turned by
+/// the window server. As a symbol effect each frame of it was drawn on the main thread, which then waited until the last
+/// one was on screen: for as long as a write ran, a key was answered up to two frames late (CON-349).
+struct BusySymbol: NSViewRepresentable {
+    let on: Bool
+    @Environment(\.font) private var font
+    @Environment(\.imageScale) private var scale
+    @Environment(\.appearsActive) private var active
+    func makeNSView(context: Context) -> BusySymbolView { BusySymbolView() }
+    func updateNSView(_ v: BusySymbolView, context: Context) {
+        (v.font, v.scale, v.active) = (font, scale, active)
+        v.draw()
+        v.on = on
+    }
+}
+
+final class BusySymbolView: NSView {
+    // How SwiftUI draws the symbol here.
+    var font: Font?
+    var scale = Image.Scale.medium
+    var active = true
+    var on = false {
+        didSet {
+            guard on != oldValue else { return }
+            isHidden = !on
+            if on { turn() } else { spokes.forEach { $0.removeAllAnimations() } }
+        }
+    }
+    private let spokes = (0..<8).map { _ in CALayer() }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        isHidden = true
+        for l in spokes {
+            l.opacity = Self.dim
+            layer?.addSublayer(l)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        still { $0.frame = bounds }
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        draw()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        draw()
+    }
+
+    private func still(_ change: (CALayer) -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spokes.forEach(change)
+        CATransaction.commit()
+    }
+
+    private struct Look: Hashable {
+        let font: Font?
+        let scale: Image.Scale
+        let pixels: CGFloat
+        let ink: CGColor
+    }
+    private var look: Look?
+    private static var drawn: [Look: [CGImage]] = [:]
+
+    func draw() {
+        guard let pixels = window?.backingScaleFactor else { return }
+        // As the toolbar's other symbols: the label's colour, faint behind another window.
+        var ink = CGColor.black
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            ink = (active ? NSColor.labelColor : .tertiaryLabelColor).cgColor
+        }
+        let look = Look(font: font, scale: scale, pixels: pixels, ink: ink)
+        guard look != self.look else { return }
+        self.look = look
+        let images = Self.drawn[look] ?? Self.spokes(look)
+        Self.drawn[look] = images
+        var next = images.makeIterator()
+        still { $0.contents = next.next() }
+    }
+
+    /// The symbol in eight, by the eighth of the circle round each spoke: the first at twelve o'clock, on clockwise.
+    private static func spokes(_ look: Look) -> [CGImage] {
+        let symbol = ImageRenderer(
+            content: Image(systemName: "progress.indicator").font(look.font).imageScale(look.scale)
+                .foregroundStyle(Color(cgColor: look.ink)))
+        symbol.scale = look.pixels
+        guard let whole = symbol.cgImage else { return [] }
+        let box = CGRect(x: 0, y: 0, width: whole.width, height: whole.height)
+        return (0..<8).compactMap { k in
+            guard
+                let ctx = CGContext(
+                    data: nil, width: whole.width, height: whole.height, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            let (c, a) = (CGPoint(x: box.midX, y: box.midY), .pi / 2 - CGFloat(k) * .pi / 4)
+            ctx.move(to: c)
+            ctx.addArc(center: c, radius: box.width, startAngle: a + .pi / 8, endAngle: a - .pi / 8, clockwise: true)
+            ctx.clip()
+            // Turned over: the renderer fits the symbol to the pixels from the bottom up, a toolbar from the top down.
+            // As it came, it stood a pixel too high at 1x, with the soft edge of each spoke on the wrong side.
+            ctx.translateBy(x: 0, y: box.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(whole, in: box)
+            return ctx.makeImage()
+        }
+    }
+
+    // `symbolEffect`'s own times and opacities, read off its frames: every spoke fades to `dim` as it starts, then one
+    // after another lights up and fades again.
+    private static let dim: Float = 0.301
+    private static let fade: [Float] = [1, 0.978, 0.93, 0.855, 0.76, 0.655, 0.549, 0.455, 0.374, 0.322, 0.301]
+    private static let light: [Float] = [
+        0.301, 0.37, 0.569, 0.773, 0.935, 1, 0.995, 0.986, 0.977, 0.963, 0.94, 0.917, 0.884, 0.861, 0.829, 0.796, 0.759,
+        0.722, 0.683, 0.648, 0.611, 0.579, 0.532, 0.5, 0.468, 0.44, 0.407, 0.38, 0.356, 0.338, 0.319, 0.31, 0.301,
+        0.301,
+        0.301, 0.301, 0.301, 0.301, 0.301, 0.301, 0.301,
+    ]
+
+    private func turn() {
+        let turn = 0.784
+        for (k, spoke) in spokes.enumerated() {
+            let now = spoke.convertTime(CACurrentMediaTime(), from: nil)
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            (fade.values, fade.duration, fade.beginTime) = (Self.fade, 0.335, now)
+            let light = CAKeyframeAnimation(keyPath: "opacity")
+            (light.values, light.duration, light.repeatCount) = (Self.light, turn, .infinity)
+            light.beginTime = now + 0.43 + turn * Double(k) / 8
+            spoke.add(fade, forKey: "fade")
+            spoke.add(light, forKey: "light")
         }
     }
 }
