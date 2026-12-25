@@ -107,8 +107,11 @@ struct BinError: LocalizedError {
 @MainActor @Observable
 final class Bin {
     static let shared = Bin()
-    private(set) var items: [BinItem] =
-        (try? JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file))) ?? []
+    private(set) var items: [BinItem]
+    /// On their way back to Jira: out of sight at once, but in the Bin and on disk until Jira has them.
+    private var restoring: Set<UUID> = []
+    /// What the Bin shows.
+    var shown: [BinItem] { items.filter { !restoring.contains($0.id) } }
 
     nonisolated private static let dir = URL.applicationSupportDirectory.appending(
         path: "Conductor/bin", directoryHint: .isDirectory)
@@ -135,14 +138,24 @@ final class Bin {
         save()
     }
 
+    /// All it shows: Jira may yet refuse one on its way, and it comes back here.
     func empty() {
-        for i in items { discard(i) }
-        items = []
+        for i in shown { discard(i) }
+        items.removeAll { !restoring.contains($0.id) }
         save()
     }
 
-    /// Puts the item back in Jira (or the sidebar) and takes it out of the Bin.
-    func restore(_ item: BinItem, session: Session) async throws {
+    /// Puts the item back in Jira (or the sidebar) and takes it out of the Bin: out of sight now, and back in its
+    /// place if Jira refuses it.
+    func restore(_ item: BinItem, session: Session) -> Task<Void, any Error> {
+        restoring.insert(item.id)
+        return Task {
+            defer { restoring.remove(item.id) }
+            try await send(item, session: session)
+        }
+    }
+
+    private func send(_ item: BinItem, session: Session) async throws {
         if case .preset(let p) = item.kind {
             session.restorePreset(p)
             remove(item)
@@ -183,9 +196,11 @@ final class Bin {
         }
     }
 
-    private let writer = SnapshotWriter<[BinItem]>(file: file)
+    private let writer: SnapshotWriter<[BinItem]>
 
-    private init() {
+    init(file: URL = Bin.file) {
+        items = (try? JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file))) ?? []
+        writer = SnapshotWriter(file: file)
         // Quitting writes what is still waiting, before the app goes.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -249,18 +264,17 @@ final class SnapshotWriter<Value: Encodable & Sendable>: @unchecked Sendable {
 struct BinView: View {
     @Environment(Session.self) private var session
     @State private var error: String?
-    @State private var restoring: Set<UUID> = []
     @State private var emptying = false
     private var bin: Bin { Bin.shared }
 
     var body: some View {
         Group {
-            if bin.items.isEmpty {
+            if bin.shown.isEmpty {
                 ContentUnavailableView(
                     "The Bin is empty", systemImage: "trash",
                     description: Text("Reversible changes you made are kept here."))
             } else {
-                List(bin.items) { item in
+                List(bin.shown) { item in
                     HStack(spacing: 10) {
                         Image(systemName: item.symbol).foregroundStyle(.secondary).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
@@ -270,11 +284,7 @@ struct BinView: View {
                         Spacer()
                         Text(relativeTime(item.date)).font(.caption)
                             .foregroundStyle(.tertiary).help(item.date.formatted())
-                        if restoring.contains(item.id) {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Button("Restore") { restore(item) }.glassButton()
-                        }
+                        Button("Restore") { restore(item) }.glassButton()
                     }
                     .padding(.vertical, 4)
                 }
@@ -286,7 +296,8 @@ struct BinView: View {
         .navigationTitle("Bin")
         .toolbar {
             ToolbarItem {
-                Button("Empty Bin", systemImage: "trash.slash") { emptying = true }.disabled(bin.items.isEmpty)
+                Button("Empty Bin", systemImage: "trash.slash") { emptying = true }
+                    .disabled(bin.shown.isEmpty)
                     // The one dialog left, as the Finder's: this is the step that cannot be taken back.
                     .confirmationDialog("Empty the Bin?", isPresented: $emptying, titleVisibility: .visible) {
                         Button("Empty Bin", role: .destructive) { bin.empty() }
@@ -299,10 +310,7 @@ struct BinView: View {
     }
 
     private func restore(_ item: BinItem) {
-        restoring.insert(item.id)
-        Task {
-            defer { restoring.remove(item.id) }
-            do { try await bin.restore(item, session: session) } catch { self.error = error.localizedDescription }
-        }
+        let sent = bin.restore(item, session: session)
+        Task { do { try await sent.value } catch { self.error = error.localizedDescription } }
     }
 }

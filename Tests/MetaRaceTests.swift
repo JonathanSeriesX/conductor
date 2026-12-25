@@ -464,6 +464,80 @@ final class WriteQueueRaceTests: XCTestCase {
     }
 }
 
+/// Takes or refuses a comment posted to bin.atlassian.net, a little later; everything else is not found.
+final class BinStub: URLProtocol {
+    static let refuses = Mutex(false)
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "bin.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let posts = request.httpMethod == "POST" && request.url?.lastPathComponent == "comment"
+        let status = !posts ? 404 : Self.refuses.withLock { $0 } ? 403 : 201
+        nonisolated(unsafe) let me = self
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) {
+            me.client?.urlProtocol(
+                me,
+                didReceive: HTTPURLResponse(
+                    url: me.request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                cacheStoragePolicy: .notAllowed)
+            me.client?.urlProtocol(me, didLoad: Data(#"{"errorMessages":["No"]}"#.utf8))
+            me.client?.urlProtocolDidFinishLoading(me)
+        }
+    }
+}
+
+final class BinRestoreTests: XCTestCase {
+    override func setUp() { URLProtocol.registerClass(BinStub.self) }
+    override func tearDown() { URLProtocol.unregisterClass(BinStub.self) }
+
+    /// An item restored leaves the list at once and the disk only once Jira has it; refused, it is back in its place.
+    /// Emptying the Bin meanwhile takes the others and never that one.
+    @MainActor func testARestoredItemIsGoneAtOnceAndBackIfJiraRefusesIt() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)/items.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let session = Session()
+        let state = AccountState(
+            account: Account(site: URL(string: "https://bin.atlassian.net")!, email: "e", token: "t"))
+        session.attach(state)
+        let all = (1...3).map {
+            BinItem(
+                id: UUID(), date: Date(timeIntervalSinceReferenceDate: Double($0)), accountID: state.id, key: "B-\($0)",
+                kind: .comment(.document(markdown: "\($0)")))
+        }
+        func onDisk() throws -> [String] {
+            try JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file)).map(\.key)
+        }
+        for (refuses, empties) in [(false, false), (true, false), (false, true), (true, true)] {
+            let label = "refuses \(refuses), empties \(empties)"
+            BinStub.refuses.withLock { $0 = refuses }
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(all).write(to: file)
+            let bin = Bin(file: file)
+            let sent = bin.restore(all[1], session: session)
+            XCTAssertEqual(bin.shown.map(\.key), ["B-1", "B-3"], label)
+            XCTAssertEqual(try onDisk(), ["B-1", "B-2", "B-3"], label)
+            if empties {
+                bin.empty()
+                XCTAssertTrue(bin.shown.isEmpty, label)
+                try await Task.sleep(for: .milliseconds(450))  // past the writer's delay, before Jira answers
+                XCTAssertEqual(try onDisk(), ["B-2"], "\(label): emptied with one on its way")
+            }
+            do {
+                try await sent.value
+                XCTAssertFalse(refuses, label)
+            } catch {
+                XCTAssertTrue(refuses, label)
+                XCTAssertEqual(error.localizedDescription, "No", label)
+            }
+            let left = empties ? (refuses ? ["B-2"] : []) : refuses ? ["B-1", "B-2", "B-3"] : ["B-1", "B-3"]
+            XCTAssertEqual(bin.shown.map(\.key), left, label)
+            for _ in 0..<200 where try onDisk() != left { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(try onDisk(), left, label)
+        }
+    }
+}
+
 /// CON-306 on the testers' 1512×982 screen: menu bar to y 949, Dock up to y 54 (AppKit's y, up).
 final class WindowFitTests: XCTestCase {
     private let visible = CGRect(x: 0, y: 54, width: 1512, height: 895)
