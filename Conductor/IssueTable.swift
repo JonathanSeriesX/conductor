@@ -35,6 +35,8 @@ struct IssueTable: NSViewRepresentable {
     var toCome = 0
     /// End is waiting for the rest of the list: the table stays at its end, on the spinner, until every row is in.
     var pinEnd = false
+    /// Search text is still changing. The rows that leave the screen can wait to be measured.
+    var waitingForSearch = false
     /// End pressed before every row was here (true), or a key or a scroll since then (false).
     var waitForEnd: (Bool) -> Void = { _ in }
     /// Which list the rows are of: another list's rows open on that list's place (see `ScrollMemory`), and this one's
@@ -974,8 +976,8 @@ extension IssueTable {
         /// Up to 2 ms of rows a frame, while the window is still.
         @objc private func idleTick(_ link: CADisplayLink) {
             let now = CACurrentMediaTime()
-            guard attached, !measuring, now >= idleFrom, now - moved > 0.15, let outline, outline.window != nil,
-                outline.bounds.width > 0
+            guard parent?.waitingForSearch != true, attached, !measuring, now >= idleFrom, now - moved > 0.15,
+                let outline, outline.window != nil, outline.bounds.width > 0
             else { return }
             let width = outline.bounds.width
             if width != measuredWidth {

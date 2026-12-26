@@ -104,23 +104,65 @@ struct Composer: View {
     /// An empty view as large as the box, to tell the text view SwiftUI made in it from the page's others. It hears of
     /// that one's edits (see `listen`), and of another width, at which the lines break elsewhere.
     private final class Box: NSView {
-        var edited: (NSTextView) -> Void = { _ in }
+        var edited: (NSTextView, Bool) -> Void = { _, _ in }
         var rewrapped: () -> Void = {}
+        private weak var observedEditor: NSTextView?
         override func setFrameSize(_ size: NSSize) {
             let was = frame.width
             super.setFrameSize(size)
             if size.width != was { rewrapped() }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        @objc func changed(_ note: Notification) { if let tv = note.object as? NSTextView { edited(tv) } }
+
+        func contains(_ tv: NSTextView) -> Bool {
+            guard !tv.isFieldEditor, let window, tv.window === window, let scrollView = tv.enclosingScrollView else {
+                return false
+            }
+            return bounds.contains(convert(scrollView.bounds, from: scrollView))
+        }
+
+        /// AppKit posts this before the first change. Focus and SwiftUI's update may still be pending.
+        @objc func began(_ note: Notification) {
+            guard let tv = note.object as? NSTextView, contains(tv) else { return }
+            listen(to: tv)
+        }
+
+        func listen(to tv: NSTextView) {
+            guard let delegate = tv.delegate else { return }
+            let (center, name) = (NotificationCenter.default, NSText.didChangeNotification)
+            center.removeObserver(delegate, name: name, object: tv)
+            center.removeObserver(self, name: name, object: nil)
+            center.addObserver(self, selector: #selector(changed), name: name, object: tv)
+            let storageChanged = NSTextStorage.didProcessEditingNotification
+            center.removeObserver(self, name: storageChanged, object: nil)
+            if let storage = tv.textStorage {
+                center.addObserver(self, selector: #selector(restored), name: storageChanged, object: storage)
+            }
+            observedEditor = tv
+        }
+
+        @objc func changed(_ note: Notification) {
+            if let tv = note.object as? NSTextView { edited(tv, false) }
+        }
+
+        /// AppKit can restore text through its backing storage without posting NSText.didChange.
+        @objc func restored(_ note: Notification) {
+            guard let tv = observedEditor, let storage = note.object as? NSTextStorage,
+                storage.editedMask.contains(.editedCharacters), let undo = tv.undoManager,
+                undo.isUndoing || undo.isRedoing
+            else { return }
+            edited(tv, true)
+        }
     }
     private struct BoxView: NSViewRepresentable {
         let typed: Typed
-        let edited: (NSTextView) -> Void
+        let edited: (NSTextView, Bool) -> Void
         let rewrapped: () -> Void
         func makeNSView(context: Context) -> Box {
             let box = Box()
             typed.box = box
+            NotificationCenter.default.addObserver(
+                box, selector: #selector(Box.began), name: NSText.didBeginEditingNotification, object: nil)
             return box
         }
         func updateNSView(_ box: Box, context: Context) { (box.edited, box.rewrapped) = (edited, rewrapped) }
@@ -162,16 +204,13 @@ struct Composer: View {
     /// long description (CON-315). So a key only changes the text view, and the owner is told when something shows or
     /// asks for it. Should SwiftUI listen again, `editorText` still takes the edit.
     private func listen() {
-        guard let tv = textView, let box = typed.box, let delegate = tv.delegate else { return }
-        let (center, name) = (NotificationCenter.default, NSText.didChangeNotification)
-        center.removeObserver(delegate, name: name, object: tv)
-        center.removeObserver(box, name: name, object: nil)
-        center.addObserver(box, selector: #selector(Box.changed), name: name, object: tv)
+        if let tv = textView { typed.box?.listen(to: tv) }
     }
 
     /// After every edit in the text view.
-    private func edited(_ tv: NSTextView) {
+    private func edited(_ tv: NSTextView, onlyIfChanged: Bool) {
         let written = Self.text(of: tv)
+        if onlyIfChanged, written.utf8.elementsEqual(current.utf8) { return }
         // Before anything else: a page made anew for the same issue the next moment takes the owner's text with it.
         keep(written)
         let typed = typed
@@ -361,8 +400,7 @@ struct Composer: View {
     /// The editor's text view while it has the focus. The selection is read and set on it directly: a SwiftUI
     /// selection binding re-applied its stale value whenever the page re-rendered mid-typing, reversing the text.
     private var textView: NSTextView? {
-        guard let box = typed.box, let tv = box.window?.firstResponder as? NSTextView, !tv.isFieldEditor,
-            let sv = tv.enclosingScrollView, box.bounds.contains(box.convert(sv.bounds, from: sv))
+        guard let box = typed.box, let tv = box.window?.firstResponder as? NSTextView, box.contains(tv)
         else { return nil }
         return tv
     }

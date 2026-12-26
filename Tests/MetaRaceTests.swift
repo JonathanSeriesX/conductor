@@ -695,8 +695,8 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
-    /// CON-315: SwiftUI laid the page out around the editor on every key. The first key still goes its way: the composer
-    /// takes the text view over with it, or with the focus, which a window off screen never has.
+    /// CON-315: SwiftUI laid the page out around the editor on every key. The first edit can arrive before
+    /// SwiftUI reports focus, so the AppKit editing notification must take it too.
     @MainActor func testTypingTellsTheOwnerOnlyWhenAskedAndKeepsTheDraftOnEveryKey() throws {
         for start in ["Short", String(repeating: "A paragraph of a long text, café 🙂\n\n", count: 900)] {
             let (owner, screen) = (Owner(start), Screen())
@@ -711,9 +711,9 @@ final class ComposerLongTextTests: XCTestCase {
                     screen.turn(0.005)
                 }
             }
-            type("x")
-            XCTAssertLessThanOrEqual(owner.writes, 1)
             let writes = owner.writes
+            type("x")
+            XCTAssertEqual(owner.writes, writes)
             type("one two three four five")
             XCTAssertEqual(owner.writes, writes)
             let whole = start.prefix(3) + "xone two three four five" + start.dropFirst(3)
@@ -817,6 +817,51 @@ final class ComposerLongTextTests: XCTestCase {
         tv.selectAll(nil)
         tv.deleteBackward(nil)
         XCTAssertEqual(owner.text, "")
+    }
+
+    @MainActor func testUndoAndRedoRestoreTheEditorsDraftAndHeight() throws {
+        let original = String(repeating: "A paragraph of a long text, café 🙂\n\n", count: 950)
+        let (owner, screen) = (Owner(original), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer)
+        let tv = try screen.editor()
+        let box = try XCTUnwrap(tv.enclosingScrollView)
+        XCTAssertEqual(box.frame.height, 260)
+        tv.selectAll(nil)
+        tv.deleteBackward(nil)
+        screen.turn()
+        XCTAssertEqual(tv.string, "")
+        XCTAssertEqual(owner.kept, "")
+        XCTAssertEqual(owner.text, "")
+        XCTAssertEqual(box.frame.height, 44)
+        tv.undoManager?.undo()
+        screen.turn()
+        XCTAssertTrue(tv.string == original, "Undo should restore the complete description")
+        XCTAssertTrue(owner.kept == original, "Undo should also restore the persisted draft")
+        XCTAssertTrue(owner.text == original, "Undo should also restore the owner's text")
+        XCTAssertEqual(box.frame.height, 260)
+        tv.undoManager?.redo()
+        screen.turn()
+        XCTAssertEqual(tv.string, "")
+        XCTAssertEqual(owner.kept, "")
+        XCTAssertEqual(owner.text, "")
+        XCTAssertEqual(box.frame.height, 44)
+    }
+
+    @MainActor func testUndoRestoresTheDraftsExactUnicode() throws {
+        let composed = "café"
+        let decomposed = "cafe\u{301}"
+        let (owner, screen) = (Owner(composed), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer)
+        let tv = try screen.editor()
+        tv.selectAll(nil)
+        tv.insertText(decomposed, replacementRange: tv.selectedRange())
+        screen.turn()
+        XCTAssertTrue(owner.kept?.utf8.elementsEqual(decomposed.utf8) == true)
+        tv.undoManager?.undo()
+        screen.turn()
+        XCTAssertTrue(owner.kept?.utf8.elementsEqual(composed.utf8) == true)
     }
 
     /// The window resized in the middle of the typing: the box fits all of the text at the new width, not what the owner has.

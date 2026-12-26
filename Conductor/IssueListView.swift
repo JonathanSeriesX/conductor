@@ -1127,6 +1127,8 @@ struct IssueListView: View {
     private var loadKey: LoadKey {
         LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick, refresh: refreshTick)
     }
+    private var waitingForSearch: Bool { !filters.text.isEmpty && filters.text != debouncedText }
+
     /// Compared field by field: a string of the filters cost a reflection pass on every render.
     private struct LoadKey: Hashable {
         let filters: ListFilters
@@ -1166,6 +1168,7 @@ struct IssueListView: View {
         IssueRows(
             store: store, selection: $selection, expanded: $expanded,
             previewFocused: $previewFocused, chips: chipsHeight,
+            waitingForSearch: waitingForSearch,
             menu: { targets in
                 // Over a selected row the menu acts on the whole selection, else on the row under the pointer.
                 let rows = store.rows.filter { targets.contains($0.target) }
@@ -1316,7 +1319,7 @@ struct IssueListView: View {
         .task(id: loadKey) {
             // Debounce typing; JQL is evaluated server-side. Only typing: a chip, ⌘R, a write or the periodic
             // reload over a list with search text waited the 350 ms too.
-            if !filters.text.isEmpty, filters.text != debouncedText {
+            if waitingForSearch {
                 try? await Task.sleep(for: .milliseconds(350))
             }
             guard !Task.isCancelled else { return }
@@ -2048,6 +2051,7 @@ private struct IssueRows: View {
     @Binding var expanded: Set<String>
     @Binding var previewFocused: Bool
     let chips: CGFloat
+    let waitingForSearch: Bool
     let menu: (Set<IssueTarget>) -> NSMenu?
     let open: (Set<IssueTarget>) -> Void
     let key: (NSEvent) -> Bool
@@ -2104,6 +2108,7 @@ private struct IssueRows: View {
                 }
             },
             complete: store.complete, toCome: store.toCome, pinEnd: store.endPending,
+            waitingForSearch: waitingForSearch,
             waitForEnd: { wait in if store.endPending != wait { store.endPending = wait && !store.complete } },
             list: store.shownKey,
             // As the Refresh button beside the list; a load on its way is as fresh.
