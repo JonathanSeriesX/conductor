@@ -2599,11 +2599,14 @@ final class ChipMenuController: NSObject, NSMenuDelegate {
             self.openID = nil
             let mouse = NSEvent.mouseLocation
             for (id, view) in self.anchors where id != closed {
-                guard let window = view.window, let content = window.contentView else { continue }
+                guard let window = view.window, let content = window.contentView, let root = content.superview else {
+                    continue
+                }
                 let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
                 guard frame.contains(mouse) else { continue }
                 // A chip scrolled under the sort chip, or the trailing edge of the chip strip, must not count.
-                let local = content.convert(window.convertPoint(fromScreen: mouse), from: nil)
+                // In the superview's coordinates, as hitTest takes them: the content view's own run from the top.
+                let local = root.convert(window.convertPoint(fromScreen: mouse), from: nil)
                 guard let hit = content.hitTest(local), hit.isDescendant(of: view) || view.isDescendant(of: hit) else {
                     continue
                 }
