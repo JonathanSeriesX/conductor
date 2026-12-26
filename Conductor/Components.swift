@@ -735,11 +735,20 @@ struct ToolbarRelayout: NSViewRepresentable {
     }
 }
 
-/// The first table (a SwiftUI List) under a view, depth first.
+/// The issue list under a view, or without one the first table (a SwiftUI List), depth first. On macOS 15 the
+/// sidebar's list comes before the issue list in the window, and the arrows went to it (CON-357).
 @MainActor func firstTable(in v: NSView) -> NSTableView? {
-    if let t = v as? NSTableView { return t }
-    for s in v.subviews { if let t = firstTable(in: s) { return t } }
-    return nil
+    var first: NSTableView?
+    func issueList(_ v: NSView) -> NSTableView? {
+        if let t = v as? NSTableView {
+            if t is IssueOutline { return t }
+            if first == nil { first = t }
+            return nil
+        }
+        for s in v.subviews { if let t = issueList(s) { return t } }
+        return nil
+    }
+    return issueList(v) ?? first
 }
 
 /// The toolbar search field's prompt ends in "…" when it is wider than the field (German, or the main window at its

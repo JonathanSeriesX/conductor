@@ -47,4 +47,21 @@ final class ScrollTests: XCTestCase {
         XCTAssertFalse(try waits("c", shown: before, selected: reached), "a new issue is no page's")
         XCTAssertFalse(try waits("i", shown: before, selected: reached, .command))
     }
+
+    /// The keyboard goes to the issue list even when another list (macOS 15's sidebar) comes first in the window
+    /// (CON-357); a window with no issue list keeps the first table.
+    @MainActor func testTheIssueListIsFoundBehindTheSidebarsList() {
+        let window = NSView()
+        let sidebar = NSView()
+        let content = NSView()
+        let sidebarList = NSOutlineView()
+        let issues = IssueOutline()
+        sidebar.addSubview(sidebarList)
+        content.addSubview(issues)
+        window.addSubview(sidebar)
+        XCTAssertTrue(firstTable(in: window) === sidebarList)
+        window.addSubview(content)
+        XCTAssertTrue(firstTable(in: window) === issues)
+        XCTAssertNil(firstTable(in: NSView()))
+    }
 }
