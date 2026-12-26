@@ -823,6 +823,16 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(doc.markdown(mentions: &mentions), md)
     }
 
+    func testOrderedListsKeepTheirStartingNumbers() {
+        let md = "9. First\n  4. Nested\n10. Second"
+        let doc = ADFNode.document(markdown: md)
+        XCTAssertEqual(doc.content?.first?.attrs?["order"]?.int, 9)
+        var mentions: [String: String] = [:]
+        XCTAssertEqual(doc.markdown(mentions: &mentions), md)
+        let large = "\(Int.max). Reference"
+        XCTAssertEqual(ADFNode.document(markdown: large).plainText, large)
+    }
+
     func testBlocksAndMarksRoundTrip() {
         let md = """
             # Title

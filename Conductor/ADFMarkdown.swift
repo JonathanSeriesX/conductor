@@ -117,7 +117,7 @@ extension ADFNode {
             if let marker = listMarker(line) {
                 flush()
                 let (node, next) = parseList(
-                    lines, from: i, ordered: marker.ordered, task: marker.done != nil, indent: indent(of: line),
+                    lines, from: i, order: marker.order, task: marker.done != nil, indent: indent(of: line),
                     mentions: mentions)
                 blocks.append(node)
                 i = next
@@ -140,11 +140,13 @@ extension ADFNode {
     }
 
     /// A bullet, a number, or a task ("- [ ]" open, "- [x]" done: `done` is nil for the other two).
-    private static func listMarker(_ line: String) -> (ordered: Bool, done: Bool?, text: String)? {
+    private static func listMarker(_ line: String) -> (order: Int?, done: Bool?, text: String)? {
         let t = line.trimmingCharacters(in: .whitespaces)
-        if let m = t.firstMatch(of: /^[-*+]\s+\[([ xX])\]\s+(.*)$/) { return (false, m.1 != " ", String(m.2)) }
-        if let m = t.firstMatch(of: /^[-*+]\s+(.*)$/) { return (false, nil, String(m.1)) }
-        if let m = t.firstMatch(of: /^\d+[.)]\s+(.*)$/) { return (true, nil, String(m.1)) }
+        if let m = t.firstMatch(of: /^[-*+]\s+\[([ xX])\]\s+(.*)$/) { return (nil, m.1 != " ", String(m.2)) }
+        if let m = t.firstMatch(of: /^[-*+]\s+(.*)$/) { return (nil, nil, String(m.1)) }
+        if let m = t.firstMatch(of: /^(\d+)[.)]\s+(.*)$/), let n = Int(m.1), n <= 1_000_000_000 {
+            return (n, nil, String(m.2))
+        }
         return nil
     }
 
@@ -153,11 +155,11 @@ extension ADFNode {
     /// Consecutive items of one kind at one indent. A task list's items hold inline text only (ADF allows
     /// nothing else), so a list nested under a task starts a list of its own.
     private static func parseList(
-        _ lines: [String], from start: Int, ordered: Bool, task: Bool, indent level: Int, mentions: [String: String]
+        _ lines: [String], from start: Int, order: Int?, task: Bool, indent level: Int, mentions: [String: String]
     ) -> (ADFNode, Int) {
         var items: [ADFNode] = []
         var i = start
-        while i < lines.count, let marker = listMarker(lines[i]), marker.ordered == ordered,
+        while i < lines.count, let marker = listMarker(lines[i]), (marker.order != nil) == (order != nil),
             (marker.done != nil) == task, indent(of: lines[i]) == level
         {
             let inline = inlineNodes(marker.text, mentions: mentions)
@@ -175,7 +177,7 @@ extension ADFNode {
             var content = [ADFNode(type: "paragraph", content: inline)]
             if i < lines.count, let nested = listMarker(lines[i]), indent(of: lines[i]) > level {
                 let (child, next) = parseList(
-                    lines, from: i, ordered: nested.ordered, task: nested.done != nil, indent: indent(of: lines[i]),
+                    lines, from: i, order: nested.order, task: nested.done != nil, indent: indent(of: lines[i]),
                     mentions: mentions)
                 content.append(child)
                 i = next
@@ -185,7 +187,9 @@ extension ADFNode {
         if task {
             return (ADFNode(type: "taskList", attrs: ["localId": .string(UUID().uuidString)], content: items), i)
         }
-        return (ADFNode(type: ordered ? "orderedList" : "bulletList", content: items), i)
+        guard let order else { return (ADFNode(type: "bulletList", content: items), i) }
+        let attrs: [String: JSONValue]? = order == 1 ? nil : ["order": .number(Double(order))]
+        return (ADFNode(type: "orderedList", attrs: attrs, content: items), i)
     }
 
     private static func marked(_ text: String, _ mark: String) -> ADFNode {
@@ -271,9 +275,10 @@ extension ADFNode {
             let level = attrs?["level"]?.int ?? 1
             return indent + String(repeating: "#", count: max(1, min(6, level))) + " " + inlineMarkdown(&mentions)
         case "bulletList", "orderedList":
+            let start = attrs?["order"]?.int ?? 1
             var lines: [String] = []
             for (i, item) in (content ?? []).enumerated() {
-                let marker = type == "orderedList" ? "\(i + 1). " : "- "
+                let marker = type == "orderedList" ? "\(start + i). " : "- "
                 let parts = (item.content ?? []).map { $0.blockMarkdown(indent: indent + "  ", mentions: &mentions) }
                 guard let first = parts.first else {
                     lines.append(indent + marker)

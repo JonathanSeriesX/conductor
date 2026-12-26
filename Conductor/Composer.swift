@@ -488,7 +488,9 @@ struct Composer: View {
                         default: break
                         }
                     }
-                    if e.keyCode == 36, plain, let tv = e.window?.firstResponder as? NSTextView, continueList(in: tv) {
+                    if e.keyCode == 36, plain, let tv = e.window?.firstResponder as? NSTextView,
+                        Self.continueList(in: tv)
+                    {
                         return nil
                     }
                     guard let uploadImage, e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
@@ -506,7 +508,7 @@ struct Composer: View {
 
     /// ↩ on a list line starts the next item ("- ", "2. ", "- [ ] "); on an empty item it ends the list instead.
     /// Typed through the text view, so ⌘Z takes it back like any other keystroke.
-    private func continueList(in tv: NSTextView) -> Bool {
+    static func continueList(in tv: NSTextView) -> Bool {
         let s = tv.string as NSString
         let caret = tv.selectedRange()
         guard caret.length == 0 else { return false }
@@ -519,7 +521,13 @@ struct Composer: View {
             tv.insertText("", replacementRange: NSRange(location: lineStart, length: caret.location - lineStart))
             return true
         }
-        let marker = m.2.map(String.init) ?? "\((Int(m.3!) ?? 0) + 1)\(m.4!)"
+        let marker: String
+        if let bullet = m.2 {
+            marker = String(bullet)
+        } else {
+            guard let digits = m.3, let number = Int(digits), number < Int.max, let suffix = m.4 else { return false }
+            marker = "\(number + 1)\(suffix)"
+        }
         tv.insertText("\n\(m.1)\(marker)\(m.5)\(m.6 == nil ? "" : "[ ] ")", replacementRange: caret)
         return true
     }

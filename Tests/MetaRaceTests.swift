@@ -605,6 +605,19 @@ final class WindowFitTests: XCTestCase {
 /// The Composer's per-keystroke work on a long text (CON-315): the mention query reads only the caret's last
 /// characters and the sizing text stops once it is past the box's height, with the results the whole text gave.
 final class ComposerLongTextTests: XCTestCase {
+    @MainActor func testReturnOnANumberedListChecksTheNextNumber() {
+        let tv = NSTextView()
+        for (line, continuation) in [
+            ("9. Item", "\n10. "), ("4) [x] Done", "\n5) [ ] "), ("- Bullet", "\n- "),
+            ("\(Int.max). Item", ""), ("\(Int.max)0. Item", ""),
+        ] {
+            tv.string = line
+            tv.setSelectedRange(NSRange(location: line.utf16.count, length: 0))
+            XCTAssertEqual(Composer.continueList(in: tv), !continuation.isEmpty)
+            XCTAssertEqual(tv.string, line + continuation)
+        }
+    }
+
     @MainActor func testEditorBindingKeepsExactUnicodeAndNativeStorage() {
         var draft = ""
         let composer = Composer(
