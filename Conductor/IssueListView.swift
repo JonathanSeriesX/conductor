@@ -1858,8 +1858,9 @@ struct IssueListView: View {
                         .buttonStyle(.plain).help("Clear filters")
                     }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
+                .padding(.horizontal, 10).padding(.top, 8 - toolbarGap).padding(.bottom, 8)
             }
+            .padding(.top, toolbarGap)
         }
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }

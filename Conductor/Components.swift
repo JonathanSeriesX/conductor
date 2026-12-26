@@ -82,6 +82,11 @@ extension ToolbarContent {
     }
 }
 
+/// The room over a sideways ScrollView at the top of a window. Sequoia stretches one that touches the toolbar up under
+/// it and draws the content as far down again, but leaves its AppKit document at the top: whatever is drawn past the
+/// document's end takes no clicks (CON-358). A point off the toolbar it is not stretched. None from macOS 26 on.
+let toolbarGap: CGFloat = if #available(macOS 26, *) { 0 } else { 1 }
+
 /// Lets neighbouring glass panes blend on macOS 26; plain content on Sequoia.
 struct GlassGroup<Content: View>: View {
     var spacing: CGFloat
