@@ -22,6 +22,8 @@ struct Composer: View {
     var keep: (String) -> Void = { _ in }
     /// False in an AppKit row, which passes no click outside its frame: there the suggestions take room under the box.
     var floatingSuggestions = true
+    /// Once the box has state of its own, a preview must leave it with its issue.
+    var onUse: (() -> Void)?
     @FocusState private var ownFocus: Bool
     @Environment(\.jira) private var jira
     @State private var candidates: [JiraUser] = []
@@ -63,6 +65,9 @@ struct Composer: View {
             }
             formatBar
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        .onChange(of: isFocused || preview || !text.isEmpty) { _, used in
+            if used { onUse?() }
         }
         .onChange(of: isFocused) { _, on in
             if on { tune() } else { handOver(typed) }
@@ -594,6 +599,7 @@ struct Composer: View {
     }
 
     private func pasteImage(_ image: PastedImage, _ upload: @escaping (Data, String) async throws -> URL) {
+        onUse?()
         uploads += 1
         error = nil
         Task { [typed, session = typed.uploadSession] in

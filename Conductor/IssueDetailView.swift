@@ -1894,12 +1894,16 @@ struct IssueDetailView: View {
                 part { $0.commentComposer }
                 Divider()
             }
-            if shown[\.isPartial] {
-                DelayedSpinner()
-            } else if shown.comment?.comments.isEmpty != false {
-                Text("No comments yet").foregroundStyle(.tertiary)
+            // Keep the thread's AppKit rows for the next preview even when this issue has no comments.
+            // At zero height the empty thread takes no space beside its placeholder.
+            VStack(alignment: .leading, spacing: 0) {
+                if shown[\.isPartial] {
+                    DelayedSpinner()
+                } else if shown.comment?.comments.isEmpty != false {
+                    Text("No comments yet").foregroundStyle(.tertiary)
+                }
+                part(newestFirst) { $0.thread }
             }
-            part(newestFirst) { $0.thread }
             if !newestFirst {
                 Divider()
                 part { $0.commentComposer }
@@ -1910,7 +1914,8 @@ struct IssueDetailView: View {
     @ViewBuilder private var thread: some View {
         // AppKit: rows reused as they scroll, text laid out once, so a thread of a thousand comments scrolls at the
         // display's rate (see CommentThread.swift).
-        if let list = shown.comment?.comments, !list.isEmpty {
+        let list = shown.comment?.comments ?? []
+        if embedded || !list.isEmpty {
             CommentThread(
                 comments: list, newestFirst: newestFirst, attachments: shown.attachment ?? [],
                 meID: jira?.me?.accountId, editingID: ui.editingCommentID, replyingTo: ui.replyingTo,
@@ -2808,6 +2813,9 @@ struct CommentComposer: View {
     let send: (ADFNode) -> Task<Bool, Never>
     @State private var text = ""
     @State private var mentions: [String: String] = [:]
+    /// A pristine box can follow the selection. After first use the editor belongs to one issue at a time,
+    /// including its undo history and any uploads. The first use itself must not replace the focused editor.
+    @State private var firstUse: IssueTarget?
     /// Its own, not the page's: ⌘↩ is on the button only while the box has the keyboard, and the page's focus changing
     /// draws no part of the page again.
     @FocusState private var focused: Bool
@@ -2824,9 +2832,12 @@ struct CommentComposer: View {
                     .disabled(
                         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
                             || Drafts.shared.sending.contains(target))),
-            keep: { draft in Drafts.shared.keep(target) { $0.comment = draft } }
+            keep: { draft in
+                used()
+                Drafts.shared.keep(target) { $0.comment = draft }
+            }, onUse: used
         )
-        .id(target)
+        .id(firstUse == nil || firstUse == target ? nil : target)
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
         // swaps its text by hand.
         .onAppear { load(target) }
@@ -2838,6 +2849,10 @@ struct CommentComposer: View {
                 $0.commentMentions = mentions
             }
         }
+    }
+
+    private func used() {
+        if firstUse == nil { firstUse = target }
     }
 
     private func load(_ t: IssueTarget) {

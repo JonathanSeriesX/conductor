@@ -281,16 +281,52 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
 
     // MARK: Every field
 
-    private func page(_ store: IssueDetailStore) -> NSWindow {
+    private func page(_ store: IssueDetailStore, embedded: Bool = false) -> NSWindow {
+        let size = embedded ? CGSize(width: 610, height: 900) : CGSize(width: 980, height: 1500)
         let w = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 980, height: 1500), styleMask: [.titled], backing: .buffered,
+            contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered,
             defer: false)
         w.isReleasedWhenClosed = false
         w.contentView = NSHostingView(
-            rootView: IssueDetailView(target: target, writes: state.writes, open: { _ in }, store: store)
-                .environment(session).environment(\.jira, state).frame(width: 980, height: 1500))
+            rootView: IssueDetailView(
+                target: target, writes: state.writes, open: { _ in }, embedded: embedded, store: store
+            )
+            .environment(session).environment(\.jira, state).frame(width: size.width, height: size.height))
         return w
     }
+
+    func testAnEmptyPreviewKeepsTheThreadReadyForTheNextIssue() async throws {
+        let json = """
+            {"id":"1","key":"QA-1","fields":{"summary":"S","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},
+            "issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}
+            """
+        let issue: Issue = try decode(json)
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        let w = page(store, embedded: true)
+        defer { w.close() }
+        func thread() async throws -> CommentThreadView {
+            try await Task.sleep(for: .milliseconds(100))
+            w.contentView?.layoutSubtreeIfNeeded()
+            return try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
+        }
+        let first = try await thread()
+        XCTAssertEqual(first.height, 0)
+        store.issue?.thread = [
+            Comment(
+                id: "1", author: nil, body: .document(markdown: "Hello"), created: .now, updated: .now, parentId: nil)
+        ]
+        let filled = try await thread()
+        XCTAssertTrue(first === filled)
+        XCTAssertGreaterThan(filled.height, 0)
+        store.issue?.thread = []
+        let empty = try await thread()
+        XCTAssertTrue(first === empty)
+        XCTAssertEqual(empty.height, 0)
+        XCTAssertTrue(views(empty, CommentRowView.self).allSatisfy(\.isHidden))
+    }
+
     private func picture(_ w: NSWindow) throws -> Data {
         let v = try XCTUnwrap(w.contentView)
         v.layoutSubtreeIfNeeded()

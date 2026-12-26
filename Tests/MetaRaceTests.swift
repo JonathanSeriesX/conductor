@@ -654,10 +654,13 @@ final class ComposerLongTextTests: XCTestCase {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
             window.layoutIfNeeded()
         }
+        func textView() throws -> NSTextView {
+            func find(_ v: NSView) -> NSTextView? { v as? NSTextView ?? v.subviews.lazy.compactMap(find).first }
+            return try XCTUnwrap(window.contentView.flatMap(find))
+        }
         /// Its text view, with the keyboard, the caret at the end.
         func editor() throws -> NSTextView {
-            func find(_ v: NSView) -> NSTextView? { v as? NSTextView ?? v.subviews.lazy.compactMap(find).first }
-            let tv = try XCTUnwrap(window.contentView.flatMap(find))
+            let tv = try textView()
             window.makeFirstResponder(tv)
             tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
             return tv
@@ -881,6 +884,31 @@ final class ComposerLongTextTests: XCTestCase {
         Composer.handOverTyping()
         screen.turn(0.1)
         XCTAssertEqual(box.frame.height, narrow)
+    }
+
+    @MainActor func testOnlyAnUntouchedCommentBoxFollowsTheSelection() throws {
+        let one = IssueTarget(accountID: UUID(), key: "QA-1")
+        let two = IssueTarget(accountID: UUID(), key: "QA-1")
+        let screen = Screen()
+        defer {
+            screen.window.close()
+            for t in [one, two] { Drafts.shared.update(t) { $0 = IssueDraft() } }
+        }
+        screen.show(CommentBox(target: one))
+        let first = try screen.textView()
+        screen.show(CommentBox(target: two))
+        XCTAssertTrue(try screen.textView() === first)
+        try screen.type("x")
+        XCTAssertTrue(try screen.textView() === first)
+        first.deleteBackward(nil)
+        screen.turn()
+        XCTAssertEqual(first.string, "")
+        screen.show(CommentBox(target: one))
+        let next = try screen.textView()
+        XCTAssertFalse(next === first, "An empty box with Undo history still belongs to the previous account")
+        XCTAssertEqual(next.string, "")
+        XCTAssertEqual(Drafts.shared[one].comment, "")
+        XCTAssertEqual(Drafts.shared[two].comment, "")
     }
 
     /// A comment being typed is in its issue's draft for whoever reads it, and never in the next issue's.
