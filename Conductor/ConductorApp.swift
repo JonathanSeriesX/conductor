@@ -44,6 +44,7 @@ struct ConductorApp: App {
         // gained nothing.
         Task.detached(priority: .userInitiated) { warmViewType(IssueDetailView.self) }
         MenuClickThrough.install()
+        ToolbarRepaint.install()
         PopoverFocusReturn.install()
         Shortcuts.guardTyping()
         BinUndo.install()

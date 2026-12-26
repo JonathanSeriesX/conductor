@@ -862,6 +862,30 @@ private struct Editable: ViewModifier {
     }
 }
 
+/// Sequoia draws a toolbar button for its window as it is when the button's state or the look changes, and not again as
+/// the window comes forward: enabled in a window still out of sight, or recoloured behind another app, it stayed pale
+/// (CON-359). Only a new state draws it, so each window that comes forward has its buttons put off and on.
+@MainActor enum ToolbarRepaint {
+    static func install() {
+        guard #unavailable(macOS 26) else { return }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main
+        ) { note in
+            let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                func buttons(in v: NSView) -> [NSButton] {
+                    (v as? NSButton).map { [$0] } ?? v.subviews.flatMap(buttons)
+                }
+                for b in (window?.toolbar?.items ?? []).compactMap(\.view).flatMap(buttons)
+                where b.isEnabled && window?.firstResponder !== b {  // put off, it would lose the keyboard
+                    b.isEnabled = false
+                    b.isEnabled = true
+                }
+            }
+        }
+    }
+}
+
 /// AppKit swallows the click that dismisses a menu. Here it goes on to whatever it landed on, so a right-click
 /// on a project followed by a click on the disclosure beside it needs no third click.
 @MainActor enum MenuClickThrough {
