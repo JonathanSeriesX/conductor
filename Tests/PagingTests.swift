@@ -395,6 +395,7 @@ final class PagingTests: XCTestCase {
         }
         let parent = store.lanes(.parent)
         XCTAssertEqual(parent.map(\.id), ["E-1", "A-1", "none"])
+        XCTAssertEqual(parent.prefix(2).map(\.title), ["E-1  p", "A-1  p"])
         XCTAssertEqual(
             parent.map { $0.columns.map { $0.map(\.key) } }, [[["A-1"], ["A-2"]], [["A-3"], []], [["E-1"], []]])
         XCTAssertEqual(BoardView.grid(parent, columns: 2), [["A-1", "A-3", "E-1"], ["A-2"]])

@@ -80,6 +80,7 @@ final class BoardStore {
     /// columns, but twice in the same column still draws just one card.
     func lanes(_ swimlanes: Swimlanes) -> [Swimlanes.Lane] {
         let columns = columns
+        let moving = moving  // Read the observable dictionary once per layout instead of once per card.
         var at: [String: [Int]] = [:]
         for (n, c) in columns.enumerated() {
             for s in Set(c.statuses.map(\.id)) { at[s, default: []].append(n) }
@@ -483,7 +484,7 @@ enum Swimlanes: String, CaseIterable {
             switch self {
             case .none: { _ in ("all", "") }
             case .assignee: { $0.fields.assignee.map { ($0.accountId, $0.displayName) } }
-            case .parent: { $0.fields.parent.map { ($0.key, "\($0.key)  \($0.fields.summary)") } }
+            case .parent: { $0.fields.parent.map { ($0.key, $0.fields.summary) } }
             }
         var order: [String] = []
         var titles: [String: String] = [:]
@@ -496,7 +497,7 @@ enum Swimlanes: String, CaseIterable {
             }
             if groups[id] == nil {
                 order.append(id)
-                titles[id] = title
+                titles[id] = self == .parent ? "\(id)  \(title)" : title
             }
             groups[id, default: []].append(i)
         }
