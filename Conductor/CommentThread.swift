@@ -1166,17 +1166,22 @@ struct DescriptionText: NSViewRepresentable {
     private func render() {
         guard let shown else { return }
         built = CACurrentMediaTime()
-        let text = ADFAttributed.render(shown.node, attachments: shown.attachments, expanded: expanded) { [weak self] in
-            self?.image(for: $0)
+        // The text can be built outside a drawing pass, but its inline symbols resolve their tint as they are made.
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let text = ADFAttributed.render(shown.node, attachments: shown.attachments, expanded: expanded) {
+                [weak self] in
+                self?.image(for: $0)
+            }
+            textStorage?.setAttributedString(text)
+            // TextKit drops the first paragraph's spacing before; the card had it (a heading's 4 points).
+            top =
+                text.length == 0
+                ? 0
+                : (text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+                    .paragraphSpacingBefore
+                    ?? 0
         }
-        textStorage?.setAttributedString(text)
         dim()
-        // TextKit drops the first paragraph's spacing before; the card had it (a heading's 4 points).
-        top =
-            text.length == 0
-            ? 0
-            : (text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore
-                ?? 0
         heights = [:]
         invalidateIntrinsicContentSize()
     }

@@ -559,7 +559,10 @@ extension View {
     /// like a Tahoe sidebar. Materials carry a grey tint, and lensing glass is too busy for text.
     func frosted(cornerRadius r: CGFloat, opacity: Double = 0.7) -> some View {
         background(.background.opacity(opacity), in: .rect(cornerRadius: r))
-            .overlay(RoundedRectangle(cornerRadius: r).strokeBorder(.quaternary.opacity(0.6), lineWidth: 1))
+            // The stroke's hit area can include the exact middle row of a folded card, across its whole header.
+            .overlay(
+                RoundedRectangle(cornerRadius: r).strokeBorder(.quaternary.opacity(0.6), lineWidth: 1).allowsHitTesting(
+                    false))
     }
 }
 
