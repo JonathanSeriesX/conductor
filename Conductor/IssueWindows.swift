@@ -157,6 +157,8 @@ import SwiftUI
         /// A store of its own for every opening: nothing of the last issue (its page, a write still out, its error)
         /// reaches the next one's, and the page knows an opening from a step along the trail by it.
         fileprivate(set) var store = IssueDetailStore()
+        /// What the page can do now, for the menu bar while the window is key (see `Session.keyIssue`).
+        fileprivate(set) var actions: IssueActions?
         fileprivate init(_ target: IssueTarget) { self.target = target }
     }
 
@@ -323,7 +325,12 @@ import SwiftUI
     }
 
     /// Come back to, a window left open says how old things are now.
-    func windowDidBecomeKey(_ notification: Notification) { page.store.shown += 1 }
+    func windowDidBecomeKey(_ notification: Notification) {
+        page.store.shown += 1
+        session.keyIssue = page
+    }
+
+    func windowDidResignKey(_ notification: Notification) { if session.keyIssue === page { session.keyIssue = nil } }
 
     func windowDidResize(_ notification: Notification) { if isOpen { fit() } }
 
@@ -390,6 +397,15 @@ private struct IssueWindowRoot: View {
     let move: @MainActor @Sendable (IssueTarget) -> Void
 
     var body: some View {
-        IssueWindow(target: Binding(get: { page.target }, set: move), store: page.store).environment(session)
+        IssueWindow(target: Binding(get: { page.target }, set: move), store: page.store)
+            .background(MenuActions(page: page)).environment(session)
     }
+}
+
+/// Hands the page's actions to the menu bar. A view of its own, as `IssueKeyMonitor` is.
+private struct MenuActions: View {
+    let page: IssueWindowController.Page
+    @FocusedValue(\.issueActions) private var issue
+
+    var body: some View { Color.clear.onChange(of: issue, initial: true) { page.actions = issue } }
 }

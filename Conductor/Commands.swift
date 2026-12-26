@@ -145,7 +145,8 @@ enum Shortcuts {
 /// Menu bar commands that act on whatever the key window shows.
 struct AppCommands: Commands {
     let session: Session
-    @FocusedValue(\.issueActions) private var issue
+    @FocusedValue(\.issueActions) private var focused
+    private var issue: IssueActions? { if let page = session.keyIssue { page.actions } else { focused } }
     @FocusedValue(\.listActions) private var list
     @FocusedValue(\.selectedLinks) private var links
     @Environment(\.openWindow) private var openWindow

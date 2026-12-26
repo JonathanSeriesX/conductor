@@ -776,6 +776,10 @@ final class Session {
     /// counts: a main window previewing it lets it go, as a double-click does.
     private(set) var windowOpened: (target: IssueTarget, count: Int)?
     func announceWindow(_ target: IssueTarget) { windowOpened = (target, (windowOpened?.count ?? 0) + 1) }
+    /// The page of the issue window that is key. The menu bar takes its actions from here: SwiftUI's commands read the
+    /// focused values of a window of AppKit's own only as it becomes key, and a page that loaded after that, or changed,
+    /// never reached them (CON-355).
+    var keyIssue: IssueWindowController.Page?
     /// Deliver every edit in the event handler. Watching a single last change through SwiftUI
     /// dropped all but the last patch when two fields changed before the next frame.
     struct IssueChange {

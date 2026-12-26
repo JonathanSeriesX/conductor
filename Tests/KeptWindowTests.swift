@@ -190,4 +190,21 @@ private final class RefusedStub: URLProtocol {
         XCTAssertFalse(window.isVisible)
         XCTAssertFalse(panel)
     }
+
+    /// The Issue menu kept what the page could do as its window became key: nothing, for a page still loading then.
+    func testTheMenuBarFollowsThePageOfTheKeyIssueWindow() async throws {
+        let target = try await shown("QA-1")
+        IssueWindows.open(target)
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        await IssueWindows.opening?.value
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(session.keyIssue?.actions?.target, target)
+        XCTAssertEqual(session.keyIssue?.actions?.watching, false)
+        session.announce([target], change: { $0.fields.watches = Watches(watchCount: 1, isWatching: true) })
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(session.keyIssue?.actions?.watching, true)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertNil(session.keyIssue)
+    }
 }
