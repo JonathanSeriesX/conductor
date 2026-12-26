@@ -126,19 +126,38 @@ enum Shortcuts {
     }
 
     /// Runs the key's action and swallows the event; hands back anything else, and everything while text is edited.
-    @MainActor static func handle(_ e: NSEvent, issue: IssueActions?, session: Session) -> NSEvent? {
+    @MainActor static func handle(
+        _ e: NSEvent, issue: IssueActions?, session: Session, openWindow: OpenWindowAction
+    ) -> NSEvent? {
         guard e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
             !isTyping(in: e.window?.firstResponder), let ch = e.charactersIgnoringModifiers?.first,
             let key = keys.first(where: { $0.0 == ch })?.1
         else { return e }
         switch key {
         case .newIssue: session.createIssueRequested = true
-        case .search: session.focusSearchRequested = true
+        case .search: findIssues(session, openWindow: openWindow)
         case .issue(let action):
             guard let issue else { return e }
             issue.perform(action)
         }
         return nil
+    }
+}
+
+@MainActor private func findIssues(_ session: Session, openWindow: OpenWindowAction) {
+    showMain(openWindow)
+    session.focusSearchRequested = true
+}
+
+/// Brings the list window to the front, making one when it was closed.
+@MainActor private func showMain(_ openWindow: OpenWindowAction) {
+    if let w = NSApp.windows.first(where: {
+        $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized)
+    }) {
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.makeKeyAndOrderFront(nil)
+    } else {
+        openWindow(id: "main")
     }
 }
 
@@ -152,6 +171,12 @@ struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        // Takes ⌘F away from the text-editing Find panel: in this app, Find means the issue search.
+        CommandGroup(replacing: .textEditing) {
+            Button("Find Issues") { findIssues(session, openWindow: openWindow) }
+                .keyboardShortcut("f")
+                .disabled(!session.isSignedIn)
+        }
         // The File menu's first section, in here for the focused issue Clone Issue… acts on.
         CommandGroup(replacing: .newItem) {
             Button("New Issue…") {
@@ -195,7 +220,7 @@ struct AppCommands: Commands {
         }
         CommandGroup(before: .windowList) {
             // Mail's "Message Viewer" ⌘0: the list window, after it was closed behind an issue window.
-            Button("Issues") { showMain() }.keyboardShortcut("0")
+            Button("Issues") { showMain(openWindow) }.keyboardShortcut("0")
             // No Divider after it: a group placed before another shares one line with it.
             Button("Bin") { openWindow(id: "bin") }
             Divider()
@@ -260,17 +285,7 @@ struct AppCommands: Commands {
 
     private func go(_ smart: Smart) {
         session.navigationRequest = session.filters(for: smart)
-        showMain()
-    }
-
-    /// Brings the list window to the front, making one when it was closed. Only an issue or board window
-    /// may be open, and every list command needs the list.
-    private func showMain() {
-        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible }) {
-            w.makeKeyAndOrderFront(nil)
-        } else {
-            openWindow(id: "main")
-        }
+        showMain(openWindow)
     }
 
     private func item(
@@ -302,6 +317,7 @@ struct IssueWindow: View {
     @State private var forward = true
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
@@ -375,7 +391,7 @@ struct IssueWindow: View {
                             return nil
                         }
                     }
-                    return Shortcuts.handle(e, issue: issueActions, session: session)
+                    return Shortcuts.handle(e, issue: issueActions, session: session, openWindow: openWindow)
                 }
         )
     }

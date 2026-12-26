@@ -1370,11 +1370,11 @@ struct IssueListView: View {
                 NSApp.keyWindow?.focusList()
             }
         }
-        .onChange(of: session.focusSearchRequested) { _, on in
-            if on {
-                searchFocused = true
-                session.focusSearchRequested = false
-            }
+        .onChange(of: session.focusSearchRequested, initial: true) { _, on in
+            guard on else { return }
+            session.focusSearchRequested = false
+            // Find may have just opened the window. Wait for its toolbar to attach before focusing the field.
+            DispatchQueue.main.async { searchFocused = true }
         }
         // A click on a row selects it but leaves the keyboard where it was (the search field, or nowhere);
         // as in Mail, the list takes it. A row picked with the arrows already has it.

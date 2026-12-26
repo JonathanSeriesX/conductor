@@ -86,10 +86,6 @@ struct ConductorApp: App {
         .defaultSize(width: 1400, height: 820)
         .handlesExternalEvents(matching: ["*"])
         .commands {
-            // Takes ⌘F away from the text-editing Find panel: in this app, Find means the issue search.
-            CommandGroup(replacing: .textEditing) {
-                Button("Find Issues") { session.focusSearchRequested = true }.keyboardShortcut("f")
-            }
             // The App Store build updates through the App Store, which forbids an updater of its own.
             #if GITHUB_BUILD
                 CommandGroup(after: .appSettings) {
@@ -370,7 +366,9 @@ struct RootView: View {
                             }
                             return nil
                         }
-                        return escape(e, issue: issue).flatMap { Shortcuts.handle($0, issue: issue, session: session) }
+                        return escape(e, issue: issue).flatMap {
+                            Shortcuts.handle($0, issue: issue, session: session, openWindow: openWindow)
+                        }
                     }
                 )
                 .onChange(of: session.createIssueRequested) { _, on in

@@ -306,19 +306,29 @@ struct ParentPicker: View {
     @State private var results: [IssuePickerResult.Item] = []
     @FocusState private var focused: Bool
 
+    private var searchText: Binding<String> {
+        Binding(
+            get: { query },
+            set: { text in
+                let next = pastedKey(text, on: jira) ?? text
+                guard next != query else { return }
+                query = next
+                results = []
+            })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
-            TextField("Key or search", text: $query).textFieldStyle(.roundedBorder).focused($focused)
+            TextField("Key or search", text: searchText).textFieldStyle(.roundedBorder).focused($focused)
                 // ↩ takes the typed key when the search found it, else the first result; an ineligible key stays put.
                 .onSubmit {
                     let k = query.trimmingCharacters(in: .whitespaces).uppercased()
                     if let r = results.first(where: { $0.key == k }) ?? results.first { onSave(r.key) }
                 }
-                .onChange(of: query) { _, text in if let key = pastedKey(text, on: jira) { query = key } }
             List(results) { r in
                 Button {
-                    onSave(r.key)
+                    if results.contains(r) { onSave(r.key) }
                 } label: {
                     HStack(spacing: 8) {
                         Text(r.key).font(.callout.monospaced()).foregroundStyle(.secondary)
@@ -339,18 +349,20 @@ struct ParentPicker: View {
         .padding(12)
         .frame(width: 320)
         .focusSoon($focused)
-        .task(id: query) {
-            guard let c = jira?.client else { return }
-            if query.isEmpty {
+        .task(id: query) { [requested = query] in
+            guard !Task.isCancelled, let c = jira?.client else { return }
+            let found: [IssuePickerResult.Item]
+            if requested.isEmpty {
                 // The picker answers nothing to an empty query; the scope's own search lists the candidates.
                 let page = try? await c.search(jql: jql)
-                results = (page?.issues ?? []).filter { $0.key != key }
-                    .map { IssuePickerResult.Item(key: $0.key, summaryText: $0.fields.summary) }
-                return
+                found = (page?.issues ?? []).map { IssuePickerResult.Item(key: $0.key, summaryText: $0.fields.summary) }
+            } else {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                found = (try? await c.pickIssues(query: requested, excluding: key, jql: jql)) ?? []
             }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            results = ((try? await c.pickIssues(query: query, excluding: key, jql: jql)) ?? []).filter { $0.key != key }
+            guard !Task.isCancelled, query == requested else { return }
+            results = found.filter { $0.key != key }
         }
     }
 }
@@ -366,6 +378,18 @@ struct LinkIssueView: View {
     @State private var picked: IssuePickerResult.Item?
     @FocusState private var linkFocused: Bool
 
+    private var searchText: Binding<String> {
+        Binding(
+            get: { query },
+            set: { text in
+                let next = pastedKey(text, on: jira) ?? text
+                guard next != query else { return }
+                query = next
+                results = []
+                picked = nil
+            })
+    }
+
     /// Every link type offers both directions, worded from this issue's side; once when both wordings are identical.
     var relations: [(id: String, label: String, type: LinkType, outward: Bool)] {
         types.flatMap { t in [(t.id + ">", t.outward, t, true), (t.id + "<", t.inward, t, false)] }
@@ -378,21 +402,19 @@ struct LinkIssueView: View {
             Picker("This issue", selection: $relation) {
                 ForEach(relations, id: \.id) { Text($0.label).tag($0.id) }
             }
-            TextField("Search issues by key or text", text: $query).textFieldStyle(.roundedBorder).focused($linkFocused)
+            TextField("Search issues by key or text", text: searchText)
+                .textFieldStyle(.roundedBorder).focused($linkFocused)
                 .onSubmit {
                     if picked == nil { picked = results.first }
                     link()
                 }
-                // A pasted Jira link becomes its key, as in the list's search field: the picker searches keys and
-                // text, and found nothing for a link.
-                .onChange(of: query) { _, text in if let key = pastedKey(text, on: jira) { query = key } }
                 // ↓ and ↑ walk the results from the field, so ↩ links the one that is highlighted.
                 .onKeyPress(.downArrow) { step(1) }
                 .onKeyPress(.upArrow) { step(-1) }
             // Buttons rather than list selection: a click in a popover's List does not reliably select its row.
             List(results) { r in
                 Button {
-                    picked = r
+                    if results.contains(r) { picked = r }
                 } label: {
                     HStack(spacing: 8) {
                         Text(r.key).font(.callout.monospaced()).foregroundStyle(.secondary)
@@ -418,15 +440,15 @@ struct LinkIssueView: View {
         .frame(width: 360)
         .onAppear { if relation.isEmpty { relation = relations.first?.id ?? "" } }
         .focusSoon($linkFocused)
-        .task(id: query) {
+        .task(id: query) { [requested = query] in
             // Typing is debounced; the first rows, for no query, are asked for as the popover opens.
-            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+            if !requested.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled, let c = jira?.client else { return }
-            results = ((try? await c.pickIssues(query: query, excluding: key)) ?? []).filter { $0.key != key }
+            let found = (try? await c.pickIssues(query: requested, excluding: key)) ?? []
+            guard !Task.isCancelled, query == requested else { return }
+            results = found.filter { $0.key != key }
             // A key typed or pasted whole is the issue meant: Link is ready, with no click on its row first.
-            if let exact = results.first(where: { $0.key.caseInsensitiveCompare(query) == .orderedSame }) {
-                picked = exact
-            }
+            picked = results.first { $0.key.caseInsensitiveCompare(requested) == .orderedSame }
         }
     }
 
@@ -439,7 +461,7 @@ struct LinkIssueView: View {
 
     /// "This issue blocks X": the link runs from this issue to X.
     private func link() {
-        guard let r = relations.first(where: { $0.id == relation }), let p = picked else { return }
+        guard let r = relations.first(where: { $0.id == relation }), let p = picked, results.contains(p) else { return }
         onLink(r.type.name, r.outward ? key : p.key, r.outward ? p.key : key)
     }
 }
