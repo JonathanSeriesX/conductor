@@ -1274,6 +1274,17 @@ final class LocalizationTests: XCTestCase {
 }
 
 final class CacheTests: XCTestCase {
+    func testCachedIconsIncludeBothDisplayScales() throws {
+        let svg =
+            #"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#
+        let image = try XCTUnwrap(ImageCache.svg(Data(svg.utf8)))
+        let widths = Set(image.representations.map(\.pixelsWide))
+        for size in [12, 14, 16, 18, 20, 22, 26] {
+            XCTAssertTrue(widths.contains(size))
+            XCTAssertTrue(widths.contains(size * 2))
+        }
+    }
+
     /// The list store looks rows up in memory by `list-<hash of JQL>`; launch fills that memory from disk by file name.
     func testRecentListsComeBackUnderTheNameTheyWereSavedAs() throws {
         let account = Account(site: URL(string: "https://cache-test.test")!, email: "t@cache.test", token: "")

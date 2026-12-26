@@ -26,6 +26,9 @@ struct DisplayRow: Identifiable, Equatable {
     var children: [ListRow] = []
     var depth = 0
     var id: String { row.id }
+    var parentCrumb: IssueRef? {
+        depth == 0 && row.issue.fields.issuetype.isSubtask ? row.issue.fields.parent : nil
+    }
 
     /// `expanded` holds the ids of parents whose subtasks are shown; `stale`, those of the greyed rows (see
     /// `IssueListStore.stale`).
@@ -1084,6 +1087,7 @@ struct IssueListView: View {
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: IssueListStore
     @State private var suggestions: [(display: String, completion: String)] = []
     @State private var savingFilter = false
@@ -1139,6 +1143,13 @@ struct IssueListView: View {
         f.text = filters.text
         f.sort = filters.sort
         return f
+    }
+
+    private var windowToolbarScheme: ColorScheme? {
+        guard #unavailable(macOS 27) else { return nil }
+        // Tahoe's list toolbar can keep the appearance it opened in after the window changes.
+        if #available(macOS 26, *) { return colorScheme }
+        return nil
     }
 
     var body: some View {
@@ -1201,6 +1212,7 @@ struct IssueListView: View {
         )
         .navigationTitle(title)  // the Window menu; the toolbar draws its own, with the sort
         .toolbar(removing: .title)
+        .toolbarColorScheme(windowToolbarScheme, for: .windowToolbar)
         .background(ToolbarRelayout())
         .searchable(text: $filters.text, placement: .toolbar, prompt: "Search, JQL, or paste a Jira link")
         // A prompt wider than the field (German, or the window at its 1100 pt minimum) ends in "…" rather than being
@@ -2270,8 +2282,8 @@ struct ListRowView: View, Equatable {
         let row = d.row
         IssueRow(
             issue: row.issue, site: site ? (row.state.title, row.state.color) : nil, date: sort.date(of: row.issue),
-            dayOnly: sort.field == .due, depth: d.depth, folded: d.children.count, expanded: expanded, toggle: toggle,
-            pending: pending, tips: tips
+            dayOnly: sort.field == .due, depth: d.depth, parentCrumb: d.parentCrumb, folded: d.children.count,
+            expanded: expanded, toggle: toggle, pending: pending, tips: tips
         )
         .opacity(stale ? 0.45 : 1)
         // The table's own highlight, grey without focus, is off: the rows paint theirs.
@@ -2313,6 +2325,7 @@ struct IssueRow: View {
     var dayOnly = false
     /// 1 for a subtask drawn under its parent.
     var depth = 0
+    var parentCrumb: IssueRef?
     /// Subtasks folded under this row; a chevron shows when there are any.
     var folded = 0
     var expanded = false
@@ -2336,7 +2349,7 @@ struct IssueRow: View {
                 .inactiveDim()
                 .help(Text(issue.fields.issuetype.name), tips: tips)
             VStack(alignment: .leading, spacing: 5) {
-                if depth == 0, issue.fields.issuetype.isSubtask, let parent = issue.fields.parent {
+                if let parent = parentCrumb {
                     // The parent is not in this list, so say which one it is.
                     Label {
                         Text(verbatim: "\(parent.key)  \(parent.fields.summary)")

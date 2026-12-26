@@ -298,7 +298,7 @@ struct BinView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .frame(minWidth: 480, minHeight: 320)
+        .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .background(Backdrop())
         .navigationTitle("Bin")
         .toolbar {

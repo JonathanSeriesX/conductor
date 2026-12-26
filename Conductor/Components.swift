@@ -115,21 +115,10 @@ enum ImageCache {
 
     /// Every size, in points, an icon or avatar is drawn at: list rows, chips, the board, the sidebar, comments.
     private static let sizes: [CGFloat] = [12, 14, 16, 18, 20, 22, 26]
-    /// The backing scales of the displays online at launch, from CoreGraphics on whichever thread asks first (NSScreen
-    /// cost the main thread 40 ms that early); 2x when none answers. A rep for a scale no screen has was a fifth of
-    /// every icon's memory.
-    static let scales: Set<CGFloat> = {
-        var (ids, n) = ([CGDirectDisplayID](repeating: 0, count: 16), UInt32(0))
-        guard CGGetOnlineDisplayList(16, &ids, &n) == .success else { return [2] }
-        let s = Set(
-            ids.prefix(Int(n)).compactMap { id -> CGFloat? in
-                guard let mode = CGDisplayCopyDisplayMode(id), mode.width > 0 else { return nil }
-                return (CGFloat(mode.pixelWidth) / CGFloat(mode.width)).rounded()
-            })
-        return s.isEmpty ? [2] : s
-    }()
+    /// Keep both scales in the same image. A window can move to a display attached after the cache was filled.
+    private static let pixels = Set(sizes.flatMap { [Int($0), Int(2 * $0)] })
 
-    /// Jira's SVG icons as bitmaps, rasterized once at each of those sizes and `scales` the way SwiftUI rasterizes a
+    /// Jira's SVG icons as bitmaps, rasterized once at each of those sizes and scales the way SwiftUI rasterizes a
     /// vector on every pass (the screen's colour space, half floats): the same pixels, without the work. Nil for
     /// anything else, which `NSImage(data:)` reads as before; a non-square SVG stays a vector.
     static func svg(_ data: Data, space: CGColorSpace = ImageCache.space) -> NSImage? {
@@ -137,7 +126,7 @@ enum ImageCache {
             let vector = NSImage(data: data), vector.size.width > 0, vector.size.width == vector.size.height
         else { return nil }
         let out = NSImage(size: vector.size)
-        for px in Set(sizes.flatMap { s in scales.map { Int(s * $0) } }) {
+        for px in pixels {
             let info =
                 CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
                 | CGImageAlphaInfo.premultipliedLast.rawValue

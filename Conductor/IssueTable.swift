@@ -150,7 +150,8 @@ struct TableCell: View, Equatable {
         Group {
             switch content {
             case .issue(let row):
-                if row.pending || row.toggle != nil {
+                // A filtered subtask's parent label can be left out of the rasterized row when the label first appears.
+                if row.pending || row.toggle != nil || row.d.parentCrumb != nil {
                     row
                 } else {
                     row.drawingGroup()
@@ -259,6 +260,17 @@ final class IssueTableRow: NSTableRowView {
     /// Holds the row's SwiftUI and hands VoiceOver its elements, as the List's cells did: the hosting view alone is a
     /// group to step into in every row.
     private final class HostBox: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let hit = super.hitTest(point) else { return nil }
+            // On Sequoia the hosting view consumes the click that brings the list forward. Let AppKit's row
+            // handle that press, through the responder chain, and keep SwiftUI's controls in the active window.
+            if #unavailable(macOS 26) {
+                if window?.isKeyWindow == false, NSApp.currentEvent?.type == .leftMouseDown { return self }
+            }
+            return hit
+        }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func isAccessibilityElement() -> Bool { false }
         override func accessibilityChildren() -> [Any]? { subviews.first?.accessibilityChildren() }
     }
@@ -489,7 +501,7 @@ extension IssueTable {
                 summary: d.row.issue.fields.summary, updated: d.row.issue.fields.updated,
                 viewed: d.row.issue.fields.lastViewed, created: d.row.issue.fields.created,
                 due: d.row.issue.fields.duedate,
-                crumb: d.depth == 0 && d.row.issue.fields.issuetype.isSubtask && d.row.issue.fields.parent != nil,
+                crumb: d.parentCrumb != nil,
                 depth: d.depth, folds: !d.children.isEmpty, row: d.row)
         }
 
@@ -561,7 +573,9 @@ extension IssueTable {
                         (pinnedToEnd, offEnd) = (false, true)
                         if p.pinEnd { p.waitForEnd(false) }
                     }
-                    let a = anchor(keeping: new)
+                    // A second reorder can come from Jira after the local sort. Tahoe's table may keep an old row
+                    // in view during that reorder, so explicitly hold the top when the reader was there.
+                    let a = atTop && !pinnedToEnd ? .top : anchor(keeping: new)
                     // Rows that change places out of sight go in at once: animated, the window glided with them to
                     // stay on its anchor, never quite in step.
                     let seen = !items.isEmpty && shown(items.map(\.id), on: a) != shown(new, on: a)
@@ -697,8 +711,8 @@ extension IssueTable {
                 items = new.map(item)
                 outline.reloadData()
                 askAll()
-                // The rows reordered wholesale: the end stays the end; the window keeps its place, not one row's.
-                if anchor == .end { restore(anchor) }
+                // The rows reordered wholesale: keep either edge; elsewhere the window stays at its offset.
+                if anchor == .end || anchor == .top { restore(anchor) }
                 return forget(keeping: new)
             }
             let gone: NSTableView.AnimationOptions = duration == nil ? [] : [.effectFade, .slideUp]
@@ -1130,6 +1144,11 @@ extension IssueTable {
 
         /// The table's margins over its first row and under its last, as they were before the rows last changed.
         private var margins: (top: CGFloat, bottom: CGFloat) = (0, 0)
+
+        private var atTop: Bool {
+            guard let sv = outline?.enclosingScrollView else { return false }
+            return sv.contentView.bounds.minY <= -sv.contentInsets.top + 0.5
+        }
 
         /// The anchor as the window stands, of the rows that keep their places in `new` (see `staying`; all of them when
         /// nil), and of those the ones still at the same row when there are any: an edit that sends a row from the

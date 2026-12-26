@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ReminderView: View {
+    @Environment(\.colorScheme) private var scheme
     let url: URL
     let key: String
     let summary: String
@@ -38,7 +39,8 @@ struct ReminderView: View {
                 }
             }
             ForEach(presets, id: \.0) { title, at in
-                Button(title) { set(at) }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                Button(title) { set(at) }.buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor.mix(with: scheme == .dark ? .white : .black, by: 0.4))
             }
             Divider()
             HStack {

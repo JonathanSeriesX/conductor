@@ -9,7 +9,8 @@ final class ListPatchTests: XCTestCase {
         func site(_ name: String) -> AccountState {
             AccountState(account: Account(site: URL(string: "https://\(name).atlassian.net")!, email: "e", token: "t"))
         }
-        let a = site("reopen-a"), b = site("reopen-b")
+        let a = site("reopen-a")
+        let b = site("reopen-b")
         let f = Smart.assigned.filters(account: nil)
         let name = "list-" + DiskCache.hash(f.jql)
         let issue = try a.client.decoder.decode(
@@ -211,9 +212,10 @@ extension ListPatchTests {
     }
 
     func testPastedImageConvertsOnlyTheBitmapAndPreservesFileBytes() async throws {
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 3, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let bitmap = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 3, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let tiff = try XCTUnwrap(bitmap.tiffRepresentation)
         let png = try await PastedImage(source: .tiff(tiff), name: "test.png").bytes()
         XCTAssertTrue(png.starts(with: [137, 80, 78, 71]))
@@ -236,20 +238,25 @@ extension ListPatchTests {
         let session = Session()
         try XCTSkipUnless(session.accounts.isEmpty)
         let state = AccountState(account: Account(site: URL(string: "https://scroll.invalid")!, email: "e", token: "t"))
-        let rows = try (1...80).map { n in
-            let json = #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"row","status":{"id":"1","name":"Open","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+        var rows = try (1...81).map { n in
+            let json =
+                #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"row","status":{"id":"1","name":"Open","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
             let issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
             return DisplayRow(row: ListRow(issue: issue, state: state))
         }
-        var table = IssueTable(
-            rows: rows, footer: nil, selection: .constant([]), chips: 0,
-            content: { i in
-                ListRowView(
-                    d: rows[i], site: false, sort: .init(), selected: false, emphasized: false, above: false,
-                    below: false, expanded: false, pending: false, stale: false, tips: false, toggle: nil)
-            }, session: session, menu: { _ in nil }, open: { _ in }, key: { _ in false }, lastShown: { _ in })
-        table.list = ListKey(accounts: [state.id], jql: "project = QA", typed: true)
-        let host = NSHostingView(rootView: table)
+        let arriving = rows.removeLast()
+        func table(_ rows: [DisplayRow], list: ListKey) -> IssueTable {
+            IssueTable(
+                rows: rows, footer: nil, selection: .constant([]), chips: 35,
+                content: { i in
+                    ListRowView(
+                        d: rows[i], site: false, sort: .init(), selected: false, emphasized: false, above: false,
+                        below: false, expanded: false, pending: false, stale: false, tips: false, toggle: nil)
+                }, session: session, menu: { _ in nil }, open: { _ in }, key: { _ in false }, lastShown: { _ in },
+                list: list)
+        }
+        var list = ListKey(accounts: [state.id], jql: "project = QA", typed: true)
+        let host = NSHostingView(rootView: table(rows, list: list))
         let window = NSWindow(
             contentRect: NSRect(x: -30_000, y: -30_000, width: 750, height: 600),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -271,11 +278,32 @@ extension ListPatchTests {
         sv.glide(to: 1800)
         settle(0.05)
         XCTAssertGreaterThan(sv.contentView.bounds.minY, 500)
-        table.list = ListKey(accounts: [state.id], jql: "project = QA order by key", typed: true)
-        host.rootView = table
+        list.jql = "project = QA order by key"
+        host.rootView = table(rows, list: list)
         settle(0.4)
         XCTAssertTrue(find(host) === sv)
         XCTAssertEqual(sv.contentView.bounds.minY, -sv.contentInsets.top, accuracy: 1)
+
+        // The server can return a different order once the locally sorted rows are already on screen (CON-362).
+        let moved = Array(rows.prefix(8))
+        rows.removeFirst(moved.count)
+        rows.append(contentsOf: moved)
+        withAnimation(.smooth(duration: 0.35)) { host.rootView = table(rows, list: list) }
+        settle(0.5)
+        XCTAssertEqual(sv.contentView.bounds.minY, -sv.contentInsets.top, accuracy: 1)
+
+        // A refresh while reading farther down keeps the visible row and its offset when a row arrives above it.
+        sv.glide(to: 1660, animated: false)
+        settle(0.2)
+        let outline = try XCTUnwrap(sv.documentView as? IssueOutline)
+        func top() -> CGFloat { outline.convert(sv.contentView.bounds, from: sv.contentView).minY }
+        let first = outline.row(at: NSPoint(x: outline.bounds.midX, y: top() + sv.contentInsets.top + 1))
+        guard first > 0 else { return XCTFail("Expected to be reading past the start of the list") }
+        let offset = outline.rect(ofRow: first).minY - top()
+        rows.insert(arriving, at: 0)
+        withAnimation(.smooth(duration: 0.35)) { host.rootView = table(rows, list: list) }
+        settle(0.5)
+        XCTAssertEqual(outline.rect(ofRow: first + 1).minY - top(), offset, accuracy: 1)
     }
 }
 
@@ -283,7 +311,8 @@ extension ListPatchTests {
     @MainActor func testUnchangedWholeListTouchesOnlyItsOwnLastSave() throws {
         let state = AccountState(account: Account(site: URL(string: "https://cache.invalid")!, email: "e", token: "t"))
         func row(_ n: Int, summary: String = "row") throws -> ListRow {
-            let json = #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"\#(summary)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            let json =
+                #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"\#(summary)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
             return ListRow(issue: try JSONDecoder().decode(Issue.self, from: Data(json.utf8)), state: state)
         }
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -295,7 +324,8 @@ extension ListPatchTests {
         XCTAssertTrue(try first.save(to: url, replacing: nil))
         let next = Snapshot(rows: [try row(1), two], date: date + 5)
         XCTAssertFalse(try next.save(to: url, replacing: first))
-        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date, next.date)
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date, next.date)
         let edited = Snapshot(rows: [try row(1, summary: "edited"), two], date: date + 10)
         XCTAssertTrue(try edited.save(to: url, replacing: next))
         let reordered = Snapshot(rows: edited.rows.reversed(), date: date + 15)
