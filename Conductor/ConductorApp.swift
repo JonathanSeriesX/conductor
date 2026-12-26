@@ -334,6 +334,9 @@ struct RootView: View {
                             systemImage: "doc.text"
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(Backdrop())
+                        // Said, not left to the page's going: after a launch that brought the selection back, the
+                        // menu bar and the single keys kept the page's actions and wrote to an issue no longer shown.
+                        .focusedSceneValue(\.issueActions, nil)
                         // Without items of its own the column has no toolbar section, and the list's
                         // New Issue and Save Filter drift over here. Not customizable, like the issue page's:
                         // SwiftUI crashed applying saved customizations while the two swapped in one pass.
