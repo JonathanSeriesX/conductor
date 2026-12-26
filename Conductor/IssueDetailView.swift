@@ -1223,7 +1223,7 @@ struct IssueDetailView: View {
                 } label: {
                     Label("Activity History", systemImage: "clock.arrow.circlepath").labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Activity history (⌥⌘H)").padding(18)
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Activity history (⌥⌘Y)").padding(18)
             }
         }
     }
@@ -2038,7 +2038,7 @@ struct IssueDetailView: View {
                 } label: {
                     Label("Activity History", systemImage: "clock.arrow.circlepath")
                 }
-                .help("Activity history (⌥⌘H)")
+                .help("Activity history (⌥⌘Y)")
                 .disabled(!store.hasIssue)
             }
         }

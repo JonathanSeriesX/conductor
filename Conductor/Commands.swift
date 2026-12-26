@@ -254,7 +254,7 @@ struct AppCommands: Commands {
                 .disabled(issue?.isSubtask == true)
             Divider()
             item("Refresh Issue", .refresh, "r", [.command, .shift])
-            item("Activity History", .history, "h", [.command, .option])
+            item("Activity History", .history, "y", [.command, .option])
         }
     }
 
