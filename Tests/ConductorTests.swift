@@ -1576,20 +1576,22 @@ final class LiveServerTests: XCTestCase {
         XCTAssertTrue(people.contains { $0.id == me.id })
     }
 
-    /// The assignee picker's typed search finds by name and by username, and only those (CON-311). Needs the PERF
-    /// project's people, which the Data Center's fixtures hold.
+    /// The assignee picker's typed search finds by name and by username, and only those (CON-311).
+    /// Uses the Data Center fixture users in the same project as the write tests.
     func testAssignableSearchFindsWhatIsTyped() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let site = env["CONDUCTOR_SERVER_SITE"].flatMap(Account.normalizeSite),
-            let token = env["CONDUCTOR_SERVER_TOKEN"]
+            let token = env["CONDUCTOR_SERVER_TOKEN"], let project = env["CONDUCTOR_SERVER_PROJECT"]
         else { throw XCTSkip("No live Server in the environment") }
         let c = JiraClient(account: Account(site: site, email: "", token: token))
-        let chlo = try await c.assignableUsers(project: "PERF", query: "Chlo")
+        let chlo = try await c.assignableUsers(project: project, query: "Chlo")
         XCTAssertFalse(chlo.isEmpty)
         XCTAssertTrue(chlo.allSatisfy { $0.displayName.localizedStandardContains("Chlo") })
-        let inProject = try await c.assignableUsers(project: "PERF", query: "perf0042")
+        let inProject = try await c.assignableUsers(project: project, query: "perf0042")
         XCTAssertEqual(inProject.map(\.id), ["perf0042"])
-        let onIssue = try await c.assignableUsers("PERF-5053", query: "perf0042")
+        let page = try await c.search(jql: "project = \(project)", maxResults: 1)
+        let issue = try XCTUnwrap(page.issues.first)
+        let onIssue = try await c.assignableUsers(issue.key, query: "perf0042")
         XCTAssertEqual(onIssue.map(\.id), ["perf0042"])
     }
 
