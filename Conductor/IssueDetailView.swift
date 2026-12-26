@@ -606,8 +606,6 @@ private final class PageState {
     /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
     var replyingTo: String?
     var sendingReplies: Set<IssueTarget> = []
-    // ponytail: the reply draft lives in memory only, unlike the comment box's (`Drafts`); a relaunch or another
-    // issue drops it. Move it into `Drafts` if replies get lost that way.
     var replyDraft = ""
     var replyMentions: [String: String] = [:]
     enum Editor { case summary, description, comment, reply }
@@ -692,9 +690,6 @@ struct IssueDetailView: View {
 
     // Editing state
     @State private var ui = PageState()
-    private func cancelKey(_ e: PageState.Editor) -> KeyboardShortcut? {
-        ui.broughtBack.contains(e) ? nil : .cancelAction
-    }
     /// Too near the bottom of the window for the labels editor to open below its row: see `LabelsSide`.
     @State private var labelsSide = LabelsSide()
     /// Scrolls what a key acts on into view first: see `PageReveal`.
@@ -791,6 +786,7 @@ struct IssueDetailView: View {
             ui.summarySession += 1
             ui.summaryDraft = nil
             ui.caretPending = false
+            keepReply(on: old.target)
             ui.replyingTo = nil
             for show in [
                 $ui.showAssign, $ui.showLabels, $ui.showLink, $ui.showLogWork, $ui.showDueDate, $ui.showRemind,
@@ -1131,7 +1127,7 @@ struct IssueDetailView: View {
                     actions: AnyView(
                         HStack(spacing: 10) {
                             Button("Cancel") { cancelDescriptionEdit() }.glassButton()
-                                .keyboardShortcut(cancelKey(.description))
+                                .keyboardShortcut(descriptionFocused ? .cancelAction : nil)
                             // ⌘↩ belongs to whichever editor has focus; the comment box has the same shortcut.
                             Button("Save") { saveDescription() }.glassButton(prominent: true)
                                 .keyboardShortcut(
@@ -1141,6 +1137,7 @@ struct IssueDetailView: View {
                         Drafts.shared.keep(target) { if $0.description != nil { $0.description = draft } }
                     }
                 )
+                .id(target)
                 .focusSoon($descriptionFocused, if: !ui.broughtBack.contains(.description))
                 .onChange(of: descriptionFocused) { _, focused in if focused { ui.broughtBack.remove(.description) } }
                 if shown.description?.hasLossyNodes == true, let web = jira?.client.browseURL(key) {
@@ -1916,7 +1913,8 @@ struct IssueDetailView: View {
                 focus: focus,
                 actions: AnyView(
                     HStack(spacing: 10) {
-                        Button("Cancel") { cancelCommentEdit() }.glassButton().keyboardShortcut(cancelKey(.comment))
+                        Button("Cancel") { cancelCommentEdit() }.glassButton().keyboardShortcut(
+                            focus.wrappedValue ? .cancelAction : nil)
                         Button("Save") { saveCommentEdit(c) }.glassButton(prominent: true)
                             .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             .disabled(ui.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1943,7 +1941,8 @@ struct IssueDetailView: View {
             uploadImage: uploadPasted, focus: focus,
             actions: AnyView(
                 HStack(spacing: 10) {
-                    Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(cancelKey(.reply))
+                    Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(
+                        focus.wrappedValue ? .cancelAction : nil)
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(
@@ -2590,7 +2589,7 @@ struct IssueDetailView: View {
             Drafts.shared.update(t) {
                 ($0.description, $0.descriptionMentions, $0.descriptionOriginal) = (draft, mentions, original)
             }
-            if store.key == t.key, store.account == t.accountID { unstash(refused: true) }
+            if !store.paused, store.key == t.key, store.account == t.accountID { unstash(refused: true) }
         }
     }
 
@@ -2609,6 +2608,7 @@ struct IssueDetailView: View {
         ui.editDraft = c.body.markdown(mentions: &mentions)
         ui.editOriginal = ui.editDraft
         ui.editMentions = mentions
+        keepReply(on: target)
         ui.replyingTo = nil
         ui.editingCommentID = c.id
     }
@@ -2618,17 +2618,31 @@ struct IssueDetailView: View {
         returnKeyboard()
     }
 
-    /// Opens the reply composer under a thread, closing the comment editor; another thread starts a new draft.
+    /// Keep a draft with its parent when moving to another thread or issue.
+    private func keepReply(on issue: IssueTarget) {
+        guard let root = ui.replyingTo else { return }
+        Composer.handOverTyping()
+        guard !ui.replyDraft.isEmpty else { return }
+        Drafts.shared.update(issue) {
+            $0.keepReply(root, text: ui.replyDraft, mentions: ui.replyMentions)
+        }
+    }
+
     private func beginReply(_ root: String) {
         guard !PendingID.holds(root) else { return }
         ui.broughtBack.remove(.reply)
         ui.editingCommentID = nil
-        if ui.replyingTo != root { (ui.replyDraft, ui.replyMentions) = ("", [:]) }
+        guard ui.replyingTo != root else { return }
+        keepReply(on: target)
+        let draft = Drafts.shared[target].replies?[root]
+        if draft != nil { Drafts.shared.update(target) { $0.replies?[root] = nil } }
+        (ui.replyDraft, ui.replyMentions) = (draft?.text ?? "", draft?.mentions ?? [:])
         ui.replyingTo = root
     }
 
     private func cancelReply() {
         ui.replyingTo = nil
+        (ui.replyDraft, ui.replyMentions) = ("", [:])
         returnKeyboard()
     }
 
@@ -2639,26 +2653,26 @@ struct IssueDetailView: View {
         guard live, !body.isEmpty, ui.sendingReplies.insert(target).inserted else { return }
         let (t, text, mentions) = (target, ui.replyDraft, ui.replyMentions)
         let write = postComment(ADFNode.document(markdown: body, mentions: mentions), parent: root)
-        (ui.replyDraft, ui.replyMentions) = ("", [:])
         cancelReply()
         Task {
             defer { ui.sendingReplies.remove(t) }
             guard !(await write.value) else { return }
             Composer.handOverTyping()
-            if store.key == t.key, store.account == t.accountID, !store.paused, !OutgoingWrites.shared.quitting {
-                ui.replyDraft = Drafts.joined(text, ui.replyDraft)
-                ui.replyMentions.merge(mentions) { new, _ in new }
+            if store.key == t.key, store.account == t.accountID, !store.paused, !OutgoingWrites.shared.quitting,
+                ui.editingCommentID == nil, ui.replyingTo == nil || ui.replyingTo == root,
+                Drafts.shared[t].replies?[root] == nil
+            {
                 if ui.replyingTo == nil {
+                    (ui.replyDraft, ui.replyMentions) = (text, mentions)
                     ui.broughtBack.insert(.reply)
                     ui.replyingTo = root
+                } else {
+                    ui.replyDraft = Drafts.joined(text, ui.replyDraft)
+                    ui.replyMentions.merge(mentions) { new, _ in new }
                 }
             } else {
-                // The page shows another issue, its window closed, or the app is quitting: a reply has no draft on disk,
-                // the comment box has.
-                Drafts.shared.update(t) {
-                    $0.comment = Drafts.joined($0.comment, text)
-                    $0.commentMentions.merge(mentions) { new, _ in new }
-                }
+                // Another editor may have the keyboard. Never put this reply under a different parent.
+                Drafts.shared.update(t) { $0.keepReply(root, text: text, mentions: mentions) }
             }
         }
     }
@@ -2666,7 +2680,7 @@ struct IssueDetailView: View {
     /// Deletes at once; the comment lands in the Bin.
     private func deleteComment(_ c: Comment) {
         guard !PendingID.holds(c.id) else { return }
-        if c.id == ui.replyingTo { ui.replyingTo = nil }  // its thread may go with it
+        if c.id == ui.replyingTo { cancelReply() }  // its thread may go with it
         let account = target.accountID
         remove(\.thread, c.id) {
             try await $0.deleteComment(key, id: c.id)
@@ -2693,7 +2707,7 @@ struct IssueDetailView: View {
             Drafts.shared.update(t) {
                 ($0.editingComment, $0.edit, $0.editMentions, $0.editOriginal) = (c.id, draft, mentions, original)
             }
-            if store.key == t.key, store.account == t.accountID { unstash(refused: true) }
+            if !store.paused, store.key == t.key, store.account == t.accountID { unstash(refused: true) }
         }
     }
 
@@ -2785,7 +2799,7 @@ struct CommentComposer: View {
     var body: some View {
         Composer(
             text: $text, mentions: $mentions, placeholder: "Add a comment…  ⌘↩ to send", minHeight: 44,
-            uploadImage: uploadImage, focus: $focused,
+            uploadImage: uploadImage, focus: $focused, focusRequest: focusRequest,
             actions: AnyView(
                 Button("Comment") { post() }
                     .glassButton(prominent: true)
@@ -2793,44 +2807,41 @@ struct CommentComposer: View {
                     .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .disabled(
                         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
-                            || Drafts.shared.sending[target] != nil)),
-            keep: { draft in Drafts.shared.keep(target) { $0.comment = kept(draft) } }
+                            || Drafts.shared.sending.contains(target))),
+            keep: { draft in Drafts.shared.keep(target) { $0.comment = draft } }
         )
-        .onChange(of: focusRequest) { focused = true }
+        .id(target)
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
         // swaps its text by hand.
         .onAppear { load(target) }
         .onChange(of: target) { _, new in load(new) }
-        .onChange(of: Drafts.shared.sending[target]) { _, sending in if sending == nil { load(target) } }
+        .onChange(of: Drafts.shared.sending.contains(target)) { _, sending in if !sending { load(target) } }
         .onChange(of: text) {
             Drafts.shared.update(target) {
-                $0.comment = kept(text)
+                $0.comment = text
                 $0.commentMentions = mentions
             }
         }
     }
 
-    /// An empty box still has the comment on its way to Jira on disk: the app can quit meanwhile.
-    private func kept(_ text: String) -> String { text.isEmpty ? Drafts.shared.sending[target] ?? "" : text }
-
     private func load(_ t: IssueTarget) {
         let d = Drafts.shared[t]
-        (text, mentions) = d.comment == Drafts.shared.sending[t] ? ("", [:]) : (d.comment, d.commentMentions)
+        (text, mentions) = (d.comment, d.commentMentions)
     }
 
     private func post() {
         Composer.handOverTyping()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, !disabled, Drafts.shared.sending[target] == nil else { return }
+        guard !body.isEmpty, !disabled, !Drafts.shared.sending.contains(target) else { return }
         let (t, named) = (target, mentions)
-        Drafts.shared.send(t)
+        Drafts.shared.send(t, text: text, mentions: named)
         let write = send(ADFNode.document(markdown: body, mentions: named))
         (text, mentions) = ("", [:])
         if focused {
             focused = false
             NSApp.keyWindow?.focusList()
         }
-        Task { Drafts.shared.sent(t, ok: await write.value, mentions: named) }
+        Task { Drafts.shared.sent(t, ok: await write.value) }
     }
 }
 

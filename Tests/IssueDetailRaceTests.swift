@@ -264,17 +264,29 @@ extension IssueDetailRaceTests {
         defer { drafts.update(target) { $0 = IssueDraft() } }
         for (ok, typed, left) in [
             (true, nil, ""), (false, nil, "Sent"), (true, "More", "More"), (false, "More", "Sent\n\nMore"),
+            (true, "Sent", "Sent"), (false, "Sent", "Sent\n\nSent"),
         ] {
             drafts.update(target) { $0.comment = "Sent" }
-            drafts.send(target)
-            XCTAssertEqual(drafts.sending[target], "Sent")
-            XCTAssertEqual(drafts[target].comment, "Sent")
+            drafts.send(target, text: "Sent", mentions: ["Ann": "1"])
+            XCTAssertTrue(drafts.sending.contains(target))
+            XCTAssertEqual(drafts[target].pendingComment?.text, "Sent")
+            XCTAssertEqual(drafts[target].comment, "")
             if let typed { drafts.update(target) { $0.comment = typed } }
-            drafts.sent(target, ok: ok, mentions: ["Ann": "1"])
-            XCTAssertNil(drafts.sending[target])
+            drafts.sent(target, ok: ok)
+            XCTAssertFalse(drafts.sending.contains(target))
             XCTAssertEqual(drafts[target].comment, left)
             if !ok { XCTAssertEqual(drafts[target].commentMentions["Ann"], "1") }
         }
+    }
+
+    func testInterruptedSendKeepsBothDraftsAndTheirMentions() throws {
+        var draft = IssueDraft(comment: "Next @Bob", commentMentions: ["Bob": "2"])
+        draft.pendingComment = .init(text: "First @Ann", mentions: ["Ann": "1"])
+        var restored = try JSONDecoder().decode(IssueDraft.self, from: JSONEncoder().encode(draft))
+        restored.finishComment(ok: false)
+        XCTAssertEqual(restored.comment, "First @Ann\n\nNext @Bob")
+        XCTAssertEqual(restored.commentMentions, ["Ann": "1", "Bob": "2"])
+        XCTAssertNil(restored.pendingComment)
     }
 
     /// Two deletions and an edit at once: each shows at once, and the ones Jira refuses come back alone, in place.

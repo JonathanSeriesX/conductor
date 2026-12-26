@@ -3,8 +3,35 @@ import SwiftUI
 /// What is typed on an issue page and not yet sent: the comment box, an open description edit and an open comment
 /// edit. Kept per issue and on disk, so a switch to another issue, or a relaunch, finds them exactly as they were.
 struct IssueDraft: Codable, Equatable {
+    struct Message: Codable, Equatable {
+        var text: String
+        var mentions: [String: String]
+    }
     var comment = ""
     var commentMentions: [String: String] = [:]
+    /// Kept separately until Jira answers. The next draft may have exactly the same text.
+    var pendingComment: Message?
+    /// A reply left while writing in another thread, by parent comment ID.
+    var replies: [String: Message]?
+
+    mutating func keepReply(_ root: String, text: String, mentions: [String: String]) {
+        var message = Message(text: text, mentions: mentions)
+        if let newer = replies?[root] {
+            message.text = Drafts.joined(text, newer.text)
+            message.mentions.merge(newer.mentions) { _, new in new }
+        }
+        if replies == nil { replies = [:] }
+        replies?[root] = message
+    }
+
+    mutating func finishComment(ok: Bool) {
+        guard let pendingComment else { return }
+        if !ok {
+            comment = Drafts.joined(pendingComment.text, comment)
+            commentMentions.merge(pendingComment.mentions) { current, _ in current }
+        }
+        self.pendingComment = nil
+    }
     /// The description editor is open with this text; nil when it is closed.
     var description: String?
     var descriptionMentions: [String: String] = [:]
@@ -17,7 +44,10 @@ struct IssueDraft: Codable, Equatable {
     var editOriginal = ""
     /// A title Jira refused once the page had moved on, for the way back.
     var summary: String?
-    var isEmpty: Bool { comment.isEmpty && description == nil && editingComment == nil && summary == nil }
+    var isEmpty: Bool {
+        comment.isEmpty && pendingComment == nil && replies?.isEmpty != false && description == nil
+            && editingComment == nil && summary == nil
+    }
 }
 
 /// A New Issue window's form, kept while the window is open and after it closes, under File > Drafts.
@@ -43,7 +73,7 @@ struct CreateDraft: Codable, Equatable, Identifiable {
 final class Drafts {
     static let shared = Drafts()
     /// The comment on its way to Jira, per issue: gone from the box, kept in its draft on disk until Jira has it.
-    private(set) var sending: [IssueTarget: String] = [:]
+    private(set) var sending: Set<IssueTarget> = []
     private(set) var issues: [IssueTarget: IssueDraft] = Drafts.load("issueDrafts") ?? [:]
     /// Newest first. Not observed: the File menu reads `createTitles`, which changes only when a draft comes, goes
     /// or is renamed. Reading this, the whole menu bar rebuilt itself on every keystroke in a New Issue window.
@@ -65,6 +95,10 @@ final class Drafts {
     private let createWriter = SnapshotWriter<[CreateDraft]>(defaultsKey: "createDrafts")
 
     private init() {
+        // A quit during a send left no receipt. Bring the unsent text back on the next launch.
+        for (target, draft) in issues where draft.pendingComment != nil {
+            issues[target]?.finishComment(ok: false)
+        }
         createTitles = creates.map(Title.init)
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -93,20 +127,24 @@ final class Drafts {
     }
 
     /// The box was emptied into the thread.
-    func send(_ target: IssueTarget) { sending[target] = self[target].comment }
-
-    /// Jira answered. Refused, the text goes back in the box, above anything typed there since.
-    func sent(_ target: IssueTarget, ok: Bool, mentions: [String: String]) {
-        guard let text = sending[target] else { return }
+    func send(_ target: IssueTarget, text: String, mentions: [String: String]) {
+        guard sending.insert(target).inserted else { return }
         update(target) {
-            let typed = $0.comment == text ? "" : $0.comment
-            $0.comment = ok ? typed : Self.joined(text, typed)
-            if !ok { $0.commentMentions.merge(mentions) { new, _ in new } }
+            $0.pendingComment = IssueDraft.Message(text: text, mentions: mentions)
+            ($0.comment, $0.commentMentions) = ("", [:])
         }
-        sending[target] = nil  // last: the box reads its draft again
     }
 
-    static func joined(_ a: String, _ b: String) -> String { [a, b].filter { !$0.isEmpty }.joined(separator: "\n\n") }
+    /// Jira answered. Refused, the text goes back in the box, above anything typed there since.
+    func sent(_ target: IssueTarget, ok: Bool) {
+        guard sending.contains(target) else { return }
+        update(target) { $0.finishComment(ok: ok) }
+        sending.remove(target)  // last: the box reads its draft again
+    }
+
+    nonisolated static func joined(_ a: String, _ b: String) -> String {
+        [a, b].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
 
     func set(_ d: CreateDraft) {
         Composer.handOverTyping()  // `d` can be a key behind: the window sets the whole next

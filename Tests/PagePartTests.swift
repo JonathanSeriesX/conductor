@@ -81,16 +81,23 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
             .sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
     }
 
-    private func open() async throws -> NSWindow {
+    private func open(twoThreads: Bool = false) async throws -> NSWindow {
         let json = """
             {"id":"1","key":"QA-1","fields":{"summary":"S","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},
             "issuetype":{"id":"1","name":"Task"},"comment":{"comments":[{"id":"9","author":{"accountId":"me","displayName":"Me"},
             "created":"2026-10-05T09:56:55.551+0300","updated":"2026-10-05T09:56:55.551+0300",
             "body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}}],"total":1}}}
             """
+        var issue = try state.client.decoder.decode(Issue.self, from: Data(json.utf8))
+        if twoThreads {
+            issue.thread?.append(
+                Comment(
+                    id: "10", author: nil, body: .document(markdown: "Other"), created: .now, updated: .now,
+                    parentId: nil))
+        }
         let store = IssueDetailStore(
             seed: PageSeed(
-                target: target, issue: try state.client.decoder.decode(Issue.self, from: Data(json.utf8)), children: [],
+                target: target, issue: issue, children: [],
                 related: [:], editMeta: nil, transitions: [], sprints: []))
         let away = Task { await store.load(state, key: "QA-0") }  // leaving it keeps it among the recent pages
         await away.value
@@ -147,6 +154,37 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(#""parentId":"9""#) } })
     }
 
+    func testRefusedReplyStaysWithItsParentWhileWritingAnother() async throws {
+        PartsStub.refuses.withLock { $0 = true }
+        let w = try await open(twoThreads: true)
+        let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
+        thread.onReply("9")
+        try await Task.sleep(for: .milliseconds(350))
+        let first = try XCTUnwrap(editors(w).last)
+        first.insertText("First", replacementRange: first.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        _ = state.writes.enqueue([target.key]) { for await _ in gate {} }
+        XCTAssertTrue(try press("\r", 36, .command, in: w))
+        try await Task.sleep(for: .milliseconds(150))
+        thread.onReply("10")
+        try await Task.sleep(for: .milliseconds(350))
+        let second = try XCTUnwrap(editors(w).last)
+        second.insertText("Second", replacementRange: second.selectedRange())
+        release.finish()
+        for _ in 0..<40 where w.attachedSheet == nil { try await Task.sleep(for: .milliseconds(50)) }
+        let sheet = try XCTUnwrap(w.attachedSheet)
+        w.endSheet(sheet)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(editors(w).last?.string, "Second")
+        XCTAssertEqual(Drafts.shared[target].replies?["9"]?.text, "First")
+        thread.onReply("9")
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(editors(w).last?.string, "First")
+        XCTAssertEqual(Drafts.shared[target].replies?["10"]?.text, "Second")
+    }
+
     func testCommandReturnSavesTheComment() async throws {
         let w = try await open()
         let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
@@ -180,6 +218,22 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertNil(Drafts.shared[target].description)
         XCTAssertEqual(editors(w).count, 1)
+    }
+
+    func testEscapeInReplyLeavesTheDescriptionAlone() async throws {
+        Drafts.shared.update(target) { $0.description = "Unsaved" }
+        let w = try await open()
+        w.makeFirstResponder(editors(w).first)
+        try await Task.sleep(for: .milliseconds(150))
+        let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
+        thread.onReply("9")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(editors(w).count, 3)
+        XCTAssertTrue(w.firstResponder === editors(w).last)
+        XCTAssertTrue(try press("\u{1b}", 53, [], in: w))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(Drafts.shared[target].description, "Unsaved")
+        XCTAssertEqual(editors(w).map(\.string), ["Unsaved", ""])
     }
 
     /// Text the last quit left behind (CON-354), in every editor at once: each part shows its own, and none takes the

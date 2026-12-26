@@ -14,6 +14,8 @@ struct Composer: View {
     var uploadImage: ((Data, String) async throws -> URL)?
     /// Lets the owner move focus into the editor, e.g. from the Add Comment menu item.
     var focus: FocusState<Bool>.Binding?
+    /// Add Comment also works while Preview has replaced the text view.
+    var focusRequest = 0
     /// The owner's Save or Comment buttons, on the format bar's right, so nothing moves when editing starts.
     var actions: AnyView = AnyView(EmptyView())
     /// Keeps the text as the draft on disk, on every key: `text` does not have it yet.
@@ -65,7 +67,12 @@ struct Composer: View {
         .onChange(of: isFocused) { _, on in
             if on { tune() } else { handOver(typed) }
         }
+        .onChange(of: focusRequest) {
+            preview = false
+            focusEditor()
+        }
         .onChange(of: text) {
+            if text.isEmpty { preview = false }
             if let ahead = typed.ahead, ahead.over != text {  // the owner's own: what was typed goes
                 typed.ahead = nil
             }
@@ -74,6 +81,7 @@ struct Composer: View {
         .onDisappear {
             Self.handOverTyping()
             typed.search?.cancel()
+            typed.uploadSession += 1
         }
     }
 
@@ -87,6 +95,7 @@ struct Composer: View {
         /// The name being typed after an "@", and the search for it.
         var query = ""
         var search: Task<Void, Never>?
+        var uploadSession = 0
         weak var box: Box?
         /// Where the text ended in the text view at the last key, down to the box's `maxHeight`.
         var bottom: CGFloat = 0
@@ -300,6 +309,23 @@ struct Composer: View {
     // MARK: Formatting
 
     private var formatBar: some View {
+        // The reply box is indented. At the smallest window width, its buttons need a row of their own.
+        let buttons = actions.disabled(uploads > 0)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) {
+                tools
+                Spacer()
+                buttons
+            }
+            VStack(spacing: 6) {
+                tools.frame(maxWidth: .infinity, alignment: .leading)
+                buttons.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .font(.callout)
+    }
+
+    private var tools: some View {
         HStack(spacing: 2) {
             // Shortcuts only while this editor has focus: an issue page can hold several composers.
             tool("bold", "Bold (⌘B)", key: "b") { wrap("**", "**") }
@@ -315,10 +341,7 @@ struct Composer: View {
                 .help("Preview as Jira will show it")
                 .padding(.leading, 6)
             if uploads > 0 { ProgressView().controlSize(.mini).padding(.leading, 6) }
-            Spacer()
-            actions
         }
-        .font(.callout)
     }
 
     private func tool(
@@ -535,12 +558,17 @@ struct Composer: View {
     private func pasteImage(_ image: PastedImage, _ upload: @escaping (Data, String) async throws -> URL) {
         uploads += 1
         error = nil
-        Task {
+        Task { [typed, session = typed.uploadSession] in
             defer { uploads -= 1 }
             do {
                 let url = try await upload(image.bytes(), image.name)
+                // The attachment is already on its issue. A different editor must not receive the link or focus.
+                guard typed.uploadSession == session else { return }
                 wrap("[\(image.name)](\(url.absoluteString))", "")
-            } catch { self.error = String(localized: "Couldn't upload the image: \(error.localizedDescription)") }
+            } catch {
+                guard typed.uploadSession == session else { return }
+                self.error = String(localized: "Couldn't upload the image: \(error.localizedDescription)")
+            }
         }
     }
 
