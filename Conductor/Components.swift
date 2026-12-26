@@ -786,9 +786,23 @@ struct SearchFieldTruncation: NSViewRepresentable {
 
         deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
-        func apply() {
-            for case let item as NSSearchToolbarItem in window?.toolbar?.items ?? [] {
-                SearchFieldTruncation.truncateTail(item.searchField)
+        private var fields: [NSSearchField] {
+            (window?.toolbar?.items ?? []).compactMap { ($0 as? NSSearchToolbarItem)?.searchField }
+        }
+
+        func apply() { fields.forEach(SearchFieldTruncation.truncateTail) }
+
+        /// Text the app itself puts in the field (a saved list's, a link's key) keeps, on Sequoia, the colour SwiftUI
+        /// resolved for it then: black on dark after a change of appearance (CON-359). Put in anew, it follows.
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            guard #unavailable(macOS 26) else { return }
+            for field in fields {
+                if let editor = field.currentEditor() {
+                    editor.textColor = field.textColor
+                } else {
+                    field.stringValue = field.stringValue
+                }
             }
         }
     }
