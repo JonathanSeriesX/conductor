@@ -18,6 +18,35 @@ private final class RefusedStub: URLProtocol {
     }
 }
 
+/// The app, as a page's surroundings tell it, and what the page was drawn with each time.
+@MainActor @Observable private final class AppState {
+    var active = false
+    @ObservationIgnored var drawn: [Bool] = []
+}
+
+private struct Reader: View {
+    let app: AppState
+    @Environment(\.appearsActive) private var active
+    @Environment(\.controlActiveState) private var state
+
+    var body: some View {
+        let _ = app.drawn.append(active || state == .key)
+        Color.clear
+    }
+}
+
+/// A reader in the page's place in its window, under an app that turns active and inactive.
+private struct Switched: View {
+    let app: AppState
+    let page: IssueWindowController.Page
+
+    var body: some View {
+        Reader(app: app).modifier(KeptPageAppearance(store: page.store))
+            .environment(\.appearsActive, app.active)
+            .environment(\.controlActiveState, app.active ? .key : .inactive)
+    }
+}
+
 /// An issue window is kept once closed, its page and all: what happens in it out of sight.
 @MainActor final class KeptWindowTests: XCTestCase {
     private var session: Session!
@@ -206,5 +235,66 @@ private final class RefusedStub: URLProtocol {
         XCTAssertEqual(session.keyIssue?.actions?.watching, true)
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         XCTAssertNil(session.keyIssue)
+    }
+
+    func testOnlyTheLastClosedWindowIsKept() async throws {
+        let a = try await shown("QA-1")
+        let b = try await shown("QA-2")
+        let c = try await shown("QA-3")
+        for target in [a, b, c] {
+            IssueWindows.open(target)
+            await IssueWindows.opening?.value
+        }
+        let first = try XCTUnwrap(IssueWindows.window(for: a))
+        let second = try XCTUnwrap(IssueWindows.window(for: b))
+        let third = try XCTUnwrap(IssueWindows.window(for: c))
+        first.close()
+        second.close()
+        IssueWindows.open(a)
+        await IssueWindows.opening?.value
+        XCTAssertTrue(IssueWindows.window(for: a) === second)
+        XCTAssertTrue(IssueWindows.window(for: c) === third)
+        XCTAssertNil(IssueWindows.window(for: b))
+    }
+
+    /// CON-350: a closed window's page was drawn again for every switch to the app and away from it.
+    func testAClosedWindowsPageDoesNotFollowTheApp() async throws {
+        let target = try await shown("QA-1")
+        IssueWindows.open(target)
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        await IssueWindows.opening?.value
+        let page = try XCTUnwrap(window.delegate as? IssueWindowController).page
+        let app = AppState()
+        let host = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 50, height: 50), styleMask: .borderless, backing: .buffered,
+            defer: false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        host.contentView = NSHostingView(rootView: Switched(app: app, page: page))
+        func switched() async throws -> [Bool] {
+            host.contentView?.layoutSubtreeIfNeeded()
+            app.drawn = []
+            for on in [true, false] {
+                app.active = on
+                try await Task.sleep(for: .milliseconds(50))
+                host.contentView?.layoutSubtreeIfNeeded()
+            }
+            return app.drawn
+        }
+        XCTAssertFalse(page.store.paused)
+        let open = try await switched()
+        XCTAssertEqual(open, [true, false], "an open window's page follows the app")
+
+        window.close()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(page.store.paused)
+        let closed = try await switched()
+        XCTAssertEqual(closed, [], "a closed window's page was drawn again")
+
+        IssueWindows.open(target)
+        await IssueWindows.opening?.value
+        XCTAssertFalse(page.store.paused)
+        let reopened = try await switched()
+        XCTAssertEqual(reopened, [true, false], "a reused window must follow app activation immediately")
     }
 }

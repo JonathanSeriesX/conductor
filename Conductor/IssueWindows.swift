@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor enum IssueWindows {
     /// The windows are its own: another one's go with it (each unit test has one).
     static weak var session: Session? { didSet { if session !== oldValue { all = [] } } }
-    /// Open ones and spares, the oldest first.
+    /// Open windows and at most one spare, the oldest first.
     fileprivate static var all: [IssueWindowController] = []
 
     /// Only a hint for reading cached pages. AppKit still decides which windows reopen.
@@ -37,7 +37,7 @@ import SwiftUI
     static func open(_ target: IssueTarget, activate: Bool = false) {
         guard let session else { return }
         let shown = controller(for: target)
-        let c = shown ?? spare(session, for: target)
+        let c = shown ?? spare(session)
         if shown == nil { c.show(target) }
         opening = Task { [opening] in
             await opening?.value
@@ -51,11 +51,9 @@ import SwiftUI
         }
     }
 
-    /// A closed window, the one that showed `target` last if there is one; a new one before the first was made, or with
-    /// every one open.
-    fileprivate static func spare(_ session: Session, for target: IssueTarget? = nil) -> IssueWindowController {
-        let closed = all.filter { !$0.isOpen }
-        if let c = closed.first(where: { $0.page.target == target }) ?? closed.first { return c }
+    /// Reuse the last closed window, or make one if all are open.
+    fileprivate static func spare(_ session: Session) -> IssueWindowController {
+        if let c = all.first(where: { !$0.isOpen }) { return c }
         let c = IssueWindowController(session, number: (1...).first { n in !all.contains { $0.number == n } }!)
         all.append(c)
         return c
@@ -93,8 +91,7 @@ import SwiftUI
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, controller(for: target) == nil else { return }
                 if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) >= 1 {
-                    _ = (all.first { !$0.isOpen && $0.page.target == target } ?? all.first { !$0.isOpen })?
-                        .prepare(target)
+                    _ = all.first { !$0.isOpen }?.prepare(target)
                 }
             }
         }
@@ -133,6 +130,12 @@ import SwiftUI
     }
 
     fileprivate static func drop(_ c: IssueWindowController) { all.removeAll { $0 === c } }
+
+    /// Keep the last closed window ready for reuse. Even a paused page leaves AppKit a toolbar and
+    /// a window to update on every app switch, so the cost must not grow with past windows.
+    fileprivate static func keepOnlySpare(_ c: IssueWindowController) {
+        all.removeAll { !$0.isOpen && $0 !== c }
+    }
 
     /// ⌘W goes through the menu bar first, 40 ms before the window hears of it: its window is out of sight at the key.
     fileprivate static let closeKey: Any? = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
@@ -354,7 +357,11 @@ import SwiftUI
             IssueWindows.remember()
         }
         // Not worth taking back out of its screen or tabs. (Not `tabGroup`: asked for, AppKit makes one, 30 ms.)
-        if window.styleMask.contains(.fullScreen) || (window.tabbedWindows?.count ?? 0) > 1 { IssueWindows.drop(self) }
+        if window.styleMask.contains(.fullScreen) || (window.tabbedWindows?.count ?? 0) > 1 {
+            IssueWindows.drop(self)
+        } else {
+            IssueWindows.keepOnlySpare(self)
+        }
     }
 
     // MARK: Restoration
@@ -391,6 +398,19 @@ import SwiftUI
     }
 }
 
+/// A kept page has no visible controls to dim when the app loses focus. Follow the window again
+/// as soon as the page is shown, including when a link opens behind another app.
+struct KeptPageAppearance: ViewModifier {
+    let store: IssueDetailStore
+
+    func body(content: Content) -> some View {
+        let paused = store.paused
+        content
+            .transformEnvironment(\.controlActiveState) { if paused { $0 = .inactive } }
+            .transformEnvironment(\.appearsActive) { if paused { $0 = false } }
+    }
+}
+
 private struct IssueWindowRoot: View {
     let page: IssueWindowController.Page
     let session: Session
@@ -399,6 +419,7 @@ private struct IssueWindowRoot: View {
     var body: some View {
         IssueWindow(target: Binding(get: { page.target }, set: move), store: page.store)
             .background(MenuActions(page: page)).environment(session)
+            .modifier(KeptPageAppearance(store: page.store))
     }
 }
 
