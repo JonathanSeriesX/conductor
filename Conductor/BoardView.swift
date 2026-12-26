@@ -556,6 +556,7 @@ struct BoardView: View {
                 }
             }
         }
+        .padding(.top, toolbarGap)
         .environment(\.jira, state)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Backdrop())
@@ -723,8 +724,9 @@ struct BoardView: View {
                         .help(f.jql)
                     }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, 16).padding(.top, 8 - toolbarGap).padding(.bottom, 8)
             }
+            .padding(.top, toolbarGap)
         }
     }
 
