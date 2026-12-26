@@ -527,14 +527,23 @@ final class PagingTests: XCTestCase {
         // A reversal with offscreen work queued must draw the new viewport immediately.
         thread.setFrameSize(NSSize(width: 600, height: thread.height))
         for y in [thread.height / 2, 0, thread.height * 0.8, 0] {
+            let before = thread.subviews.count { $0 is CommentRowView }
             scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
             scroll.reflectScrolledClipView(scroll.contentView)
             thread.layoutSubtreeIfNeeded()
-            let rows = thread.subviews.compactMap { $0 as? CommentRowView }
-                .filter { !$0.isHidden && $0.frame.intersects(scroll.contentView.bounds) }
+            let made = thread.subviews.compactMap { $0 as? CommentRowView }
+            let used = made.filter { !$0.isHidden }
+            XCTAssertLessThanOrEqual(made.count, max(before, used.count), "A jump should reuse the rows it left")
+            let rows = used.filter { $0.frame.intersects(scroll.contentView.bounds) }
             XCTAssertFalse(rows.isEmpty)
             if y == 0 { XCTAssertTrue(rows.contains { $0.key?.id == "1" }) }
         }
+        // A retained row can change without moving, even before Jira assigns a new modification date.
+        let firstRow = try XCTUnwrap(thread.subviews.compactMap { $0 as? CommentRowView }.first { $0.key?.id == "1" })
+        var edited = comments(250)
+        edited[0].body = .document(markdown: "Replacement text")
+        show(edited)
+        XCTAssertEqual(firstRow.subviews.compactMap { $0 as? NSTextView }.first?.string, "Replacement text")
         show([])
         await Task.yield()
         XCTAssertTrue(thread.subviews.compactMap { $0 as? CommentRowView }.allSatisfy(\.isHidden))

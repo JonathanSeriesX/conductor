@@ -380,6 +380,7 @@ private struct HostedEditor: View {
     /// that overtook the pass measured each row in the frame it came into view (CON-262).
     private func scheduleIdle() {
         idle?.cancel()
+        guard !comments.isEmpty else { return }
         idle = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             var pending: [Int] = []
@@ -511,9 +512,15 @@ private struct HostedEditor: View {
         }
         let est = estimate
         let rtl = userInterfaceLayoutDirection == .rightToLeft
-        var keep = Set<Int>()
+        // Free the rows that just left the band before asking for the next ones. On a fast scroll or
+        // a jump, the incoming rows otherwise made a second set of text views in the same frame.
+        let first = index(at: top)
+        for (i, row) in shown where i < first || i >= comments.count || tops[i] >= bottom {
+            recycle(row)
+            shown[i] = nil
+        }
         var ahead = 0
-        i = index(at: top)
+        i = first
         while i < comments.count, tops[i] < bottom {
             // A reply's whole row one avatar in, so its avatar sits under its parent's text.
             let x = nested(i) ? Self.textInset : 0
@@ -533,7 +540,6 @@ private struct HostedEditor: View {
                     continue
                 }
             }
-            keep.insert(i)
             let row: CommentRowView
             if let existing = shown[i] {
                 row = existing
@@ -545,10 +551,6 @@ private struct HostedEditor: View {
             // Every row in the band was given its frame again on every tick of a scroll, unchanged.
             if row.frame != frame { row.frame = frame }
             i += 1
-        }
-        for (i, row) in shown where !keep.contains(i) {
-            recycle(row)
-            shown[i] = nil
         }
         // Visible rows are synchronous. Lay out one offscreen text view per turn, after the
         // scroll has committed. Read the current bounds again in case the user reversed.
