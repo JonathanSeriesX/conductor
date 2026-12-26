@@ -68,9 +68,25 @@ final class IssueDetailStore {
     /// The filled custom fields the page has no row for (see `MoreFieldsCard`).
     var moreFields: [MoreField] = []
     var error: String?
-    /// Writes in flight: one that ends must not stop another's spinner.
-    private var working = 0
-    var isWorking: Bool { working > 0 }
+    /// The field changes immediately. Keep toolbar work out of that frame and avoid flashing the spinner
+    /// on a quick write. Overlapping writes share one wait and only the last one puts the arrow back.
+    @ObservationIgnored private var progress: Task<Void, Never>?
+    private(set) var showsWriteProgress = false
+    @ObservationIgnored private var working = 0 {
+        didSet {
+            if working == 0 {
+                progress?.cancel()
+                progress = nil
+                showsWriteProgress = false
+            } else if oldValue == 0 {
+                progress = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    guard !Task.isCancelled else { return }
+                    self?.showsWriteProgress = true
+                }
+            }
+        }
+    }
     /// An attachment still coming down when its window closed is not shown.
     var previewURL: URL? { didSet { if paused, previewURL != nil { previewURL = nil } } }
     /// Jira answered 404, as it does for an issue deleted or moved, a key never used, and one this account can't see.
@@ -2056,10 +2072,10 @@ struct IssueDetailView: View {
         Button {
             perform(.refresh)
         } label: {
-            // While a write or a refresh runs, the button is the spinner, then the arrow again. Symbols, not a
+            // On a refresh or a slow write, the spinner replaces the arrow. Symbols, not a
             // ProgressView: a custom view took the button out of its glass group. Both always laid out, so the
             // button keeps the wider one's width and nothing beside it moves.
-            let busy = store.isWorking || ui.refreshing
+            let busy = store.showsWriteProgress || ui.refreshing
             Label {
                 Text("Refresh")
             } icon: {

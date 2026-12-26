@@ -10,6 +10,31 @@ final class IssueDetailRaceTests: XCTestCase {
     /// The same key on another site.
     let twin = IssueTarget(accountID: UUID(), key: "QA-1")
 
+    @MainActor func testWriteSpinnerWaitsForSlowWritesAndStaysUntilTheLastOne() async throws {
+        let s = try store()
+        let state = AccountState(account: Account(site: URL(string: "https://writes.invalid")!, email: "e", token: "t"))
+        let quick = s.perform(state, key: target.key, refresh: {}, { _ in })
+        XCTAssertFalse(s.showsWriteProgress)
+        _ = await quick.value
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(s.showsWriteProgress)
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let first = s.perform(state, key: target.key, refresh: {}, { _ in for await _ in gate {} })
+        XCTAssertFalse(s.showsWriteProgress)
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertFalse(s.showsWriteProgress)
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertTrue(s.showsWriteProgress)
+        let other = s.perform(state, key: target.key, ordered: false, refresh: {}, { _ in })
+        _ = await other.value
+        XCTAssertTrue(s.showsWriteProgress)
+        release.finish()
+        _ = await first.value
+        XCTAssertFalse(s.showsWriteProgress)
+    }
+
     func testFocusedActionsFollowTheAccountEvenWhenTheKeyMatches() {
         func actions(_ issue: IssueTarget) -> IssueActions {
             IssueActions(
