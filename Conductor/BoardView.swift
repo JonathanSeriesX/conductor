@@ -955,25 +955,28 @@ struct BoardColumn: View {
     private var cards: some View {
         ForEach(issues) { issue in
             if issue.id != issues.first?.id { Divider().padding(.horizontal, 6) }
-            BoardCard(issue: issue, selected: selection.contains(issue.key))
-                .background {
-                    if targeted {
-                        Color.clear.onGeometryChange(for: CGRect.self) {
-                            $0.frame(in: .named("column"))
-                        } action: {
-                            frames.of[issue.key] = $0
-                        }
+            BoardCard(
+                issue: issue, selected: selection.contains(issue.key),
+                deferred: !showsHeader && issues.count <= 12
+            )
+            .background {
+                if targeted {
+                    Color.clear.onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named("column"))
+                    } action: {
+                        frames.of[issue.key] = $0
                     }
                 }
-                .draggable(issue.key)
-                .onTapGesture { select(issue.key) }
-                .contextMenu {
-                    if let jira {
-                        let issues = selection.contains(issue.key) ? selected : [issue]
-                        IssueMenu(
-                            issues: issues, state: jira, write: { write(issues.map(\.key), $0) })
-                    }
+            }
+            .draggable(issue.key)
+            .onTapGesture { select(issue.key) }
+            .contextMenu {
+                if let jira {
+                    let issues = selection.contains(issue.key) ? selected : [issue]
+                    IssueMenu(
+                        issues: issues, state: jira, write: { write(issues.map(\.key), $0) })
                 }
+            }
         }
     }
 
@@ -1023,7 +1026,9 @@ private struct DropZone: NSViewRepresentable {
 struct BoardCard: View {
     let issue: Issue
     var selected = false
+    var deferred = false
     @Environment(\.appearsActive) private var active
+    @ScaledMetric(relativeTo: .caption) private var captionScale: CGFloat = 1
 
     /// Whole days since the last update, once a card has sat still for a week.
     private var staleDays: Int? {
@@ -1041,24 +1046,14 @@ struct BoardCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(issue.fields.summary).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 .strikethrough(issue.isDone).foregroundStyle(issue.isDone ? dim : emphasized ? .white : .primary)
-            HStack(spacing: 6) {
-                RemoteImage(url: issue.fields.issuetype.iconUrl, placeholder: "circle").frame(width: 14, height: 14)
-                    .padding(2).background(emphasized ? .white.opacity(0.9) : .clear, in: .rect(cornerRadius: 4))
-                    .padding(-2)
-                    .accessibilityLabel(issue.fields.issuetype.name)
-                Text(issue.key).font(.caption.monospaced()).foregroundStyle(dim)
-                if let p = issue.subtaskProgress {
-                    Label("\(p.done)/\(p.total)", systemImage: "checklist").font(.caption2)
-                        .foregroundStyle(p.done == p.total && !emphasized ? .green : dim).help(
-                            "\(p.done) of \(p.total) subtasks done")
+            // The one-line strip is as tall as the avatar. Keep the natural height
+            // when a key, a progress count or larger type could wrap.
+            if deferred, singleLine(staleDays) {
+                Color.clear.frame(height: 18).overlay {
+                    LazyVStack { details(dim, emphasized, staleDays) }
                 }
-                if let d = staleDays {
-                    Label("\(d)d", systemImage: "clock").font(.caption2).foregroundStyle(emphasized ? dim : .orange)
-                        .help("Not updated for \(d) days")
-                }
-                Spacer()
-                if let p = issue.fields.priority { PriorityIcon(priority: p, size: 12) }
-                Avatar(user: issue.fields.assignee, size: 18)
+            } else {
+                details(dim, emphasized, staleDays)
             }
         }
         .padding(10)
@@ -1074,5 +1069,32 @@ struct BoardCard: View {
         )
         .background(staleDays == nil ? .clear : .orange.opacity(0.12), in: .rect(cornerRadius: 10))
         .contentShape(.rect)
+    }
+
+    private func singleLine(_ days: Int?) -> Bool {
+        captionScale <= 1 && issue.fields.subtasks?.isEmpty != false && (days ?? 0) < 10_000
+            && issue.key.utf8.count <= 12 && issue.key.utf8.allSatisfy { $0 >= 32 && $0 < 127 }
+    }
+
+    private func details(_ dim: Color, _ emphasized: Bool, _ staleDays: Int?) -> some View {
+        HStack(spacing: 6) {
+            RemoteImage(url: issue.fields.issuetype.iconUrl, placeholder: "circle").frame(width: 14, height: 14)
+                .padding(2).background(emphasized ? .white.opacity(0.9) : .clear, in: .rect(cornerRadius: 4))
+                .padding(-2)
+                .accessibilityLabel(issue.fields.issuetype.name)
+            Text(issue.key).font(.caption.monospaced()).foregroundStyle(dim)
+            if let p = issue.subtaskProgress {
+                Label("\(p.done)/\(p.total)", systemImage: "checklist").font(.caption2)
+                    .foregroundStyle(p.done == p.total && !emphasized ? .green : dim).help(
+                        "\(p.done) of \(p.total) subtasks done")
+            }
+            if let d = staleDays {
+                Label("\(d)d", systemImage: "clock").font(.caption2).foregroundStyle(emphasized ? dim : .orange)
+                    .help("Not updated for \(d) days")
+            }
+            Spacer()
+            if let p = issue.fields.priority { PriorityIcon(priority: p, size: 12) }
+            Avatar(user: issue.fields.assignee, size: 18)
+        }
     }
 }

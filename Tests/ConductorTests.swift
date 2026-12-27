@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -2118,6 +2119,22 @@ final class NestAndBoardColumnTests: XCTestCase {
                 descending
                     ? ["KAN-883", "KAN-879", "KAN-88", "KAN-9", "KAN-2", "KAN-1"]
                     : ["KAN-1", "KAN-883", "KAN-879", "KAN-88", "KAN-9", "KAN-2"])
+        }
+    }
+
+    @MainActor func testGroupedCardsKeepTheHeightOfWrappedDetails() throws {
+        let session = Session(accounts: [])
+        func height(_ key: String, deferred: Bool) throws -> CGFloat {
+            var task = try issue(key)
+            task.fields.priority = Priority(id: "3", name: "Medium", iconUrl: nil)
+            let card = BoardCard(issue: task, deferred: deferred)
+                .environment(session).frame(width: 256).fixedSize(horizontal: false, vertical: true)
+            return NSHostingView(rootView: card).fittingSize.height
+        }
+        let wide = String(repeating: "LONGKEY", count: 8) + "-123456"
+        XCTAssertGreaterThan(try height(wide, deferred: false), try height("QA-1", deferred: false))
+        for key in ["QA-1", "PROJECT-1234", wide, String(repeating: "日本語", count: 15) + "-1"] {
+            XCTAssertEqual(try height(key, deferred: true), try height(key, deferred: false), key)
         }
     }
 
