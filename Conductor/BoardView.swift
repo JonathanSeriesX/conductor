@@ -907,10 +907,10 @@ struct BoardColumn: View {
                 ScrollView { LazyVStack(spacing: 8) { cards }.padding(2) }
             } else if issues.count > 12 {
                 LazyVStack(spacing: 8) { cards }.padding(2)
-            } else {
-                // A typical lane holds one or two cards per column. A lazy stack inside
-                // the lazy lanes re-estimated all their heights on the way back up.
-                VStack(spacing: 8) { cards }.padding(2).drawingGroup()
+            } else if !issues.isEmpty {
+                // Defer a short column as one item. Estimating each card and divider separately
+                // shifted visible lanes when scrolling back up (CON-314).
+                LazyVStack { VStack(spacing: 8) { cards } }.padding(2).drawingGroup()
             }
         }
         .padding(10)
