@@ -103,10 +103,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 now, max(window.started, (window.readThrough[scan] ?? window.started).addingTimeInterval(-60)))
             let dates = since...now
             let minutes = max(1, Int(now.timeIntervalSince(since) / 60) + 1)
+            // Data Center's CHANGED AFTER can omit the first partial minute. Filter the extra history by date below.
+            let historyMinutes = account.isServer ? minutes + 1 : minutes
             let condition =
                 switch scan {
-                case .assignee: "assignee CHANGED TO currentUser() AFTER -\(minutes)m"
-                case .status: "\(involved) AND status CHANGED AFTER -\(minutes)m"
+                case .assignee: "assignee CHANGED TO currentUser() AFTER -\(historyMinutes)m"
+                case .status: "\(involved) AND status CHANGED AFTER -\(historyMinutes)m"
                 case .comment: "\(involved) AND updated >= -\(minutes)m"
                 }
             let fields = "summary,status,issuetype" + (scan == .comment ? ",comment" : "")

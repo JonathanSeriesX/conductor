@@ -252,6 +252,31 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
         XCTAssertTrue(requests.allSatisfy { !$0.jql.contains("CHANGED BY") })
     }
 
+    func testServerHistoryIncludesTheFirstPartialMinuteButNotChangesBeforeSignIn() async {
+        let a = account()
+        let author = #"{"name":"other","displayName":"Alex"}"#
+        let items = #"[{"field":"assignee","to":"me"},{"field":"status","toString":"Done"}]"#
+        let history = [49, 54].map { time in
+            #"{"id":"\#(time)","created":"\#(date(time))","author":\#(author),"items":\#(items)}"#
+        }.joined(separator: ",")
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: #"{"name":"me","displayName":"Me"}"#) }
+                if request.query("expand") == "changelog" {
+                    return .init(body: #"{"changelog":{"histories":[\#(history)]}}"#)
+                }
+                // At 01:36 Data Center omits a 00:54 change from CHANGED AFTER -1m.
+                guard request.jql.contains("CHANGED"), !request.jql.contains("AFTER -1m") else { return .search() }
+                return .search([request.issue("QA-14")])
+            }
+        }
+        notifier.reset(a.id, signedInAt: started.addingTimeInterval(50))
+        let first = await poll(a, at: 96)
+        XCTAssertEqual(first.map(\.title), ["QA-14 is assigned to you", "QA-14 is now Done"])
+        let repeatPass = await poll(a, at: 100)
+        XCTAssertTrue(repeatPass.isEmpty)
+    }
+
     func testLateIndexedCloudReplyUsesActorAndCreationTime() async {
         let a = account()
         let indexed = Mutex(false)
