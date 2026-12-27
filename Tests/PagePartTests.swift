@@ -132,6 +132,12 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
             .sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
     }
 
+    /// The composer for a new comment can be above or below the thread, depending on the saved sort.
+    private func inlineEditor(_ w: NSWindow) -> NSTextView? {
+        guard let thread = views(w.contentView, CommentThreadView.self).first else { return nil }
+        return editors(w).first { $0.isDescendant(of: thread) }
+    }
+
     private func open(twoThreads: Bool = false) async throws -> NSWindow {
         let json = """
             {"id":"1","key":"QA-1","fields":{"summary":"S","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},
@@ -271,7 +277,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply("9")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(editors(w).count, 2)
-        let sent = try await commandReturn("A new reply", in: editors(w).last, of: w)
+        let sent = try await commandReturn("A new reply", in: inlineEditor(w), of: w)
         XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(#""parentId":"9""#) } })
     }
@@ -280,7 +286,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         let w = try await open()
         try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply("9")
         try await Task.sleep(for: .milliseconds(350))
-        let editor = try XCTUnwrap(editors(w).last)
+        let editor = try XCTUnwrap(inlineEditor(w))
         XCTAssertTrue(w.firstResponder === editor)
         editor.insertText("Reply", replacementRange: editor.selectedRange())
         // The Reply button becomes enabled in the next update, before the next key event.
@@ -294,7 +300,8 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
 
     func testRefusedTitleAfterCloseGoesToDisk() async throws {
         let w = try await open()
-        try XCTUnwrap(session.keyIssue?.actions).perform(.editSummary)
+        let controller = try XCTUnwrap(w.delegate as? IssueWindowController)
+        try XCTUnwrap(controller.page.actions).perform(.editSummary)
         try await Task.sleep(for: .milliseconds(400))
         let editor = try XCTUnwrap(w.firstResponder as? NSTextView)
         XCTAssertTrue(editor.isFieldEditor)
@@ -344,7 +351,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
         thread.onReply("9")
         try await Task.sleep(for: .milliseconds(350))
-        let first = try XCTUnwrap(editors(w).last)
+        let first = try XCTUnwrap(inlineEditor(w))
         first.insertText("First", replacementRange: first.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
         let (gate, release) = AsyncStream<Void>.makeStream()
@@ -354,18 +361,18 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(150))
         thread.onReply("10")
         try await Task.sleep(for: .milliseconds(350))
-        let second = try XCTUnwrap(editors(w).last)
+        let second = try XCTUnwrap(inlineEditor(w))
         second.insertText("Second", replacementRange: second.selectedRange())
         release.finish()
         for _ in 0..<40 where w.attachedSheet == nil { try await Task.sleep(for: .milliseconds(50)) }
         let sheet = try XCTUnwrap(w.attachedSheet)
         w.endSheet(sheet)
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(editors(w).last?.string, "Second")
+        XCTAssertEqual(inlineEditor(w)?.string, "Second")
         XCTAssertEqual(Drafts.shared[target].replies?["9"]?.text, "First")
         thread.onReply("9")
         try await Task.sleep(for: .milliseconds(350))
-        XCTAssertEqual(editors(w).last?.string, "First")
+        XCTAssertEqual(inlineEditor(w)?.string, "First")
         XCTAssertEqual(Drafts.shared[target].replies?["10"]?.text, "Second")
     }
 
@@ -375,7 +382,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         thread.onEdit(try XCTUnwrap(thread.comments.first))
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(editors(w).count, 2)
-        let sent = try await commandReturn("Edited", in: editors(w).last, of: w)
+        let sent = try await commandReturn("Edited", in: inlineEditor(w), of: w)
         XCTAssertEqual(sent, ["PUT issue/QA-1/comment/9"])
     }
 
@@ -413,7 +420,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         thread.onReply("9")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(editors(w).count, 3)
-        XCTAssertTrue(w.firstResponder === editors(w).last)
+        XCTAssertTrue(w.firstResponder === inlineEditor(w))
         XCTAssertTrue(try press("\u{1b}", 53, [], in: w))
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(Drafts.shared[target].description, "Unsaved")
@@ -453,7 +460,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
             if what == "edit" { thread.onEdit(try XCTUnwrap(thread.comments.first)) }
             try await Task.sleep(for: .milliseconds(400))
             _ = try await commandReturn(
-                typed, in: what == "description" ? editors(w).first : editors(w).last, of: w)
+                typed, in: what == "reply" || what == "edit" ? inlineEditor(w) : editors(w).first, of: w)
             try await Task.sleep(for: .milliseconds(600))
             XCTAssertNotNil(w.attachedSheet, "\(what): Jira's no is not said")
             XCTAssertTrue(editors(w).contains { $0.string == back }, "\(what): \(editors(w).map(\.string))")
