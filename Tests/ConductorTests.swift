@@ -2004,6 +2004,35 @@ final class NestAndBoardColumnTests: XCTestCase {
         }
     }
 
+    @MainActor func testEditsKeepVisibleAndFoldedChildrenInSyncAndRebuildWhenTheyMove() throws {
+        let state = AccountState(account: Account(site: URL(string: "https://list.invalid")!, email: "e", token: "t"))
+        for folded in [true, false] {
+            let store = IssueListStore()
+            var epic = try issue("A-1", minute: 5)
+            epic.fields.issuetype.hierarchyLevel = 1
+            var child = try issue("A-2", parent: "A-1", minute: 20)
+            child.fields.issuetype = try issue("A-2").fields.issuetype
+            store.rows = try [epic, child, issue("A-3", minute: 30)].map { ListRow(issue: $0, state: state) }
+            let target = store.rows[1].target
+            let toggled: Set<String> = folded ? [store.rows[0].id] : []
+            func check() {
+                let fresh = DisplayRow.nest(store.rows, toggled: toggled, sort: store.shown.sort)
+                XCTAssertEqual(store.displayRows(toggled: toggled), fresh)
+            }
+            check()
+            store.patch([target]) { $0.fields.watches = Watches(watchCount: 1, isWatching: true) }
+            check()
+            var later = try issue("A-2", parent: "A-1", minute: 45)
+            later.fields.issuetype = child.fields.issuetype
+            store.apply(.init(targets: [target], issue: later))
+            check()
+            store.patch([target]) { $0.fields.parent = nil }
+            check()
+            store.patch([target]) { $0.fields.issuetype.hierarchyLevel = 1 }
+            check()
+        }
+    }
+
     @MainActor func testEpicOutlineAndStandaloneTasksShareTheirSortAndInset() throws {
         let state = AccountState(
             account: Account(site: URL(string: "https://a.atlassian.net")!, email: "e", token: "t"))

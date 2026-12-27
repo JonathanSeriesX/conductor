@@ -23,7 +23,7 @@ struct DisplayRow: Identifiable, Equatable {
             && lhs.children.elementsEqual(rhs.children, by: { $0 === $1 })
     }
 
-    let row: ListRow
+    var row: ListRow
     var children: [ListRow] = []
     var depth = 0
     var inset = 0
@@ -361,7 +361,7 @@ final class IssueListStore {
             return changed
         }
         var shown = rows
-        if run(&shown) { rows = shown }
+        if run(&shown) { replaceEditedRows(shown) }
         for (id, page) in pages {
             var page = page
             if run(&page.rows) {
@@ -369,6 +369,34 @@ final class IssueListStore {
                 pages[id] = page
             }
         }
+    }
+
+    /// A watch or assignment changes the issue, but leaves its branch and sort position intact.
+    /// Only edits that preserve every input to DisplayRow.nest can reuse the current outline.
+    private func replaceEditedRows(_ edited: [ListRow]) {
+        let previous = rows
+        let cached = nested
+        rows = edited
+        guard var outline = cached else { return }
+        var changes: [ObjectIdentifier: ListRow] = [:]
+        for i in edited.indices where previous[i] !== edited[i] {
+            let old = previous[i].issue
+            let new = edited[i].issue
+            guard old.key == new.key, old.fields.parent?.key == new.fields.parent?.key,
+                old.fields.issuetype == new.fields.issuetype, old.fields.updated == new.fields.updated
+            else { return }
+            changes[ObjectIdentifier(previous[i])] = edited[i]
+        }
+        // Replace the parent's copy too, even if the child itself is folded out of sight.
+        for i in outline.rows.indices {
+            if let row = changes[ObjectIdentifier(outline.rows[i].row)] { outline.rows[i].row = row }
+            for j in outline.rows[i].children.indices {
+                if let child = changes[ObjectIdentifier(outline.rows[i].children[j])] {
+                    outline.rows[i].children[j] = child
+                }
+            }
+        }
+        nested = outline
     }
 
     /// A closed window cannot start another page from a response that was already in flight.
