@@ -1,0 +1,401 @@
+import Foundation
+import Synchronization
+import XCTest
+
+@testable import Conductor
+
+private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
+    struct Route: Hashable {
+        let host: String
+        let token: String
+        let endpoint: String
+
+        init(_ account: Account, _ endpoint: String) {
+            host = account.site.host()!
+            token = account.token
+            self.endpoint = endpoint
+        }
+
+        init(_ request: URLRequest) {
+            host = request.url!.host()!
+            token = String((request.value(forHTTPHeaderField: "Authorization") ?? "").dropFirst("Bearer ".count))
+            endpoint = request.url!.lastPathComponent
+        }
+    }
+
+    private struct Fixture {
+        var requests: Set<Route> = []
+        var holds: Set<Route> = []
+        var waiting: [Route: AccountLifecycleStub] = [:]
+    }
+    private static let fixture = Mutex(Fixture())
+
+    static func hold(_ route: Route) { fixture.withLock { _ = $0.holds.insert(route) } }
+    static func saw(_ route: Route) -> Bool { fixture.withLock { $0.requests.contains(route) } }
+    static func isWaiting(_ route: Route) -> Bool { fixture.withLock { $0.waiting[route] != nil } }
+
+    static func release(_ route: Route, displayName: String? = nil) {
+        take(route)?.answer(route, displayName: displayName)
+    }
+
+    static func fail(_ route: Route) {
+        if let waiting = take(route) {
+            waiting.client?.urlProtocol(waiting, didFailWithError: URLError(.notConnectedToInternet))
+        }
+    }
+
+    private static func take(_ route: Route) -> AccountLifecycleStub? {
+        fixture.withLock {
+            $0.holds.remove(route)
+            return $0.waiting.removeValue(forKey: route)
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host()?.hasSuffix(".account-test.invalid") == true
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let route = Route(request)
+        let held = Self.fixture.withLock {
+            $0.requests.insert(route)
+            guard $0.holds.remove(route) != nil else { return false }
+            $0.waiting[route] = self
+            return true
+        }
+        if !held { answer(route) }
+    }
+
+    override func stopLoading() {
+        let route = Route(request)
+        Self.fixture.withLock { if $0.waiting[route] === self { $0.waiting[route] = nil } }
+    }
+
+    private func answer(_ route: Route, displayName: String? = nil) {
+        let status: Int
+        let body: String
+        switch route.endpoint {
+        case "myself" where route.token == "invalid":
+            (status, body) = (401, "{}")
+        case "myself":
+            (status, body) = (200, #"{"name":"tester","displayName":"\#(displayName ?? route.token)"}"#)
+        case "project":
+            (status, body) = (200, #"[{"id":"1","key":"QA","name":"\#(route.token)"}]"#)
+        case "serverInfo":
+            (status, body) = (200, #"{"baseUrl":"https://\#(route.host)"}"#)
+        case "field", "favourite", "issuetype":
+            (status, body) = (200, "[]")
+        case "autocompletedata":
+            (status, body) = (200, #"{"visibleFieldNames":[],"visibleFunctionNames":[]}"#)
+        case "board" where route.token == "board-request":
+            (status, body) = (200, #"{"values":[{"id":1,"name":"Old board","type":"kanban"}]}"#)
+        case "search" where route.token == "list-request":
+            (status, body) = (200, #"{"issues":[],"total":0}"#)
+        default:
+            (status, body) = (403, "{}")
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor final class AccountLifecycleTests: XCTestCase {
+    private var fixtures: [Account] = []
+
+    override func setUp() async throws {
+        XCTAssertNotNil(ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"])
+        URLProtocol.registerClass(AccountLifecycleStub.self)
+    }
+
+    override func tearDown() async throws {
+        await DiskCache.drained()
+        for account in fixtures {
+            UserDefaults.standard.removeObject(forKey: "accountTitle.\(account.id)")
+            UserDefaults.standard.removeObject(forKey: "accountColor.\(account.id)")
+            let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            try? FileManager.default.removeItem(
+                at: root.appending(path: "Conductor/cache/\(account.site.host()!)|\(account.email)"))
+        }
+        URLProtocol.unregisterClass(AccountLifecycleStub.self)
+    }
+
+    private func account(_ token: String) -> Account {
+        let host = UUID().uuidString.lowercased().prefix(12) + ".account-test.invalid"
+        let account = Account(site: URL(string: "https://\(host)")!, email: "tester", token: token)
+        fixtures.append(account)
+        return account
+    }
+
+    private func waitFor(_ predicate: () -> Bool, at line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !predicate(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(predicate(), "Timed out waiting for fixture", line: line)
+    }
+
+    func testRestoreShowsReadySiteWhileOtherAccountWaitsAndKeepsSavedOrder() async {
+        let slow = account("slow")
+        let rejected = account("invalid")
+        let fast = account("fast")
+        let route = AccountLifecycleStub.Route(slow, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: [slow, rejected, fast])
+        XCTAssertTrue(session.isRestoring)
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) && session.state(fast.id) != nil }
+        XCTAssertFalse(session.isRestoring)
+        XCTAssertEqual(session.states.map(\.id), [fast.id])
+        AccountLifecycleStub.release(route)
+        await restore.value
+        XCTAssertEqual(session.states.map(\.id), [slow.id, fast.id])
+        XCTAssertTrue(session.unreachable[rejected.id]?.isRejectedSignIn == true)
+
+        session.moveAccounts(fromOffsets: [0], toOffset: 2)
+        XCTAssertEqual(session.states.map(\.id), [fast.id, slow.id])
+        XCTAssertEqual(session.accounts, [fast, rejected, slow])
+        session.remove(rejected)
+        session.remove(fast)
+        XCTAssertEqual(session.accounts, [slow])
+        XCTAssertEqual(session.states.map(\.id), [slow.id])
+        XCTAssertTrue(session.unreachable.isEmpty)
+    }
+
+    func testRejectedUpdateKeepsExistingClientAndCatalog() async throws {
+        let old = account("original")
+        let session = Session(accounts: [])
+        let st = try await session.add(old)
+        st.rename("Personal QA")
+        let palette = st.colorName
+        var rejected = old
+        rejected.token = "invalid"
+        let route = AccountLifecycleStub.Route(rejected, "myself")
+        AccountLifecycleStub.hold(route)
+        let update = Task { try await session.add(rejected) }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+
+        XCTAssertEqual(st.account, old, "Open windows can still use the established credentials")
+        AccountLifecycleStub.release(route)
+        do {
+            _ = try await update.value
+            XCTFail("Jira rejected the replacement token")
+        } catch { XCTAssertTrue(error.isRejectedSignIn) }
+        XCTAssertEqual(st.projects.map(\.name), ["original"])
+        XCTAssertEqual(session.accounts, [old])
+        XCTAssertTrue(session.state(old.id) === st)
+        XCTAssertEqual(st.title, "Personal QA")
+        XCTAssertEqual(st.colorName, palette)
+    }
+
+    func testLateRestoreCannotReplaceProfileOrCatalogAfterUpdatingCredentials() async throws {
+        let old = account("old")
+        let cached = try JSONDecoder().decode(
+            JiraUser.self, from: Data(#"{"name":"tester","displayName":"Cached"}"#.utf8))
+        DiskCache.save(cached, account: old, name: "me")
+        let session = Session(accounts: [old])
+        let st = try XCTUnwrap(session.state(old.id))
+        let user = AccountLifecycleStub.Route(old, "myself")
+        let project = AccountLifecycleStub.Route(old, "project")
+        AccountLifecycleStub.hold(user)
+        AccountLifecycleStub.hold(project)
+        defer {
+            AccountLifecycleStub.release(project)
+            AccountLifecycleStub.release(user)
+        }
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(user) && AccountLifecycleStub.isWaiting(project) }
+        var fresh = old
+        fresh.token = "fresh"
+        let updated = try await session.add(fresh)
+        XCTAssertTrue(updated === st)
+        XCTAssertEqual(st.me?.displayName, "fresh")
+        XCTAssertEqual(st.projects.map(\.name), ["fresh"])
+
+        AccountLifecycleStub.release(project)
+        AccountLifecycleStub.release(user)
+        await restore.value
+        XCTAssertEqual(session.accounts, [fresh])
+        XCTAssertEqual(st.me?.displayName, "fresh")
+        XCTAssertEqual(st.projects.map(\.name), ["fresh"])
+    }
+
+    func testSigningOutDuringTokenUpdateDoesNotResurrectAccount() async throws {
+        let old = account("old")
+        let session = Session(accounts: [])
+        let originalState = try await session.add(old)
+        var stale = old
+        stale.token = "stale"
+        let route = AccountLifecycleStub.Route(stale, "myself")
+        AccountLifecycleStub.hold(route)
+        let update = Task { try await session.add(stale) }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        session.remove(originalState.account)
+        XCTAssertTrue(session.states.isEmpty)
+        XCTAssertTrue(session.accounts.isEmpty)
+
+        AccountLifecycleStub.release(route)
+        do {
+            _ = try await update.value
+            XCTFail("A pending update must end when its account was signed out")
+        } catch { XCTAssertTrue(error.isCancelled) }
+        XCTAssertTrue(session.states.isEmpty)
+        XCTAssertTrue(session.accounts.isEmpty)
+
+        var fresh = old
+        fresh.token = "fresh"
+        let replacementState = try await session.add(fresh)
+        XCTAssertFalse(replacementState === originalState)
+        XCTAssertEqual(session.accounts, [fresh])
+        XCTAssertEqual(session.states.map(\.id), [old.id])
+    }
+
+    func testRemovingBeforeRestoreDoesNotSendStoredCredentials() async {
+        let old = account("old")
+        let session = Session(accounts: [old])
+        session.remove(old)
+        await session.restore()
+        XCTAssertFalse(AccountLifecycleStub.saw(.init(old, "myself")))
+        XCTAssertTrue(session.accounts.isEmpty)
+        XCTAssertTrue(session.states.isEmpty)
+        XCTAssertFalse(session.isRestoring)
+    }
+
+    func testSigningOutStopsQueuedBackgroundSync() async throws {
+        let removed = account("removed")
+        let remaining = account("remaining")
+        let session = Session(accounts: [])
+        _ = try await session.add(removed)
+        session.remove(removed)
+        _ = try await session.add(remaining)
+
+        await waitFor { AccountLifecycleStub.saw(.init(remaining, "list")) }
+        XCTAssertFalse(AccountLifecycleStub.saw(.init(removed, "list")))
+        XCTAssertFalse(AccountLifecycleStub.saw(.init(removed, "search")))
+        XCTAssertEqual(session.accounts, [remaining])
+    }
+
+    func testSigningOutWhileLoadingABoardDiscardsItsReply() async {
+        let old = account("board-request")
+        let session = Session(accounts: [old])
+        let st = AccountState(account: old)
+        session.attach(st)
+        let route = AccountLifecycleStub.Route(old, "board")
+        AccountLifecycleStub.hold(route)
+        let store = BoardStore()
+        let pending = Task { await store.load(st, project: "QA") }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        session.remove(old)
+        AccountLifecycleStub.release(route)
+        await pending.value
+        XCTAssertTrue(store.boards.isEmpty)
+        XCTAssertFalse(AccountLifecycleStub.saw(.init(old, "configuration")))
+        XCTAssertFalse(store.isLoading)
+    }
+
+    func testSigningOutWhileLoadingAListDoesNotReplaceTheSavedPage() async throws {
+        let old = account("list-request")
+        let session = Session(accounts: [old])
+        let st = AccountState(account: old)
+        session.attach(st)
+        let query = "project = QA"
+        let route = AccountLifecycleStub.Route(old, "search")
+        AccountLifecycleStub.hold(route)
+        let pending = Task { try await IssueListStore.fetch(jql: query, state: st, cache: true) }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        session.remove(old)
+        AccountLifecycleStub.release(route)
+        do {
+            _ = try await pending.value
+            XCTFail("The page belongs to a previous sign-in")
+        } catch { XCTAssertTrue(error.isCancelled) }
+        await DiskCache.drained()
+        let name = "list-" + DiskCache.hash(query)
+        XCTAssertNil(st.lists[name])
+        XCTAssertNil(DiskCache.load([Issue].self, account: old, name: name))
+    }
+
+    func testUpdatingSiteKeepsSidebarSlotAndMigratesCacheOnlyAfterValidation() async throws {
+        let old = account("original")
+        let other = account("other")
+        let destination = account("invalid")
+        let session = Session(accounts: [])
+        let st = try await session.add(old)
+        _ = try await session.add(other)
+        st.rename("Personal QA")
+        let color = st.colorName
+        DiskCache.save("keep", account: old, name: "fixture")
+        DiskCache.save("destination copy", account: destination, name: "fixture")
+
+        var proposed = destination
+        proposed.id = old.id
+        do {
+            _ = try await session.add(proposed)
+            XCTFail("Jira rejected the replacement token")
+        } catch { XCTAssertTrue(error.isRejectedSignIn) }
+        XCTAssertEqual(session.accounts, [old, other])
+        XCTAssertEqual(DiskCache.load(String.self, account: old, name: "fixture"), "keep")
+        XCTAssertEqual(DiskCache.load(String.self, account: destination, name: "fixture"), "destination copy")
+
+        proposed.token = "new"
+        let updated = try await session.add(proposed)
+        // A window can read the cache as soon as the new site is published.
+        XCTAssertEqual(DiskCache.load(String.self, account: proposed, name: "fixture"), "keep")
+        XCTAssertTrue(updated === st)
+        XCTAssertEqual(st.title, "Personal QA")
+        XCTAssertEqual(st.colorName, color)
+        XCTAssertEqual(st.baseURL, proposed.site)
+        XCTAssertEqual(session.accounts, [proposed, other])
+        XCTAssertEqual(session.states.map(\.id), [old.id, other.id])
+        XCTAssertNil(DiskCache.load(String.self, account: old, name: "fixture"))
+    }
+
+    func testRetryAfterConnectionFailureRestoresSavedSlot() async {
+        let slow = account("slow")
+        let fast = account("fast")
+        let route = AccountLifecycleStub.Route(slow, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: [slow, fast])
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) && session.state(fast.id) != nil }
+        AccountLifecycleStub.fail(route)
+        await restore.value
+        XCTAssertNotNil(session.unreachable[slow.id])
+        XCTAssertEqual(session.states.map(\.id), [fast.id])
+
+        AccountLifecycleStub.hold(route)
+        let earlier = Task { await session.retry(slow) }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        await session.retry(slow)
+        AccountLifecycleStub.fail(route)
+        await earlier.value
+        XCTAssertNil(session.unreachable[slow.id])
+        XCTAssertEqual(session.accounts, [slow, fast])
+        XCTAssertEqual(session.states.map(\.id), [slow.id, fast.id])
+    }
+
+    func testLateRestoreDoesNotOverwriteProfileAfterReaddingIdenticalCredentials() async throws {
+        let account = account("valid")
+        let route = AccountLifecycleStub.Route(account, "myself")
+        AccountLifecycleStub.hold(route)
+        defer { AccountLifecycleStub.release(route) }
+        let session = Session(accounts: [account])
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        session.remove(account)
+        let st = try await session.add(account)
+
+        AccountLifecycleStub.release(route, displayName: "Old response")
+        await restore.value
+        await DiskCache.drained()
+        let cached: JiraUser? = DiskCache.load(account: account, name: "me")
+        XCTAssertEqual(cached?.displayName, "valid")
+        XCTAssertTrue(session.state(account.id) === st)
+        XCTAssertNil(st.error)
+        XCTAssertTrue(session.unreachable.isEmpty)
+        XCTAssertEqual(session.states.map(\.id), [account.id])
+        XCTAssertEqual(session.accounts, [account])
+    }
+}

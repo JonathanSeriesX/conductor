@@ -152,17 +152,23 @@ final class BoardStore {
         isLoading = true
         defer { if gen == boardGeneration { isLoading = false } }
         do {
-            boards = try await client.boards(project: project)
-            guard gen == boardGeneration else { return }  // a board picked meanwhile loads itself
+            guard state.accepts(client) else { return }
+            let boards = try await client.boards(project: project)
+            guard gen == boardGeneration, state.accepts(client) else { return }
+            self.boards = boards
             if !boards.contains(where: { $0.id == board?.id }) {
                 board = boards.first { $0.type == "scrum" } ?? boards.first
             }
             await loadBoard(client)
-        } catch { if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription } }
+        } catch {
+            if gen == boardGeneration, state.accepts(client), !error.isOffline, !error.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     func loadBoard(_ client: JiraClient) async {
-        guard let board else { return }
+        guard let board, state?.accepts(client) != false else { return }
         boardGeneration += 1
         generation += 1  // the last board's cards still on their way must not land under this one
         let gen = boardGeneration
@@ -173,7 +179,7 @@ final class BoardStore {
             async let sp = board.type == "scrum" ? client.sprints(board: board.id) : []
             async let qf = client.quickFilters(board: board.id)
             let (c, s, q) = (try await cfg, (try? await sp) ?? [], (try? await qf) ?? [])
-            guard gen == boardGeneration else { return }  // another board was picked while this one's answers were out
+            guard gen == boardGeneration, state?.accepts(client) != false else { return }
             config = c
             sprints = s
             quickFilters = q
@@ -183,7 +189,7 @@ final class BoardStore {
             }
             await loadIssues(client)
         } catch {
-            guard gen == boardGeneration else { return }
+            guard gen == boardGeneration, state?.accepts(client) != false else { return }
             dropOtherBoardsCards(board.id)
             if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
         }
@@ -198,9 +204,10 @@ final class BoardStore {
 
     /// Pages through the whole board, showing cards as each page lands.
     func loadIssues(_ client: JiraClient) async {
-        guard let board else { return }
+        guard let board, state?.accepts(client) != false else { return }
         generation += 1
         let gen = generation
+        func current() -> Bool { gen == generation && state?.accepts(client) != false }
         let versions = state?.writes.versions ?? [:]
         let asked = Date.now
         let jql = quickFilters.filter { activeFilters.contains($0.id) }.map { "(\($0.jql))" }.joined(separator: " AND ")
@@ -214,7 +221,7 @@ final class BoardStore {
             let first = try await client.boardIssues(
                 id, sprint: sprintID, jql: filter, maxResults: empty || client.account.isServer ? 100 : 1000,
                 written: state?.writes.recent ?? [])
-            guard gen == generation else { return }
+            guard current() else { return }
             all = first.issues
             warmImages(all)
             if empty {
@@ -243,7 +250,7 @@ final class BoardStore {
                         for try await page in group { got.append(page) }
                         return got.sorted { $0.0 < $1.0 }
                     }
-                    guard gen == generation else { return }
+                    guard current() else { return }
                     let more = pages.flatMap(\.1)
                     warmImages(more)
                     all += more
@@ -255,7 +262,7 @@ final class BoardStore {
                 while let next = token, all.count < 2000 {
                     let page = try await client.boardIssues(
                         id, sprint: sprintID, jql: filter, nextPageToken: next, maxResults: min(1000, 2000 - all.count))
-                    guard gen == generation else { return }
+                    guard current() else { return }
                     warmImages(page.issues)
                     all += page.issues
                     token = page.nextPageToken
@@ -265,12 +272,12 @@ final class BoardStore {
         } catch {
             // The cards and the snapshot on disk stay as they were; a failed page must not empty them, unless they
             // are another board's.
-            guard gen == generation else { return }
+            guard current() else { return }
             dropOtherBoardsCards(id)
             if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
             return
         }
-        if gen == generation {
+        if current() {
             let fresh = state?.writes.reconcile(all, since: versions, current: issues) ?? all
             // ponytail: ten seconds for Jira's board index to follow a rank (0.7 s measured); what a colleague ranks
             // within them shows with the next load.

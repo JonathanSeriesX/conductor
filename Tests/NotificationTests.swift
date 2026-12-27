@@ -1,0 +1,288 @@
+import Synchronization
+import XCTest
+
+@testable import Conductor
+
+private final class NotificationStub: URLProtocol {
+    struct Request {
+        let url: URL
+        let authorization: String?
+        var path: String { url.path() }
+        var host: String? { url.host() }
+        var offset: Int { Int(query("startAt") ?? "") ?? 0 }
+        var jql: String { query("jql") ?? "" }
+        var wantsComments: Bool { jql.contains("updated >=") }
+
+        func query(_ name: String) -> String? {
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+        }
+
+        /// Jira includes only the fields requested by the search.
+        func issue(_ key: String, comments: String = #"{"comments":[],"total":0}"#, updated: Int = 0) -> String {
+            let fields: [String: String] = [
+                "summary": #""Fixture issue""#,
+                "status": #"{"id":"done","name":"Done","statusCategory":{"key":"done","name":"Done"}}"#,
+                "issuetype": #"{"id":"task","name":"Task"}"#,
+                "updated": #""\#(date(updated))""#,
+                "comment": comments,
+            ]
+            let included =
+                query("fields")?.split(separator: ",").compactMap { field in
+                    fields[String(field)].map { #""\#(field)":\#($0)"# }
+                } ?? []
+            return #"{"key":"\#(key)","id":"\#(key)","fields":{\#(included.joined(separator: ","))}}"#
+        }
+    }
+
+    struct Reply {
+        var status = 200
+        var body: String
+
+        static func search(_ issues: [String] = [], total: Int? = nil) -> Self {
+            Self(body: #"{"issues":[\#(issues.joined(separator: ","))],"total":\#(total ?? issues.count)}"#)
+        }
+    }
+
+    static let handler = Mutex<(@Sendable (Request) -> Reply)?>(nil)
+    static let requests = Mutex<[Request]>([])
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host()?.hasSuffix(".notice-test.invalid") == true
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let incoming = Request(url: request.url!, authorization: request.value(forHTTPHeaderField: "Authorization"))
+        Self.requests.withLock { $0.append(incoming) }
+        let handler = Self.handler.withLock { $0 }
+        let reply = handler?(incoming) ?? Reply(status: 500, body: "{}")
+        let response = HTTPURLResponse(
+            url: incoming.url, statusCode: reply.status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private let started = Date(timeIntervalSince1970: 1_800_000_000)
+
+private func date(_ seconds: Int) -> String {
+    started.addingTimeInterval(Double(seconds)).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+}
+
+private func comment(_ id: Int, by author: String, at time: Int, body: String) -> String {
+    #"{"id":"\#(id)","author":\#(author),"body":\#(body),"created":"\#(date(time))","updated":"\#(date(time))"}"#
+}
+
+private func commentPage(_ comments: [String], total: Int? = nil) -> String {
+    #"{"comments":[\#(comments.joined(separator: ","))],"total":\#(total ?? comments.count)}"#
+}
+
+@MainActor final class NotificationTests: XCTestCase {
+    private let notifier = Notifier()
+
+    override func setUp() async throws {
+        NotificationStub.requests.withLock { $0 = [] }
+        URLProtocol.registerClass(NotificationStub.self)
+    }
+
+    override func tearDown() async throws {
+        URLProtocol.unregisterClass(NotificationStub.self)
+        NotificationStub.handler.withLock { $0 = nil }
+    }
+
+    private func account(_ site: String = "office", user: String = "first") -> Account {
+        Account(site: URL(string: "http://\(site).notice-test.invalid:8080/jira")!, email: user, token: user)
+    }
+
+    private func poll(_ account: Account, at seconds: Int) async -> [Notifier.Notice] {
+        var notices: [Notifier.Notice] = []
+        await notifier.poll(account, at: started.addingTimeInterval(Double(seconds))) { notices.append($0) }
+        return notices
+    }
+
+    func testSameIssueAndCommentIDsOnDifferentSitesAndTwoAccountsOnOneSite() async {
+        let a = account()
+        let b = account(user: "second")
+        let c = account("other")
+        let d = account(user: "third")
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") {
+                    if request.host == "office.notice-test.invalid", request.authorization == "Bearer first" {
+                        return .init(body: #"{"name":"author","displayName":"Alex"}"#)
+                    }
+                    return .init(body: #"{"name":"watcher","displayName":"Alex"}"#)
+                }
+                guard request.wantsComments else { return .search() }
+                let posted = comment(20, by: #"{"name":"author","displayName":"Alex"}"#, at: 33, body: #""Reply""#)
+                return .search([request.issue("QA-14", comments: commentPage([posted]))])
+            }
+        }
+        for account in [a, b, c, d] {
+            let first = await poll(account, at: 0)
+            XCTAssertTrue(first.isEmpty)
+        }
+        let own = await poll(a, at: 180)
+        XCTAssertTrue(own.isEmpty)
+        let otherActor = await poll(b, at: 180)
+        let independentSite = await poll(c, at: 180)
+        let sameSite = await poll(d, at: 180)
+        XCTAssertEqual(otherActor.map(\.body), ["Reply"])
+        XCTAssertEqual(otherActor.map(\.target), [IssueTarget(accountID: b.id, key: "QA-14")])
+        XCTAssertEqual(
+            otherActor.map { $0.url.absoluteString }, ["http://office.notice-test.invalid:8080/jira/browse/QA-14"])
+        XCTAssertEqual(independentSite.map(\.target), [IssueTarget(accountID: c.id, key: "QA-14")])
+        XCTAssertEqual(independentSite.map { $0.url.host() }, ["other.notice-test.invalid"])
+        XCTAssertTrue(sameSite.isEmpty)
+    }
+
+    func testSigningOutDuringDeliveryDropsOldRepliesAndRechecksIdentityOnNewSite() async {
+        let a = account()
+        var moved = account("new")
+        moved.id = a.id
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") {
+                    let user = request.host == "office.notice-test.invalid" ? "visitor" : "author"
+                    return .init(body: #"{"name":"\#(user)","displayName":"Alex"}"#)
+                }
+                guard request.wantsComments else { return .search() }
+                let author = #"{"name":"author","displayName":"Alex"}"#
+                let first = comment(1, by: author, at: 20, body: #""First""#)
+                let second = comment(2, by: author, at: 25, body: #""Second""#)
+                return .search([request.issue("QA-14", comments: commentPage([first, second]))])
+            }
+        }
+        _ = await poll(a, at: 0)
+        var delivered: [String] = []
+        await notifier.poll(a, at: started.addingTimeInterval(30)) { notice in
+            delivered.append(notice.body)
+            notifier.reset(a.id)
+        }
+        XCTAssertEqual(delivered, ["First"])
+        notifier.reset(moved.id, signedInAt: started)
+        let own = await poll(moved, at: 60)
+        XCTAssertTrue(own.isEmpty)
+        let identities = NotificationStub.requests.withLock { $0.filter { $0.path.hasSuffix("/myself") } }
+        XCTAssertEqual(identities.map(\.host), [a.site.host(), moved.site.host()])
+    }
+
+    func testCommentSearchAndThreadPaginationRecoverFromLaterPageFailure() async {
+        let a = account()
+        let fail = Mutex(true)
+        let author = #"{"name":"visitor","displayName":"Visitor"}"#
+        let first = comment(10, by: author, at: 10, body: #""First issue""#)
+        let old = comment(11, by: author, at: -100, body: #""Before launch""#)
+        let new = comment(12, by: author, at: 20, body: #""Second issue""#)
+        let older = comment(13, by: author, at: 15, body: #""Another page""#)
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: #"{"name":"me","displayName":"Me"}"#) }
+                if request.wantsComments {
+                    return .search(
+                        [
+                            request.offset == 0
+                                ? request.issue("QA-14", comments: commentPage([first]))
+                                : request.issue("QA-15", comments: commentPage([old], total: 3))
+                        ], total: 2)
+                }
+                if request.path.hasSuffix("/QA-15/comment") {
+                    guard request.query("orderBy") == "-created" else { return .init(status: 400, body: "{}") }
+                    if request.offset == 0 { return .init(body: commentPage([new], total: 3)) }
+                    if fail.withLock({ $0 }) { return .init(status: 500, body: "{}") }
+                    return .init(body: commentPage([older, old], total: 3))
+                }
+                return .search()
+            }
+        }
+        _ = await poll(a, at: 0)
+        let firstPass = await poll(a, at: 180)
+        XCTAssertEqual(firstPass.map(\.body), ["First issue"])
+        fail.withLock { $0 = false }
+        let secondPass = await poll(a, at: 360)
+        XCTAssertEqual(secondPass.map(\.body), ["Second issue", "Another page"])
+        let requests = NotificationStub.requests.withLock { $0 }
+        XCTAssertEqual(requests.filter(\.wantsComments).map(\.offset), [0, 1, 0, 1])
+        XCTAssertEqual(requests.filter { $0.path.hasSuffix("/QA-15/comment") }.map(\.offset), [0, 1, 0, 1])
+        XCTAssertTrue(requests.filter(\.wantsComments).allSatisfy { $0.jql.contains("watcher = currentUser()") })
+    }
+
+    func testHistoryFiltersEachActorAndDeliversDistinctEventsWithTheSameDestination() async {
+        let a = account()
+        let next = Mutex(false)
+        let selfUser = #"{"name":"me","key":"JIRAUSER101","displayName":"Alex"}"#
+        let otherUser = #"{"name":"other","key":"JIRAUSER102","displayName":"Alex"}"#
+        let done = #"{"field":"status","from":"open","to":"done","toString":"Done"}"#
+        let opened = #"{"field":"status","from":"done","to":"open","toString":"Open"}"#
+        let assignment = #"{"field":"assignee","from":"JIRAUSER102","to":"JIRAUSER101","toString":"Alex"}"#
+        let unrelatedAssignment = #"{"field":"assignee","from":"JIRAUSER101","to":"JIRAUSER102","toString":"Alex"}"#
+        let change: @Sendable (Int, Int, String, [String]) -> String = { id, time, author, fields in
+            #"{"id":"\#(id)","created":"\#(date(time))","author":\#(author),"items":[\#(fields.joined(separator: ","))]}"#
+        }
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: selfUser) }
+                if request.path.hasSuffix("/search"), !request.wantsComments {
+                    return .search([request.issue("QA-14", updated: next.withLock { $0 } ? 200 : 80)])
+                }
+                if request.query("expand") == "changelog" {
+                    var changes = [
+                        change(1, -3, otherUser, [done, assignment]), change(2, 20, otherUser, [done, assignment]),
+                        change(3, 30, otherUser, [unrelatedAssignment]), change(4, 40, selfUser, [opened, assignment]),
+                    ]
+                    if next.withLock({ $0 }) { changes += [change(5, 200, otherUser, [done, assignment])] }
+                    return .init(body: #"{"changelog":{"histories":[\#(changes.joined(separator: ","))]}}"#)
+                }
+                return .search()
+            }
+        }
+        _ = await poll(a, at: 0)
+        let first = await poll(a, at: 160)
+        let titles = ["QA-14 is assigned to you", "QA-14 is now Done"]
+        XCTAssertEqual(first.map(\.title), titles)
+        next.withLock { $0 = true }
+        let later = await poll(a, at: 220)
+        XCTAssertEqual(later.map(\.title), titles)
+        let overlap = await poll(a, at: 240)
+        XCTAssertTrue(overlap.isEmpty)
+        let requests = NotificationStub.requests.withLock { $0 }
+        XCTAssertEqual(requests.filter { $0.query("expand") == "changelog" }.count, 3)
+        XCTAssertTrue(requests.allSatisfy { !$0.jql.contains("CHANGED BY") })
+    }
+
+    func testLateIndexedCloudReplyUsesActorAndCreationTime() async {
+        let a = account()
+        let indexed = Mutex(false)
+        let viewer = #"{"accountId":"viewer-id","displayName":"Alex"}"#
+        let caller = #"{"accountId":"caller-id","displayName":"Alex"}"#
+        let text =
+            #"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Cloud reply"}]}]}"#
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: viewer) }
+                guard indexed.withLock({ $0 }) else { return .search() }
+                if request.wantsComments {
+                    let own = comment(1, by: viewer, at: 160, body: text)
+                    return .search([request.issue("QA-14", comments: commentPage([own], total: 2))])
+                }
+                if request.path.hasSuffix("/comment") {
+                    let own = comment(1, by: viewer, at: 160, body: text)
+                    let flat = comment(2, by: caller, at: 165, body: text)
+                    let reply = #"{"parentId":1,"# + flat.dropFirst()
+                    return .init(body: commentPage([reply, own]))
+                }
+                return .search()
+            }
+        }
+        _ = await poll(a, at: 0)
+        let hidden = await poll(a, at: 180)
+        XCTAssertTrue(hidden.isEmpty)
+        indexed.withLock { $0 = true }
+        let delivered = await poll(a, at: 360)
+        XCTAssertEqual(delivered.map(\.body), ["Cloud reply"])
+        let duplicated = await poll(a, at: 380)
+        XCTAssertTrue(duplicated.isEmpty)
+    }
+}

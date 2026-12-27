@@ -8,17 +8,39 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
     private weak var session: Session?
     private var task: Task<Void, Never>?
-    /// Per account, the time the assignment, status and comment scans last read up to. A scan that fails keeps its
-    /// own, so the next pass reads the window it missed again.
-    private var lastPoll: [UUID: [Date]] = [:]
-    private var meIDs: [UUID: String] = [:]
-    private var seenComments: Set<String> = []
-    /// Assignment and status banners already shown, keyed by issue and its `updated` stamp: the poll
-    /// windows overlap by a minute, so the same change comes back once more.
-    private var announced: Set<String> = []
+    private enum Scan: String, CaseIterable {
+        case assignee, status, comment
+    }
+
+    private final class PollWindow {
+        let started: Date
+        var me: JiraUser?
+        /// A failed scan keeps its cutoff while other scans can advance.
+        var readThrough: [Scan: Date] = [:]
+
+        init(started: Date) { self.started = started }
+    }
+
+    private struct EventID: Hashable {
+        let site: URL
+        let issue: String
+        let scan: Scan
+        let event: String
+    }
+
+    struct Notice: Equatable {
+        let title: String
+        let body: String
+        let target: IssueTarget
+        let url: URL
+    }
+
+    private var windows: [UUID: PollWindow] = [:]
+    private var announced: Set<EventID> = []
     private var unread = 0
 
     func start(_ session: Session) {
+        guard self.session !== session else { return }
         self.session = session
         UNUserNotificationCenter.current().delegate = self
         NotificationCenter.default.addObserver(
@@ -44,84 +66,131 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]))
             ?? false
         guard granted else { return }
-        for account in session.accounts {
-            await poll(account)
+        // While one site was answering, another may have signed out or changed credentials.
+        for id in session.accounts.map(\.id) {
+            guard let account = session.accounts.first(where: { $0.id == id }) else { continue }
+            await poll(account, at: Date(), deliver: notify)
         }
     }
 
-    private func poll(_ account: Account) async {
-        let client = JiraClient(account: account)
-        let host = account.site.host() ?? ""
-        let now = Date()
-        guard var since = lastPoll[account.id] else {
+    /// The same ID can sign back in or move to another server. Drop the old user and any replies still in flight.
+    func reset(_ id: UUID, signedInAt date: Date? = nil) {
+        windows[id] = date.map(PollWindow.init)
+    }
+
+    func poll(_ account: Account, at now: Date, deliver: (Notice) -> Void) async {
+        guard !Task.isCancelled else { return }
+        guard let window = windows[account.id] else {
             // First pass only seeds the clock; nothing from before launch is news.
-            lastPoll[account.id] = [now, now, now]
+            reset(account.id, signedInAt: now)
             return
         }
-        defer { lastPoll[account.id] = since }
-        let minutes = since.map { max(1, Int(now.timeIntervalSince($0) / 60) + 1) }
-        if meIDs[account.id] == nil {
-            if let cached = session?.state(account.id)?.me?.accountId {
-                meIDs[account.id] = cached
+        func current() -> Bool { !Task.isCancelled && windows[account.id] === window }
+        let client = JiraClient(account: account)
+        if window.me == nil {
+            if let cached = session?.state(account.id)?.me, !account.isServer || cached.serverKey != nil {
+                window.me = cached
             } else {
-                meIDs[account.id] = try? await client.myself().accountId
+                window.me = try? await client.myself()
             }
         }
-        guard let me = meIDs[account.id] else { return }
+        guard let me = window.me, current() else { return }
         let involved = "(assignee = currentUser() OR reporter = currentUser() OR watcher = currentUser())"
-
-        if let page = try? await client.search(
-            jql:
-                "assignee CHANGED TO currentUser() AFTER -\(minutes[0])m AND NOT assignee CHANGED BY currentUser() AFTER -\(minutes[0])m ORDER BY updated DESC"
-        ) {
-            since[0] = now
-            for i in page.issues
-            where announced.insert("\(host)|\(i.key)|assigned|\(i.fields.updated?.timeIntervalSince1970 ?? 0)").inserted
-            {
-                notify(String(localized: "\(i.key) is assigned to you"), i.fields.summary, host: host, key: i.key)
-            }
-        }
-        if let page = try? await client.search(
-            jql:
-                "\(involved) AND status CHANGED AFTER -\(minutes[1])m AND NOT status CHANGED BY currentUser() AFTER -\(minutes[1])m ORDER BY updated DESC"
-        ) {
-            since[1] = now
-            for i in page.issues where announced.insert("\(host)|\(i.key)|status|\(i.fields.status.id)").inserted {
-                notify(
-                    String(localized: "\(i.key) is now \(i.fields.status.name)"), i.fields.summary, host: host,
-                    key: i.key)
-            }
-        }
-        if let page = try? await client.search(
-            jql: "\(involved) AND updated >= -\(minutes[2])m ORDER BY updated DESC", fields: "summary,comment")
-        {
-            var read = true
-            for i in page.issues {
-                var comments = i.fields.comment?.comments ?? []
-                // A search result carries the oldest 20 comments; a new one on a longer thread comes after them.
-                if !i.hasAllComments {
-                    if let recent = try? await client.recentComments(i.key) { comments = recent } else { read = false }
+        var histories: [String: [ChangeGroup]] = [:]
+        for scan in Scan.allCases {
+            // Cloud search can index a change after we pass its timestamp. Read the last minute again.
+            let since = min(
+                now, max(window.started, (window.readThrough[scan] ?? window.started).addingTimeInterval(-60)))
+            let dates = since...now
+            let minutes = max(1, Int(now.timeIntervalSince(since) / 60) + 1)
+            let condition =
+                switch scan {
+                case .assignee: "assignee CHANGED TO currentUser() AFTER -\(minutes)m"
+                case .status: "\(involved) AND status CHANGED AFTER -\(minutes)m"
+                case .comment: "\(involved) AND updated >= -\(minutes)m"
                 }
-                for c in comments where c.created > since[2] && c.author?.accountId != me {
-                    let id = "\(host)|\(c.id)"
-                    guard seenComments.insert(id).inserted else { continue }
-                    let text = c.body.plainText.replacingOccurrences(of: "\n", with: " ")
-                    notify(
-                        String(
-                            localized: "\(c.author?.displayName ?? String(localized: "Someone")) commented on \(i.key)"),
-                        String(text.prefix(140)), host: host, key: i.key)
+            let fields = "summary,status,issuetype" + (scan == .comment ? ",comment" : "")
+            var token: String?
+            var complete = true
+            repeat {
+                guard current() else { return }
+                guard
+                    let page = try? await client.search(
+                        jql: "\(condition) ORDER BY updated DESC", nextPageToken: token, fields: fields)
+                else {
+                    complete = false
+                    break
                 }
-            }
-            if read { since[2] = now }
+                for issue in page.issues {
+                    guard current() else { return }
+                    func send(_ event: String, title: String, body: String) {
+                        guard current() else { return }
+                        let id = EventID(site: account.site, issue: issue.id, scan: scan, event: event)
+                        guard announced.insert(id).inserted else { return }
+                        deliver(
+                            Notice(
+                                title: title, body: body, target: IssueTarget(accountID: account.id, key: issue.key),
+                                url: client.browseURL(issue.key)))
+                    }
+                    do {
+                        if scan == .comment {
+                            let comments =
+                                if issue.hasAllComments {
+                                    issue.fields.comment?.comments ?? []
+                                } else {
+                                    try await client.recentComments(issue.key, since: since)
+                                }
+                            for c in comments where dates.contains(c.created) && c.author?.accountId != me.accountId {
+                                let author = c.author?.displayName ?? String(localized: "Someone")
+                                let text = c.body.plainText.replacingOccurrences(of: "\n", with: " ")
+                                send(
+                                    c.id, title: String(localized: "\(author) commented on \(issue.key)"),
+                                    body: String(text.prefix(140)))
+                            }
+                        } else {
+                            let history: [ChangeGroup]
+                            if let existing = histories[issue.id] {
+                                history = existing
+                            } else {
+                                history = try await client.changelog(issue.key)
+                                histories[issue.id] = history
+                            }
+                            for change in history
+                            where dates.contains(change.created) && change.author?.accountId != me.accountId {
+                                for item in change.items where item.field.lowercased() == scan.rawValue {
+                                    if scan == .assignee,
+                                        item.to == (me.serverKey ?? me.accountId) || item.to == me.accountId
+                                    {
+                                        send(
+                                            change.id, title: String(localized: "\(issue.key) is assigned to you"),
+                                            body: issue.fields.summary)
+                                    } else if scan == .status, let status = item.toString {
+                                        send(
+                                            change.id, title: String(localized: "\(issue.key) is now \(status)"),
+                                            body: issue.fields.summary)
+                                    }
+                                }
+                            }
+                        }
+                    } catch {
+                        complete = false
+                    }
+                }
+                token = page.nextPageToken
+            } while token != nil && !Task.isCancelled
+            if complete { window.readThrough[scan] = now }
         }
     }
 
-    private func notify(_ title: String, _ body: String, host: String, key: String) {
+    private func notify(_ notice: Notice) {
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
+        content.title = notice.title
+        content.body = notice.body
         content.sound = .default
-        content.userInfo = ["url": "https://\(host)/browse/\(key)"]
+        content.userInfo = [
+            "url": notice.url.absoluteString, "accountID": notice.target.accountID.uuidString,
+            "issueKey": notice.target.key,
+        ]
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         if !NSApp.isActive {
@@ -182,9 +251,20 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
-        guard let s = response.notification.request.content.userInfo["url"] as? String, let url = URL(string: s) else {
-            return
+        let info = response.notification.request.content.userInfo
+        guard let raw = info["url"] as? String, let url = URL(string: raw) else { return }
+        if let raw = info["accountID"] as? String, let id = UUID(uuidString: raw), let key = info["issueKey"] as? String
+        {
+            await MainActor.run {
+                if let session = Notifier.shared.session,
+                    let account = session.accounts.first(where: { $0.id == id }),
+                    JiraClient(account: account).browseURL(key) == url
+                {
+                    session.open(IssueTarget(accountID: id, key: key))
+                }
+            }
+        } else {
+            await MainActor.run { Notifier.shared.session?.open(url: url) }
         }
-        await MainActor.run { Notifier.shared.session?.open(url: url) }
     }
 }

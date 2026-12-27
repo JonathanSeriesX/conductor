@@ -701,6 +701,7 @@ private struct HostedEditor: View {
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         canDrawSubviewsIntoLayer = true
         avatar.imageScaling = .scaleProportionallyUpOrDown
+        avatar.cell?.setAccessibilityElement(false)  // the author's name follows the avatar
         avatar.wantsLayer = true
         avatar.layer?.cornerRadius = 13
         avatar.layer?.masksToBounds = true
@@ -750,7 +751,7 @@ private struct HostedEditor: View {
             editorView?.removeFromSuperview()
             editorView = nil
             body.isHidden = false
-            body.textStorage?.setAttributedString(text ?? NSAttributedString())
+            body.setRenderedText(text ?? NSAttributedString())
             body.dim()
         }
         needsLayout = true
@@ -769,7 +770,6 @@ private struct HostedEditor: View {
     private func setAvatar(_ user: JiraUser?) {
         let label = user?.displayName ?? String(localized: "Unassigned")
         avatar.toolTip = label
-        avatar.setAccessibilityLabel(label)
         guard let user, let url = user.avatar else {
             avatarURL = nil
             placeholder(user == nil ? Self.nobody : Self.placeholder)
@@ -925,6 +925,7 @@ extension InlineImageHost {
 /// otherwise, as the reader menu on SwiftUI text does; on an inline image or file, the attachment tile's menu.
 class CommentTextView: NSTextView {
     weak var host: InlineImageHost?
+    private var accessibleMedia: [MediaCell]?
 
     init() {
         let storage = NSTextStorage()
@@ -952,6 +953,48 @@ class CommentTextView: NSTextView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func setRenderedText(_ text: NSAttributedString) {
+        for cell in accessibleMedia ?? [] where cell.accessibilityParent() as? CommentTextView === self {
+            cell.setAccessibilityParent(nil)
+        }
+        accessibleMedia = nil
+        textStorage?.setAttributedString(text)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        bindMediaToAccessibility()
+        return super.accessibilityChildren()
+    }
+
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        bindMediaToAccessibility()
+        let text = super.accessibilityAttributedString(for: range)
+        guard let text, let accessibleMedia, !accessibleMedia.isEmpty else { return text }
+        let annotated = NSMutableAttributedString(attributedString: text)
+        let returnedRange = NSRange(location: range.location, length: text.length)
+        for cell in accessibleMedia {
+            let overlap = NSIntersectionRange(returnedRange, cell.textRange)
+            guard overlap.length > 0 else { continue }
+            annotated.addAttribute(
+                .accessibilityAttachment, value: cell,
+                range: NSRange(location: overlap.location - range.location, length: overlap.length))
+        }
+        return annotated
+    }
+
+    /// AppKit supplies the text attachment elements. Give each cell the view that can preview it.
+    private func bindMediaToAccessibility() {
+        guard accessibleMedia == nil, let storage = textStorage else { return }
+        var cells: [MediaCell] = []
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let cell = (value as? NSTextAttachment)?.attachmentCell as? MediaCell else { return }
+            cell.setAccessibilityParent(self)
+            cell.textRange = range
+            cells.append(cell)
+        }
+        accessibleMedia = cells
+    }
 
     /// With nothing selected, ⌘C passes on to the page, which copies the issue's key.
     override func responds(to aSelector: Selector!) -> Bool {
@@ -987,7 +1030,7 @@ class CommentTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let m = NSMenu()
-        if let file = (cell(at: event)?.cell as? FileCell)?.file {
+        if let file = (cell(at: event)?.cell as? MediaCell)?.file {
             func item(_ title: String, _ action: Selector) {
                 let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
                 i.target = self
@@ -1029,18 +1072,18 @@ class CommentTextView: NSTextView {
         guard hit != nil || expand != nil, let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged])
         else { return super.mouseDown(with: event) }
         if next.type == .leftMouseDragged {
-            guard let cell = hit?.cell as? FileCell, let frame = hit?.frame, let client = host?.client,
+            guard let file = (hit?.cell as? MediaCell)?.file, let frame = hit?.frame, let client = host?.client,
                 let rep = bitmapImageRepForCachingDisplay(in: frame)
             else { return super.mouseDown(with: event) }
             // The cell as drawn goes with the pointer.
             cacheDisplay(in: frame, to: rep)
             let picture = NSImage(size: frame.size)
             picture.addRepresentation(rep)
-            let item = NSDraggingItem(pasteboardWriter: AttachmentPromise(cell.file, client: client))
+            let item = NSDraggingItem(pasteboardWriter: AttachmentPromise(file, client: client))
             item.setDraggingFrame(frame, contents: picture)
             beginDraggingSession(with: [item], event: event, source: self)
-        } else if let cell = hit?.cell as? FileCell {
-            host?.preview(cell.file)
+        } else if let file = (hit?.cell as? MediaCell)?.file {
+            host?.preview(file)
         } else if let task = (hit?.cell as? SymbolCell)?.taskID {
             host?.toggleTask(task)
         } else if let expand {
@@ -1174,7 +1217,7 @@ struct DescriptionText: NSViewRepresentable {
                 [weak self] in
                 self?.image(for: $0)
             }
-            textStorage?.setAttributedString(text)
+            setRenderedText(text)
             // TextKit drops the first paragraph's spacing before; the card had it (a heading's 4 points).
             top =
                 text.length == 0
@@ -1522,27 +1565,26 @@ extension ADFNode {
             if let a = attachments.first(where: { $0.filename == m.attr("alt") }) {
                 let natural = NSSize(width: m.attrs?["width"]?.number ?? 0, height: m.attrs?["height"]?.number ?? 0)
                 s.append(
-                    Self.clickable(
+                    Self.mediaText(
                         (a.mimeType ?? "").hasPrefix("image/")
-                            ? ImageCell(attachment: a, picture: image(a), natural: natural) as FileCell
+                            ? ImageCell(attachment: a, picture: image(a), natural: natural)
                             : FileChipCell(a)))
             } else {
-                let att = NSTextAttachment()
-                att.attachmentCell = ChipCell(m.attr("alt") ?? String(localized: "Attached media"))
-                s.append(NSAttributedString(attachment: att))
+                s.append(Self.mediaText(ChipCell(m.attr("alt") ?? String(localized: "Attached media"))))
             }
         }
         paragraph(s, ctx, before: before)
     }
 
-    /// One of the issue's files as a cell, with the pointing hand and the tooltip of a click that previews it.
-    private static func clickable(_ cell: FileCell) -> NSAttributedString {
+    /// An inline attachment, with a pointer and a preview tooltip when the file is available.
+    private static func mediaText(_ cell: MediaCell) -> NSAttributedString {
         let att = NSTextAttachment()
         att.attachmentCell = cell
+        guard let file = cell.file else { return NSAttributedString(attachment: att) }
         return NSAttributedString(
             attachment: att,
             attributes: [
-                .cursor: NSCursor.pointingHand, .toolTip: String(localized: "\(cell.file.filename) — click to preview"),
+                .cursor: NSCursor.pointingHand, .toolTip: String(localized: "\(file.filename) — click to preview"),
             ])
     }
 
@@ -1669,7 +1711,7 @@ extension ADFNode {
                 attributes: [.font: base.font(), .foregroundColor: NSColor.labelColor])
         case "mediaInline":
             if let a = attachments.first(where: { $0.filename == node.attr("alt") }) {
-                return Self.clickable(FileChipCell(a))
+                return Self.mediaText(FileChipCell(a))
             }
             return NSAttributedString(string: "📎", attributes: [.font: base.font()])
         default:
@@ -1821,25 +1863,49 @@ extension NSImage {
 
 // MARK: Attachment cells
 
-/// A cell standing for one of the issue's files: a click previews it, a drag takes the file out, and a right-click
-/// offers the attachment tile's menu (see `CommentTextView`).
-@MainActor protocol FileCell: NSTextAttachmentCell {
-    var file: Attachment { get }
+/// An inline attachment's label and, when Jira has made the file available, its Quick Look action.
+class MediaCell: NSTextAttachmentCell {
+    let file: Attachment?
+    var textRange = NSRange()
+
+    init(_ name: String, file: Attachment?) {
+        self.file = file
+        super.init(imageCell: nil)
+        setAccessibilityLabel(name)
+        setAccessibilityRole(file == nil ? .image : .button)
+        if file != nil { setAccessibilityHelp(String(localized: "Quick Look")) }
+    }
+    required init(coder: NSCoder) { fatalError() }
+
+    override func accessibilityFrame() -> NSRect {
+        (accessibilityParent() as? CommentTextView)?.accessibilityFrame(for: textRange) ?? .zero
+    }
+
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(accessibilityPerformPress), file == nil { return false }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let file, let view = accessibilityParent() as? CommentTextView,
+            !view.isHiddenOrHasHiddenAncestor, let host = view.host
+        else { return false }
+        host.preview(file)
+        return true
+    }
 }
 
 /// An inline image: fitted into 520 by 360 points (or the line's width), rounded; a grey box until it has loaded, as
 /// large as the picture will be when the document records its size, so the text under it stays where it is.
-final class ImageCell: NSTextAttachmentCell, FileCell {
-    let file: Attachment
+final class ImageCell: MediaCell {
     let picture: NSImage?
     /// The picture's size in pixels as the document records it (a media node's width and height); zero when not.
     let natural: NSSize
 
     init(attachment: Attachment, picture: NSImage?, natural: NSSize = .zero) {
-        self.file = attachment
         self.picture = picture
         self.natural = natural
-        super.init(imageCell: nil)
+        super.init(attachment.filename, file: attachment)
     }
     required init(coder: NSCoder) { fatalError() }
 
@@ -1948,13 +2014,13 @@ final class SymbolCell: NSTextAttachmentCell {
 
 /// A media item that is not one of the issue's files: its name after a photo symbol in a grey capsule, as the
 /// SwiftUI card's `Label` chip. Never wider than the line: a long name gives way in the middle.
-class ChipCell: NSTextAttachmentCell {
+class ChipCell: MediaCell {
     private let text: NSAttributedString
     private let symbol: NSImage
     private let size: NSSize
     private let baseline: CGFloat
 
-    init(_ name: String, symbol: String = "photo", detail: String? = nil) {
+    init(_ name: String, symbol: String = "photo", detail: String? = nil, file: Attachment? = nil) {
         let font = NSFont.preferredFont(forTextStyle: .callout)
         let middle = NSMutableParagraphStyle()
         middle.lineBreakMode = .byTruncatingMiddle
@@ -1974,7 +2040,7 @@ class ChipCell: NSTextAttachmentCell {
                     .init(paletteColors: [.secondaryLabelColor])))!
         size = NSSize(width: 10 + self.symbol.size.width + 4 + ceil(text.size().width) + 10, height: 6 + 16 + 6)
         baseline = font.descender - 6
-        super.init(imageCell: nil)
+        super.init(name, file: file)
     }
     required init(coder: NSCoder) { fatalError() }
 
@@ -2005,14 +2071,11 @@ class ChipCell: NSTextAttachmentCell {
 }
 
 /// One of the issue's files that is not a picture: its type's symbol, its name and its size.
-final class FileChipCell: ChipCell, FileCell {
-    let file: Attachment
-
+final class FileChipCell: ChipCell {
     init(_ file: Attachment) {
-        self.file = file
         super.init(
             file.filename, symbol: AttachmentOpener.symbol(for: file),
-            detail: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+            detail: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file), file: file)
     }
     required init(coder: NSCoder) { fatalError() }
 }

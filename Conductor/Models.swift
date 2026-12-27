@@ -4,6 +4,8 @@ struct JiraUser: Codable, Hashable, Sendable, Identifiable {
     var id: String { accountId }
     /// On Server, the username: it names the user in every query and payload there, as the account id does on Cloud.
     let accountId: String
+    /// Data Center records assignee changes under the user's directory key.
+    let serverKey: String?
     let displayName: String
     let emailAddress: String?
     let avatarUrls: [String: URL]?
@@ -14,12 +16,13 @@ struct JiraUser: Codable, Hashable, Sendable, Identifiable {
     var avatar: URL? { avatarUrls?["48x48"] ?? avatarUrls?.values.first }
 
     private enum CodingKeys: String, CodingKey {
-        case accountId, name, displayName, emailAddress, avatarUrls, active, accountType
+        case accountId, name, key, displayName, emailAddress, avatarUrls, active, accountType
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         accountId = try c.decodeIfPresent(String.self, forKey: .accountId) ?? c.decode(String.self, forKey: .name)
+        serverKey = try c.decodeIfPresent(String.self, forKey: .key)
         displayName = try c.decode(String.self, forKey: .displayName)
         emailAddress = try c.decodeIfPresent(String.self, forKey: .emailAddress)
         avatarUrls = try c.avatars(forKey: .avatarUrls)
@@ -30,6 +33,7 @@ struct JiraUser: Codable, Hashable, Sendable, Identifiable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(accountId, forKey: .accountId)
+        try c.encodeIfPresent(serverKey, forKey: .key)
         try c.encode(displayName, forKey: .displayName)
         try c.encodeIfPresent(emailAddress, forKey: .emailAddress)
         try c.encodeIfPresent(avatarUrls, forKey: .avatarUrls)

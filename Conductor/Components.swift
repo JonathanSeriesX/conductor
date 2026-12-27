@@ -402,7 +402,7 @@ struct GlassCard<Content: View>: View {
         HStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(title).font(.headline).foregroundStyle(.secondary).fixedSize()
-                if inline, let hint { Text(hint).keyHint(.subheadline) }
+                if inline, let hint { Text(hint).keyHint(.subheadline).accessibilityLabel(standaloneHint(hint)) }
                 if let detail { Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary) }
                 if inline { order }
                 if let empty {
@@ -588,7 +588,7 @@ func issues(_ n: Int, more: Bool = false) -> String {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) {
                 caption
-                if let hint { Text(hint).keyHint(.caption2) }
+                if let hint { Text(hint).keyHint(.caption2).accessibilityLabel(standaloneHint(hint)) }
             }
             VStack(alignment: .leading, spacing: 2) {
                 caption
@@ -882,7 +882,7 @@ private struct Editable: ViewModifier {
         ) { note in
             let window = note.object as? NSWindow
             MainActor.assumeIsolated {
-                func buttons(in v: NSView) -> [NSButton] {
+                @MainActor func buttons(in v: NSView) -> [NSButton] {
                     (v as? NSButton).map { [$0] } ?? v.subviews.flatMap(buttons)
                 }
                 for b in (window?.toolbar?.items ?? []).compactMap(\.view).flatMap(buttons)
@@ -1235,10 +1235,10 @@ struct PageKeys: NSViewRepresentable {
                 [weak self] in
                 guard let self, request == id else { return nil }
                 return Self.frame(of: targets, laidOut: frames, last: lastFrames)
-            }, placement
-        ) { [weak self] in
-            if self?.request == id { action() }
-        }
+            }, placement,
+            then: { [weak self] in
+                if self?.request == id { action() }
+            })
     }
 
     /// The page on the issue it now shows: at its top, in the same frame (see `PageKeyView.toTop`), or `y` down it,

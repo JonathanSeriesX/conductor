@@ -252,12 +252,15 @@ final class IssueListStore {
         jql: String, state: AccountState, nextPageToken: String? = nil, cache: Bool, size: Int = 50,
         remembers: Bool = true
     ) async throws -> SearchPage {
-        let page = try await state.client.search(
+        let client = state.client
+        guard state.accepts(client) else { throw CancellationError() }
+        let page = try await client.search(
             jql: jql, nextPageToken: nextPageToken, maxResults: size, written: state.writes.recent)
         // The rows' icons and avatars from disk into memory on other threads, before any row is made: a row's first
         // layout read and decoded each on the main thread. One not on disk yet is still the row's to fetch.
         let urls = AccountState.imageURLs(page.issues, projects: [], me: nil)
         await Task.detached(priority: .userInitiated) { ImageCache.warm(urls) }.value
+        guard state.accepts(client) else { throw CancellationError() }
         // Any change Jira makes moves `updated`: a row seen at the same one is already in Spotlight as it is.
         let changed = page.issues.filter { state.peek[$0.key]?.fields.updated != $0.fields.updated }
         for issue in page.issues { state.rememberRow(issue) }
@@ -310,9 +313,11 @@ final class IssueListStore {
 
     /// Takes a change announced from elsewhere (a card moved on a board): the row shows it before any reload.
     func apply(_ c: Session.IssueChange) {
-        edit({ c.targets.contains($0.target) }) { issue in
-            if let fresh = c.issue { if fresh.key == issue.key { issue = fresh } } else { c.change?(&issue) }
-        }
+        edit(
+            { c.targets.contains($0.target) },
+            { issue in
+                if let fresh = c.issue { if fresh.key == issue.key { issue = fresh } } else { c.change?(&issue) }
+            })
     }
 
     /// Changes the rows' copies of `targets` at once, ahead of Jira's answer.
@@ -866,7 +871,7 @@ final class IssueListStore {
                 continue
             }
             let fresh = Dictionary(page.issues.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-            edit({ $0.state === st && ids.contains($0.id) && fresh[$0.issue.key] != nil }) { $0 = fresh[$0.key]! }
+            edit({ $0.state === st && ids.contains($0.id) && fresh[$0.issue.key] != nil }, { $0 = fresh[$0.key]! })
         }
     }
 
@@ -1795,7 +1800,8 @@ struct IssueListView: View {
                 items: ListFilters.Reporter.allCases.map { r in
                     ChipItem(r.title, selected: filters.reporter == r) { filters.reporter = r }
                 }))
-        if let st = filters.account.flatMap(session.state) {  // issue types differ per site, so the chip only makes sense inside one account
+        // Issue types differ per site, so the chip only makes sense inside one account.
+        if let st = filters.account.flatMap(session.state) {
             list.append(
                 Chip(
                     id: "type", name: String(localized: "Type"), title: filters.type ?? String(localized: "Any type"),
@@ -2455,9 +2461,9 @@ struct IssueMenu: View {
         let me = state.me?.accountId
         let many = issues.count > 1
         // The Issue menu's order: open, copy, then the writes as one group. Plural when the menu acts on several.
-        Button("Open in Browser", systemImage: "safari") { urls.forEach { NSWorkspace.shared.open($0) } }
+        Button("Open in Browser", systemImage: "safari") { for url in urls { NSWorkspace.shared.open(url) } }
         Button(many ? "Open in New Windows" : "Open in New Window", systemImage: "macwindow.badge.plus") {
-            targets.forEach { IssueWindows.open($0) }
+            for target in targets { IssueWindows.open(target) }
         }
         if !many, let issue = issues.first {
             Button("Clone…", systemImage: "doc.on.doc") {

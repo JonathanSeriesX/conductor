@@ -77,10 +77,12 @@ struct IssueTarget: Hashable, Codable, Sendable {
     private var pending: [String: [AnyHashable: Edit]] = [:]
 
     func stage<T>(_ issue: Issue, _ field: WritableKeyPath<Issue, T>, _ value: T) -> (Bool) -> Patch? {
-        stage(issue, field, { $0[keyPath: field] = value }) { source in
-            let original = source[keyPath: field]
-            return { $0[keyPath: field] = original }
-        }
+        stage(
+            issue, field, { $0[keyPath: field] = value },
+            baseline: { source in
+                let original = source[keyPath: field]
+                return { $0[keyPath: field] = original }
+            })
     }
 
     /// One comment, link, file or work log of `list`, which `change` edits or takes out. Staged by its id, not as the
@@ -262,17 +264,23 @@ final class AccountState: Identifiable {
             if transitionsByWorkflow[k] == nil, warming.insert(k).inserted { todo.append(i) }
         }
         guard !todo.isEmpty else { return }
+        let version = credentialVersion
         Task { @MainActor in
-            for i in todo { await warmWorkflow(of: i) }
+            for i in todo { await warmWorkflow(of: i, version: version) }
         }
     }
 
     /// Transitions and the edit screen of one issue, kept for every issue sharing its workflow.
-    private func warmWorkflow(of i: Issue) async {
+    private func warmWorkflow(of i: Issue, version: Int) async {
         let k = Self.workflowKey(i)
         defer { warming.remove(k) }
-        if let t = try? await client.transitions(i.key) { transitionsByWorkflow[k] = t }
-        if let m = try? await client.editMeta(i.key) { editMetaByWorkflow[k] = m }
+        guard isCurrent(version) else { return }
+        let transitions = try? await client.transitions(i.key)
+        guard isCurrent(version) else { return }
+        if let transitions { transitionsByWorkflow[k] = transitions }
+        let meta = try? await client.editMeta(i.key)
+        guard isCurrent(version) else { return }
+        if let meta { editMetaByWorkflow[k] = meta }
         DiskCache.saveAsync(transitionsByWorkflow, account: account, name: "workflows-transitions")
         DiskCache.saveAsync(editMetaByWorkflow, account: account, name: "workflows-editmeta")
     }
@@ -309,7 +317,8 @@ final class AccountState: Identifiable {
     /// few that changed. The whole scope still when it changes and once a week: for an issue a failed pass left
     /// behind, for Spotlight's index rebuilt since, and for the children and sprints of what did not change.
     func warm() async {
-        guard warmProgress == nil else { return }
+        let version = credentialVersion
+        guard isCurrent(version), warmProgress == nil else { return }
         warmProgress = 0
         defer {
             warmProgress = nil
@@ -327,6 +336,7 @@ final class AccountState: Identifiable {
         let total = max(1, (try? await client.approximateCount(jql: jql)) ?? 100)
         let warmedFile = "warmed-" + Self.prefetchedFile
         let last: Warmed? = await DiskCache.loadAsync(account: account, name: warmedFile)
+        guard isCurrent(version) else { return }
         // The week counts from when the whole scope last went to Spotlight, a date the index's removal takes along.
         let stamp = Spotlight.wholeKey(host)
         let recent = Date().timeIntervalSinceReferenceDate - UserDefaults.standard.double(forKey: stamp) < 7 * 86400
@@ -340,11 +350,13 @@ final class AccountState: Identifiable {
                 complete = false
                 break
             }
+            guard isCurrent(version) else { return }
             // Rows unchanged since the last pass already have their details on disk.
             let stale = page.issues.filter { prefetched[$0.key] != $0.fields.updated }
             // Spotlight has the unchanged ones from the pass that fetched them: all of them sent again every launch,
             // thousands of items, were a seventh of the processor time of the app's first minute.
             let fresh = await fetchDetails(stale.map(\.key))
+            guard isCurrent(version) else { return }
             // One not fetched, or its thread not whole, is still to fetch: the next pass must reach it again.
             if stale.contains(where: { prefetched[$0.key] != $0.fields.updated }) { complete = false }
             Spotlight.index(fresh, host: host)
@@ -356,6 +368,7 @@ final class AccountState: Identifiable {
             token = page.isLast == true ? nil : page.nextPageToken
             if let until, let oldest = page.issues.last?.fields.updated, oldest < until { break }
         } while token != nil
+        guard isCurrent(version) else { return }
         if complete {
             if until == nil {
                 Spotlight.index(issues, host: host)
@@ -374,7 +387,8 @@ final class AccountState: Identifiable {
         }
         warmLabel = String(localized: "Reading workflows…")
         for (n, i) in byWorkflow.values.enumerated() {
-            await warmWorkflow(of: i)
+            await warmWorkflow(of: i, version: version)
+            guard isCurrent(version) else { return }
             warmProgress = 0.7 + 0.15 * Double(n + 1) / Double(byWorkflow.count)
         }
 
@@ -383,18 +397,25 @@ final class AccountState: Identifiable {
         if !epics.isEmpty,
             let kids = try? await client.search(jql: client.childrenJQL(epics) + " ORDER BY created ASC")
         {
+            guard isCurrent(version) else { return }
             let grouped = Dictionary(
                 grouping: kids.issues.filter { !$0.fields.issuetype.isSubtask }, by: { $0.fields.parent?.key ?? "" })
             for key in epics { DiskCache.saveAsync(grouped[key] ?? [], account: account, name: "children-\(key)") }
         }
+        guard isCurrent(version) else { return }
         _ = await linkTypes()
+        guard isCurrent(version) else { return }
         for project in Set(issues.compactMap { $0.fields.project?.key }).union(starred) where client.sprintField != nil
-        { _ = await sprints(project: project) }
+        {
+            _ = await sprints(project: project)
+            guard isCurrent(version) else { return }
+        }
         warmProgress = 0.9
 
         // Icons and avatars, into the disk and memory caches, so no row or page ever draws a placeholder first.
         warmLabel = String(localized: "Fetching icons…")
         for url in Self.imageURLs(issues, projects: projects, me: me) where !DiskCache.hasImage(for: url) {
+            guard isCurrent(version) else { return }
             guard let data = try? await client.data(for: url) else { continue }
             DiskCache.saveImage(data, for: url)
             if let img = await DiskCache.decodeImage(data, maxPixels: 256) {
@@ -427,10 +448,13 @@ final class AccountState: Identifiable {
     /// whole.
     @discardableResult
     func fetchDetails(_ keys: [String]) async -> [Issue] {
-        guard !keys.isEmpty else { return [] }
+        let version = credentialVersion
+        guard !keys.isEmpty, isCurrent(version) else { return [] }
         let jql = "issuekey in (" + keys.map { "\"\($0)\"" }.joined(separator: ",") + ")"
-        guard let page = try? await client.search(jql: jql, fields: client.detailFields) else { return [] }
         let client = client
+        guard let page = try? await client.search(jql: jql, fields: client.detailFields), isCurrent(version) else {
+            return []
+        }
         let issues = await withTaskGroup(of: Issue.self) { group in
             var done: [String: Issue] = [:]
             // Eight at a time: a page holds up to 50 issues, and each may fetch every page of its comments at once.
@@ -441,6 +465,7 @@ final class AccountState: Identifiable {
             for await i in group { done[i.key] = i }
             return page.issues.map { done[$0.key] ?? $0 }
         }
+        guard isCurrent(version) else { return [] }
         for i in issues {
             DiskCache.saveAsync(i, account: account, name: "issue-\(i.key)")
             rememberRow(i.rowSized)
@@ -537,20 +562,89 @@ final class AccountState: Identifiable {
         return me != nil
     }
 
-    /// Validates the token and refreshes the catalog, all requests in flight together.
-    func load() async throws {
-        async let user = client.myself()
-        async let custom = client.customFieldIds()
-        async let catalog: () = refreshCatalog()
-        async let base = account.isServer ? client.baseURL() : nil
-        me = try await user
-        error = nil  // the check passed; the catalog behind it can take half a minute on a site just back
+    fileprivate struct Catalog {
+        let projects: [Project]?
+        let filters: [Filter]?
+        let issueTypes: [IssueType]?
+        let autocomplete: JQLAutocomplete?
+
+        init(_ client: JiraClient) async {
+            async let p = client.projects()
+            async let f = client.favouriteFilters()
+            async let t = client.issueTypes()
+            async let a = client.jqlAutocomplete()
+            (projects, filters, issueTypes, autocomplete) = await (try? p, try? f, try? t, try? a)
+        }
+    }
+
+    /// Gather a sign-in's data without changing the open windows or writing a cache before the token is validated.
+    fileprivate struct Check {
+        let me: JiraUser
+        let baseURL: URL?
+        let fields: (sprint: String?, points: [String], epics: EpicFields?)?
+        let catalog: Catalog
+
+        @MainActor
+        init(_ client: JiraClient, verified: (JiraUser) -> Void = { _ in }) async throws {
+            async let user = client.myself()
+            async let custom = client.customFieldIds()
+            async let base = client.account.isServer ? client.baseURL() : nil
+            async let catalog = Catalog(client)
+            me = try await user
+            verified(me)
+            (baseURL, fields, self.catalog) = await (try? base, try? custom, catalog)
+        }
+    }
+
+    @ObservationIgnored private var credentialVersion = 0
+    @ObservationIgnored private var signedOut = false
+
+    fileprivate func signOut() { signedOut = true }
+
+    /// Lists and boards keep a copy of the client across requests. Only that sign-in can accept their replies.
+    func accepts(_ client: JiraClient) -> Bool {
+        !signedOut && account == client.account && !Task.isCancelled
+    }
+
+    private func isCurrent(_ version: Int) -> Bool {
+        !signedOut && credentialVersion == version && !Task.isCancelled
+    }
+
+    /// Validates the established token and refreshes the catalog, all requests in flight together.
+    func load(while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        let version = credentialVersion
+        func current() -> Bool { self.isCurrent(version) && isCurrent() }
+        guard current() else { return }
+        do {
+            let checked = try await Check(client) { user in
+                // Clear the check's mark as soon as the token passes; the catalog can take much longer.
+                if current() {
+                    me = user
+                    error = nil
+                }
+            }
+            guard current() else { return }
+            accept(checked, account: account)
+        } catch {
+            if current() { throw error }
+        }
+    }
+
+    fileprivate func accept(_ checked: Check, account: Account) {
+        if self.account != account {
+            credentialVersion += 1
+            peopleDue = .distantPast
+            if self.account.site != account.site { baseURL = nil }
+            client.account = account
+        }
+        me = checked.me
+        error = nil
         DiskCache.saveAsync(me, account: account, name: "me")
-        if let url = try? await base {
+        if let url = checked.baseURL {
             baseURL = url
             DiskCache.saveAsync(url, account: account, name: "baseURL")
         }
-        if let ids = try? await custom {
+        if let ids = checked.fields {
             client.sprintField = ids.sprint
             client.pointsFields = ids.points
             client.epics = ids.epics
@@ -558,37 +652,44 @@ final class AccountState: Identifiable {
             DiskCache.saveAsync(ids.points, account: account, name: "pointsFields")
             DiskCache.saveAsync(ids.epics, account: account, name: "epicFields")
         }
-        await catalog
+        apply(checked.catalog)
         LaunchProbe.once("account.loaded")
         // The account is usable now; the lists, boards and the warm pass fill the cache behind it. Judged before the
         // lists start, since they prefetch details of their own.
         warmIsFirst = prefetched.isEmpty && lists.isEmpty
         refreshPeople()
+        let version = credentialVersion
         Task { @MainActor in
+            guard isCurrent(version) else { return }
             await prefetchLists()
+            guard isCurrent(version) else { return }
             await warm()
         }
     }
 
     func refreshCatalog() async {
-        async let p = client.projects()
-        async let f = client.favouriteFilters()
-        async let t = client.issueTypes()
-        async let a = client.jqlAutocomplete()
-        if let fresh = try? await p {
+        let version = credentialVersion
+        guard isCurrent(version) else { return }
+        let catalog = await Catalog(client)
+        guard isCurrent(version) else { return }
+        apply(catalog)
+    }
+
+    private func apply(_ catalog: Catalog) {
+        if let fresh = catalog.projects {
             projects = fresh
             DiskCache.saveAsync(fresh, account: account, name: "projects")
         }
-        if let fresh = try? await f {
+        if let fresh = catalog.filters {
             filters = fresh
             DiskCache.saveAsync(fresh, account: account, name: "filters")
         }
         starred = Set(projects.filter { $0.favourite == true }.map(\.key))
-        if let fresh = try? await t {
+        if let fresh = catalog.issueTypes {
             issueTypeNames = Array(Set(fresh.map(\.name))).sorted()
             DiskCache.saveAsync(issueTypeNames, account: account, name: "issueTypes")
         }
-        if let fresh = try? await a {
+        if let fresh = catalog.autocomplete {
             jqlFields = fresh.visibleFieldNames
             DiskCache.saveAsync(jqlFields, account: account, name: "jqlFields")
         }
@@ -596,10 +697,15 @@ final class AccountState: Identifiable {
 
     /// Warms every smart list so each sidebar shortcut opens from disk, and the unified lists with it.
     func prefetchLists() async {
+        let version = credentialVersion
+        guard isCurrent(version) else { return }
         let tasks = Smart.allCases.map { smart in
             let jql = smart.filters(account: id).jql
             return Task { @MainActor in
-                guard let page = try? await IssueListStore.fetch(jql: jql, state: self, cache: true) else { return }
+                guard isCurrent(version),
+                    let page = try? await IssueListStore.fetch(jql: jql, state: self, cache: true),
+                    isCurrent(version)
+                else { return }
                 if smart == .assigned {
                     IssueListStore.prefetchDetails(page.issues.map { ListRow(issue: $0, state: self) })
                 }
@@ -608,7 +714,10 @@ final class AccountState: Identifiable {
         for t in tasks { await t.value }
         // Starred projects' boards next, one at a time: a board is three or four requests and they should
         // not compete with the lists that are on screen.
-        for p in starredProjects { await BoardStore.prefetch(p.key, state: self) }
+        for p in starredProjects {
+            guard isCurrent(version) else { return }
+            await BoardStore.prefetch(p.key, state: self)
+        }
     }
 
     // MARK: People
@@ -630,21 +739,24 @@ final class AccountState: Identifiable {
     /// Lists the site's people again once the copy is a day old, page after page in the background. Cheap to call
     /// often: the account check at launch and Session's 20-second tick both do.
     func refreshPeople() {
-        guard peopleDue <= .now else { return }
+        let version = credentialVersion
+        guard isCurrent(version), peopleDue <= .now else { return }
         peopleDue = .now + 86_400
         Task { @MainActor in
             await peopleRead?.value
+            guard isCurrent(version) else { return }
             if let people, people.fetched + 86_400 > .now {
                 peopleDue = people.fetched + 86_400
                 return
             }
             do {
                 let fresh = People(fetched: .now, users: try await client.everyone())
+                guard isCurrent(version) else { return }
                 people = fresh
                 DiskCache.saveAsync(fresh, account: account, name: "people")
             } catch {
                 // A site that forbids browsing people (403) is asked again tomorrow; offline, at the next call.
-                if error.isOffline { peopleDue = .distantPast }
+                if isCurrent(version), error.isOffline { peopleDue = .distantPast }
             }
         }
     }
@@ -781,7 +893,7 @@ final class Session {
     /// An account with no cache becomes available after its startup check. Keep its links until it does.
     @ObservationIgnored private var unresolvedLinks: [(key: String, host: String?)] = []
     /// Requests from Spotlight, notifications and links land in an issue window, each of them (CON-317).
-    private func open(_ target: IssueTarget) {
+    func open(_ target: IssueTarget) {
         if pendingOpens != nil { pendingOpens?.append(target) } else { IssueWindows.open(target, activate: true) }
     }
     /// The issue a window of its own just opened or came back with, and a count so the same one twice still
@@ -878,7 +990,8 @@ final class Session {
                 return Account(site: site, email: email, token: token)
             }
             // Only over a keychain that answered: merged into a locked one's empty list they would replace it.
-            if !envAccounts.isEmpty, !Keychain.isUnavailable {
+            if accounts == nil, env["XCTestConfigurationFilePath"] == nil, !envAccounts.isEmpty, !Keychain.isUnavailable
+            {
                 // An env account replaces its stored twin (same id: host + email) in place, so the sidebar order holds.
                 for a in envAccounts {
                     if let i = stored.firstIndex(where: { $0.id == a.id }) { stored[i] = a } else { stored.append(a) }
@@ -991,6 +1104,14 @@ final class Session {
 
     /// States made at launch, waiting for their first network check.
     private var connecting: [AccountState] = []
+    /// Account IDs are reused when signing back in. Replies from before a change still belong to the old sign-in.
+    @ObservationIgnored private var accountChanges: [UUID: UUID] = [:]
+
+    private func isCurrent(_ account: Account, since change: UUID?, checking st: AccountState? = nil) -> Bool {
+        guard !Task.isCancelled, accountChanges[account.id] == change, stored.contains(account) else { return false }
+        if let st, let attached = state(account.id) { return attached === st }
+        return true
+    }
 
     /// Verifies every account and refreshes it in the background. Once per process: every main window asks.
     func restore() async {
@@ -1013,15 +1134,18 @@ final class Session {
             }
         }
         let pending = connecting.map { st in
-            Task { @MainActor in
+            let account = st.account
+            let change = accountChanges[st.id]
+            return Task { @MainActor in
+                @MainActor func current() -> Bool { isCurrent(account, since: change, checking: st) }
+                guard current() else { return }
                 let failure: (any Error)?
                 do {
-                    try await st.load()
+                    try await st.load(while: current)
                     failure = nil
                 } catch { failure = error }
-                let account = st.account
                 // A cached account could be removed while its launch check was still in flight.
-                guard stored.contains(account) else { return }
+                guard current() else { return }
                 if let failure {
                     if state(st.id) != nil {
                         // Already attached from its cache: keep one section in the sidebar and show the error there.
@@ -1064,15 +1188,31 @@ final class Session {
     func add(_ account: Account) async throws -> AccountState {
         var account = account
         if let twin = stored.first(where: { $0.isTwin(of: account) }) { account.id = twin.id }
-        let st = state(account.id) ?? AccountState(account: account)
-        let previous = st.client.account
-        st.client.account = account
-        await DiskCache.move(previous, to: account)
-        do { try await st.load() } catch {
-            st.client.account = previous
-            await DiskCache.move(account, to: previous)
-            throw error
+        let change = accountChanges[account.id]
+        let result: Result<AccountState.Check, any Error>
+        do {
+            result = .success(try await AccountState.Check(JiraClient(account: account)))
+            if let old = stored.first(where: { $0.id == account.id }),
+                old.site != account.site || old.email != account.email
+            {
+                // Let outstanding saves finish off the main thread before committing the folder move.
+                await DiskCache.drained()
+            }
+        } catch { result = .failure(error) }
+        try Task.checkCancellation()
+        guard accountChanges[account.id] == change else { throw CancellationError() }
+        guard !stored.contains(where: { $0.id != account.id && $0.isTwin(of: account) }) else {
+            throw CancellationError()
         }
+        let checked = try result.get()
+
+        let st = state(account.id) ?? AccountState(account: account)
+        let previous = stored.first { $0.id == account.id } ?? st.account
+        accountChanges[account.id] = UUID()
+        Notifier.shared.reset(account.id, signedInAt: Date())
+        connecting.removeAll { $0.id == account.id }
+        DiskCache.move(previous, to: account)
+        st.accept(checked, account: account)
         if let i = stored.firstIndex(where: { $0.id == account.id }) {
             stored[i] = account
         } else {
@@ -1080,6 +1220,7 @@ final class Session {
         }
         if let host = previous.site.host() { forget(host: host) }
         attach(st)
+        isRestoring = false
         unreachable[account.id] = nil
         Keychain.save(stored)
         // Lists and pages of the account were fetched with the rejected token, or lack it (All Accounts).
@@ -1090,29 +1231,39 @@ final class Session {
     func retry(_ account: Account) async {
         // Retry verifies an existing account. It must never save credentials or add back
         // a site removed while this task was queued or waiting on the network.
-        guard stored.contains(account) else { return }
+        let change = accountChanges[account.id]
+        guard isCurrent(account, since: change) else { return }
         let st = state(account.id) ?? AccountState(account: account)
-        guard st.account == account else { return }
+        func current() -> Bool { isCurrent(account, since: change, checking: st) }
         do {
-            try await st.load()
-            guard stored.contains(account), st.account == account else { return }
+            try await st.load(while: current)
+            guard current() else { return }
             attach(st)
             unreachable[account.id] = nil
             reloadTick += 1
         } catch {
-            if stored.contains(account), st.account == account { unreachable[account.id] = error }
+            if current() {
+                if state(account.id) === st { st.error = error } else { unreachable[account.id] = error }
+            }
         }
     }
 
     func remove(_ account: Account) {
-        let hosts = [account.site.host(), state(account.id)?.baseURL?.host()].compactMap { $0?.lowercased() }
+        let current = stored.first { $0.id == account.id } ?? account
+        let st = state(account.id)
+        let hosts = [current.site.host(), st?.baseURL?.host()].compactMap { $0?.lowercased() }
         // A bare key may have belonged to the account that just signed out.
         unresolvedLinks.removeAll { $0.host.map { hosts.contains($0.lowercased()) } ?? true }
         pendingOpens?.removeAll { $0.accountID == account.id }
+        accountChanges[account.id] = UUID()
+        Notifier.shared.reset(account.id)
+        connecting.removeAll { $0.id == account.id }
+        st?.signOut()
         states.removeAll { $0.id == account.id }
         stored.removeAll { $0.id == account.id }
         unreachable[account.id] = nil
-        if let host = account.site.host() { forget(host: host) }
+        if stored.isEmpty { isRestoring = false }
+        if let host = current.site.host() { forget(host: host) }
         Keychain.save(stored)
     }
 

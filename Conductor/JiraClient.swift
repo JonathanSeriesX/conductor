@@ -846,10 +846,17 @@ struct JiraClient: Sendable {
 
     /// The newest comments, newest first. A search result carries the oldest 20, so a new one on a longer thread
     /// shows up only here.
-    func recentComments(_ key: String, limit: Int = 20) async throws -> [Comment] {
-        let p: CommentPage = try await get(
-            "issue/\(key)/comment", query: ["orderBy": "-created", "maxResults": "\(limit)"])
-        return p.comments
+    func recentComments(_ key: String, since: Date) async throws -> [Comment] {
+        var recent: [Comment] = []
+        var start = 0
+        while true {
+            let page: CommentPage = try await get(
+                "issue/\(key)/comment", query: ["orderBy": "-created", "maxResults": "100", "startAt": "\(start)"])
+            let matching = page.comments.prefix { $0.created >= since }
+            recent += matching
+            start += page.comments.count
+            if matching.count < page.comments.count || page.comments.isEmpty || start >= page.total { return recent }
+        }
     }
 
     func transitions(_ key: String) async throws -> [Transition] {
