@@ -24,6 +24,8 @@ struct Composer: View {
     var floatingSuggestions = true
     /// Once the box has state of its own, a preview must leave it with its issue.
     var onUse: (() -> Void)?
+    /// A comment sent from this editor ends the previous draft's undo history.
+    var sent = 0
     @FocusState private var ownFocus: Bool
     @Environment(\.jira) private var jira
     @State private var candidates: [JiraUser] = []
@@ -72,6 +74,7 @@ struct Composer: View {
         .onChange(of: isFocused) { _, on in
             if on { tune() } else { handOver(typed) }
         }
+        .onChange(of: sent) { typed.box?.forgetUndo() }
         .onChange(of: focusRequest) {
             preview = false
             focusEditor()
@@ -144,6 +147,14 @@ struct Composer: View {
                 center.addObserver(self, selector: #selector(restored), name: storageChanged, object: storage)
             }
             observedEditor = tv
+        }
+
+        /// AppKit registers typing on the text storage. The window's other editors share the same
+        /// undo manager, so clearing it outright would discard an unfinished description's edits.
+        func forgetUndo() {
+            guard let editor = observedEditor, let storage = editor.textStorage else { return }
+            editor.breakUndoCoalescing()
+            editor.undoManager?.removeAllActions(withTarget: storage)
         }
 
         @objc func changed(_ note: Notification) {

@@ -55,6 +55,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         state.me = try JSONDecoder().decode(
             JiraUser.self, from: Data(#"{"accountId":"me","displayName":"Me"}"#.utf8))
         session.attach(state)
+        Drafts.shared.update(target) { $0 = IssueDraft() }
         URLProtocol.registerClass(PartsStub.self)
         PartsStub.writes.withLock { $0 = [] }
         PartsStub.refuses.withLock { $0 = false }
@@ -142,6 +143,77 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(editors(w).count, 1)
         let sent = try await commandReturn("A new comment", in: editors(w).first, of: w)
         XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
+    }
+
+    /// insertText bypasses the key event, so give each simulated edit its own undo group.
+    private func type(_ text: String, into editor: NSTextView) throws {
+        let undo = try XCTUnwrap(editor.undoManager)
+        let automatic = undo.groupsByEvent
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        undo.endUndoGrouping()
+        undo.groupsByEvent = automatic
+        XCTAssertTrue(undo.canUndo)
+    }
+
+    private func postComment(in w: NSWindow) async throws {
+        let comment = try XCTUnwrap(editors(w).last)
+        w.makeFirstResponder(comment)
+        try await Task.sleep(for: .milliseconds(150))
+        try type("Sent", into: comment)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(try press("\r", 36, .command, in: w))
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(PartsStub.writes.withLock { $0.map(\.line) }, ["POST issue/QA-1/comment"])
+        XCTAssertEqual(editors(w).last?.string, "")
+    }
+
+    func testPostedCommentLeavesUndoForTheNextDraft() async throws {
+        let w = try await open()
+        try await postComment(in: w)
+        let editor = try XCTUnwrap(editors(w).last)
+        w.makeFirstResponder(editor)
+        try await Task.sleep(for: .milliseconds(100))
+        let undo = try XCTUnwrap(editor.undoManager)
+        XCTAssertFalse(undo.canUndo, "The empty box still has the sent text's undo history")
+        XCTAssertFalse(undo.canRedo)
+        try type("Next", into: editor)
+        try await Task.sleep(for: .milliseconds(100))
+        undo.undo()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(undo.canUndo)
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(Drafts.shared[target].comment, "")
+        XCTAssertTrue(undo.canRedo)
+        undo.redo()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(editor.string, "Next")
+        XCTAssertEqual(Drafts.shared[target].comment, "Next")
+        w.close()
+        XCTAssertFalse(undo.canUndo)
+        XCTAssertEqual(Drafts.shared[target].comment, "Next")
+    }
+
+    func testPostingKeepsAnUnfinishedDescriptionsUndo() async throws {
+        Drafts.shared.update(target) { $0.description = "" }
+        let w = try await open()
+        XCTAssertEqual(editors(w).count, 2)
+        let description = try XCTUnwrap(editors(w).first)
+        w.makeFirstResponder(description)
+        try await Task.sleep(for: .milliseconds(150))
+        try type("Unsent", into: description)
+        try await Task.sleep(for: .milliseconds(150))
+        try await postComment(in: w)
+        w.makeFirstResponder(description)
+        XCTAssertEqual(description.string, "Unsent")
+        let undo = try XCTUnwrap(description.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(description.string, "")
+        XCTAssertEqual(Drafts.shared[target].description, "")
+        XCTAssertEqual(editors(w).last?.string, "")
     }
 
     func testCommandReturnPostsTheReply() async throws {

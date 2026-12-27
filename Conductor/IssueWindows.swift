@@ -348,6 +348,8 @@ import SwiftUI
         LaunchProbe.mark("issue.closing")
         hide()
         isOpen = false
+        // On Sequoia the spare window keeps its undo manager, even when it opens on another issue.
+        window.undoManager?.removeAllActions()
         page.store.paused = true
         // A turn later, which a quit never reaches: AppKit closes the windows on the way out, and the next launch is to
         // bring them back and read their pages ahead.

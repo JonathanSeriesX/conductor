@@ -2816,6 +2816,7 @@ struct CommentComposer: View {
     /// A pristine box can follow the selection. After first use the editor belongs to one issue at a time,
     /// including its undo history and any uploads. The first use itself must not replace the focused editor.
     @State private var firstUse: IssueTarget?
+    @State private var sent = 0
     /// Its own, not the page's: ⌘↩ is on the button only while the box has the keyboard, and the page's focus changing
     /// draws no part of the page again.
     @FocusState private var focused: Bool
@@ -2835,7 +2836,7 @@ struct CommentComposer: View {
             keep: { draft in
                 used()
                 Drafts.shared.keep(target) { $0.comment = draft }
-            }, onUse: used
+            }, onUse: used, sent: sent
         )
         .id(firstUse == nil || firstUse == target ? nil : target)
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
@@ -2868,6 +2869,7 @@ struct CommentComposer: View {
         Drafts.shared.send(t, text: text, mentions: named)
         let write = send(ADFNode.document(markdown: body, mentions: named))
         (text, mentions) = ("", [:])
+        sent += 1
         if focused {
             focused = false
             NSApp.keyWindow?.focusList()
