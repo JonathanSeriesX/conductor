@@ -571,6 +571,24 @@ extension IssueTable {
             i + 1 < count && !selected(i) && !selected(i + 1)
         }
 
+        /// A local edit can replace the row's data without changing any position or height. Keep
+        /// measuring offscreen rows where the sweep is, even while the user is making more edits.
+        nonisolated static func sameLayout(_ rows: [DisplayRow], _ old: [DisplayRow]) -> Bool {
+            guard old.count == rows.count else { return false }
+            if rows == old { return true }
+            for i in rows.indices {
+                let a = rows[i]
+                let b = old[i]
+                if a.row === b.row, a.inset == b.inset, a.depth == b.depth,
+                    a.children.isEmpty == b.children.isEmpty
+                {
+                    continue
+                }
+                guard a.id == b.id, key(a) == key(b) else { return false }
+            }
+            return true
+        }
+
         private func ids(_ p: IssueTable) -> [String] {
             p.rows.map(\.id) + (p.footer.map { ["~\($0)"] } ?? [])
         }
@@ -626,9 +644,7 @@ extension IssueTable {
                 heights = heights.mapValues { ($0.key, -1, $0.height) }
                 relaid = true
             }
-            // The cached display rows normally share their storage with the
-            // previous update. Array equality skips the per-row walk in that case.
-            let same = p.footer == lastRows?.footer && p.rows == lastRows?.rows
+            let same = lastRows.map { p.footer == $0.footer && Self.sameLayout(p.rows, $0.rows) } ?? false
             lastRows = (p.rows, p.footer)
             let new = same ? [] : ids(p)
             applying = true

@@ -331,17 +331,24 @@ final class IssueListStore {
 
     /// Takes a change announced from elsewhere (a card moved on a board): the row shows it before any reload.
     func apply(_ c: Session.IssueChange) {
-        edit(
-            { c.targets.contains($0.target) },
-            { issue in
-                if let fresh = c.issue { if fresh.key == issue.key { issue = fresh } } else { c.change?(&issue) }
-            })
+        edit(c.targets) { issue in
+            if let fresh = c.issue { if fresh.key == issue.key { issue = fresh } } else { c.change?(&issue) }
+        }
     }
 
     /// Changes the rows' copies of `targets` at once, ahead of Jira's answer.
     func patch(_ targets: [IssueTarget], _ change: (inout Issue) -> Void) {
-        let targets = Set(targets)  // a write to a large selection looked each row up in the array
-        edit({ targets.contains($0.target) }, change)
+        edit(Set(targets), change)
+    }
+
+    /// On a single edit, check the key first. Building and hashing each target took milliseconds
+    /// on a long list, once for its rows and again for the pages behind them.
+    private func edit(_ targets: Set<IssueTarget>, _ change: (inout Issue) -> Void) {
+        if targets.count == 1, let t = targets.first {
+            edit({ $0.issue.key == t.key && $0.state.id == t.accountID }, change)
+        } else if !targets.isEmpty {
+            edit({ targets.contains($0.target) }, change)
+        }
     }
 
     /// Changes issues in place, on screen and in the pages behind the screen, keeping their order until the next

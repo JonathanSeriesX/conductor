@@ -54,6 +54,33 @@ final class ListPatchTests: XCTestCase {
         XCTAssertEqual(store.rows.map(\.issue.fields.summary), ["s", "changed"])
     }
 
+    @MainActor func testEditsKeepTheHeightSweepUntilRowIdentityOrLayoutChanges() throws {
+        let state = AccountState(account: Account(site: URL(string: "https://rows.invalid")!, email: "e", token: "t"))
+        let issue = try state.client.decoder.decode(
+            Issue.self,
+            from: Data(
+                #"{"id":"1","key":"QA-1","fields":{"summary":"Original","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+                    .utf8))
+        let store = IssueListStore()
+        let row = ListRow(issue: issue, state: state)
+        store.rows = [row]
+        let before = store.displayRows(toggled: [])
+        store.apply(
+            .init(targets: [row.target], change: { $0.fields.watches = Watches(watchCount: 1, isWatching: true) }))
+        let after = store.displayRows(toggled: [])
+        XCTAssertTrue(after[0].row.issue.fields.watches?.isWatching == true)
+        let same = IssueTable.Coordinator.sameLayout
+        XCTAssertTrue(same(before, after))
+        var deeper = after
+        deeper[0].inset += 1
+        XCTAssertFalse(same(before, deeper))
+        store.patch([row.target]) { $0.fields.summary = "Changed" }
+        XCTAssertFalse(same(before, store.displayRows(toggled: [])))
+        let other = AccountState(account: Account(site: URL(string: "https://other.invalid")!, email: "e", token: "t"))
+        XCTAssertFalse(same(before, [DisplayRow(row: ListRow(issue: issue, state: other))]))
+        XCTAssertFalse(same(before, []))
+    }
+
     /// Flipping the order's direction keeps every row's measured height; another field, or the account tag, does not.
     @MainActor func testSortDirectionFlipKeepsRowHeights() {
         typealias C = IssueTable.Coordinator
