@@ -70,6 +70,56 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         URLProtocol.unregisterClass(PartsStub.self)
     }
 
+    /// Reusing a preview must preserve pending edits and the outgoing page, even offline.
+    func testRevisitingACachedPreviewKeepsBothIssuesAndPendingWrites() async throws {
+        let other = IssueTarget(accountID: state.id, key: "QA-2")
+        func page(_ t: IssueTarget) throws -> IssueDetailStore {
+            let json = #"""
+                {"id":"\#(t.key)","key":"\#(t.key)","fields":{"summary":"\#(t.key)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}
+                """#
+            let issue = try state.client.decoder.decode(Issue.self, from: Data(json.utf8))
+            return IssueDetailStore(
+                seed: PageSeed(
+                    target: t, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        }
+
+        let first = try page(target)
+        let second = try page(other)
+        let original = try XCTUnwrap(first.issue)
+        await first.load(state, key: "QA-0")
+        let settle = state.writes.stage(original, \.fields.summary, "Pending")
+        second.paused = true  // only the selection can supply this page, never a later load
+        func preview(_ t: IssueTarget) -> some View {
+            IssueDetailView(target: t, writes: state.writes, open: { _ in }, embedded: true, store: second)
+                .environment(session).environment(\.jira, state).frame(width: 610, height: 770)
+        }
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 610, height: 770), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        defer { w.close() }
+        let host = NSHostingView(rootView: preview(other))
+        w.contentView = host
+        w.layoutIfNeeded()
+        func select(_ t: IssueTarget) async throws {
+            host.rootView = preview(t)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        try await select(target)
+        XCTAssertEqual(second.displayed, target)
+        XCTAssertEqual(second.page.summary, "Pending")
+        XCTAssertTrue(second.holds(state, target.key))
+        try await select(other)
+        XCTAssertEqual(second.page.summary, other.key)
+        XCTAssertNotNil(settle(false))
+        try await select(target)
+        XCTAssertEqual(second.page.summary, original.fields.summary)
+        try await select(IssueTarget(accountID: UUID(), key: other.key))
+        XCTAssertEqual(second.displayed, target)
+    }
+
     // MARK: ⌘↩
 
     private func views<V: NSView>(_ v: NSView?, _: V.Type) -> [V] {

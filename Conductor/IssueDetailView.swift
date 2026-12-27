@@ -302,6 +302,17 @@ final class IssueDetailStore {
         return disk
     }
 
+    /// Bring back a recent page in the same update as the selection. A miss leaves the
+    /// previous page in place until the disk or Jira has the next one.
+    @discardableResult
+    fileprivate func preview(_ target: IssueTarget, writes: IssueWrites) -> Bool {
+        remember()
+        guard let seed = Self.recentSeed(target, writes: writes) else { return false }
+        show(seed)
+        (error, gone, allLabels) = (nil, false, [])
+        return true
+    }
+
     func load(_ state: AccountState, key: String, full: Bool = true) async {
         LaunchProbe.tick("detail.load")
         revision += 1
@@ -312,19 +323,10 @@ final class IssueDetailStore {
         defer { if revision == read { asking = nil } }
         let client = state.client
         var pending: Task<Issue, Error>?
-        var gathers = false
-        if !holds(state, key) || displayed != IssueTarget(accountID: state.id, key: key) {
-            remember()  // the page this one leaves
+        let target = IssueTarget(accountID: state.id, key: key)
+        if !holds(state, key) || displayed != target, !preview(target, writes: state.writes) {
             self.key = key
             account = state.id
-            if let seed = Self.recentSeed(IssueTarget(accountID: state.id, key: key), writes: state.writes) {
-                show(seed)
-                (error, gone, allLabels) = (nil, false, [])
-            } else {
-                gathers = true
-            }
-        }
-        if gathers {
             // Another issue, not shown lately. Everything the page is built from is gathered first and put in place
             // in one step; until then the previous issue stays on screen. Shown piecemeal (the list row's copy, then
             // the disk's), each step pushed the cards around. Replies for an issue left meanwhile are dropped by the
@@ -669,14 +671,15 @@ struct IssueDetailView: View {
     var embedded = false
     /// False while the window goes back along its trail: the title then slides the other way.
     var forward = true
-    @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
-    @Environment(\.openWindow) private var openWindow
+    @State private var presenting: IssueTarget
+    @State private var ui = PageState()
+    @State private var pageReveal = PageReveal()
+    @State private var ownLoad = ""
     /// Its window's (see `IssueWindows`), else the page's own.
     private let given: IssueDetailStore?
     @State private var own: IssueDetailStore
     private var store: IssueDetailStore { given ?? own }
-    private var key: String { target.key }
 
     init(
         target: IssueTarget, writes: IssueWrites, open: @escaping (IssueTarget) -> Void, back: (() -> Void)? = nil,
@@ -684,6 +687,7 @@ struct IssueDetailView: View {
         forward: Bool = true, store: IssueDetailStore? = nil
     ) {
         self.target = target
+        _presenting = State(initialValue: target)
         self.open = open
         self.back = back
         self.embedded = embedded
@@ -697,6 +701,51 @@ struct IssueDetailView: View {
                     seed: IssueDetailStore.takeSeed(target, writes: writes)
                         ?? IssueDetailStore.recentSeed(target, writes: writes)))
     }
+
+    var body: some View {
+        // On a warm step the fields, their actions and the selected issue change in one pass.
+        // Never carry the previous account's key into another account's environment.
+        let current = embedded && presenting.accountID == target.accountID ? presenting : target
+        IssuePage(
+            target: current, open: open, back: back, embedded: embedded,
+            forward: forward, store: store, ui: ui, pageReveal: pageReveal, ownLoad: $ownLoad
+        )
+        .equatable()
+        .onChange(of: target) { old, next in
+            guard embedded else { return }
+            pageReveal.keep()
+            ownLoad = ""
+            // A summary left open needs the old issue until commitSummary has staged it.
+            if old.accountID == next.accountID, let jira, jira.id == next.accountID, ui.summaryDraft == nil,
+                store.displayed != next
+            {
+                store.preview(next, writes: jira.writes)
+            }
+            presenting = next
+        }
+    }
+}
+
+private struct IssuePage: View, @MainActor Equatable {
+    let target: IssueTarget
+    let open: (IssueTarget) -> Void
+    let back: (() -> Void)?
+    let embedded: Bool
+    let forward: Bool
+    let store: IssueDetailStore
+    @Bindable var ui: PageState
+    let pageReveal: PageReveal
+    /// Skip the full reload when a write has already scheduled a lighter refresh.
+    @Binding var ownLoad: String
+    @Environment(Session.self) private var session
+    @Environment(\.jira) private var jira
+    @Environment(\.openWindow) private var openWindow
+    private var key: String { target.key }
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.target == b.target && a.embedded == b.embedded && a.store === b.store && a.ui === b.ui
+    }
+
     /// Keys from subtasks, links and parents live in the same account as this issue.
     private func open(_ key: String) {
         let t = IssueTarget(accountID: target.accountID, key: key)
@@ -705,11 +754,8 @@ struct IssueDetailView: View {
     }
 
     // Editing state
-    @State private var ui = PageState()
     /// Too near the bottom of the window for the labels editor to open below its row: see `LabelsSide`.
     @State private var labelsSide = LabelsSide()
-    /// Scrolls what a key acts on into view first: see `PageReveal`.
-    @State private var pageReveal = PageReveal()
     @State private var isDropTargeted = false
     @FocusState private var summaryFocused: Bool
     @FocusState private var descriptionFocused: Bool
@@ -723,12 +769,12 @@ struct IssueDetailView: View {
 
     /// A part of the page: see `Part`.
     private func part<Also: Equatable, Content: View>(
-        _ also: Also, @ViewBuilder _ content: @escaping @MainActor (IssueDetailView) -> Content
+        _ also: Also, @ViewBuilder _ content: @escaping @MainActor (IssuePage) -> Content
     ) -> some View {
         Part(page: self, state: jira, also: also, content: content)
     }
     private func part<Content: View>(
-        @ViewBuilder _ content: @escaping @MainActor (IssueDetailView) -> Content
+        @ViewBuilder _ content: @escaping @MainActor (IssuePage) -> Content
     ) -> some View { part(0, content) }
 
     private func fold(_ id: String) -> Binding<Bool> {
@@ -757,8 +803,6 @@ struct IssueDetailView: View {
     }
     /// The thread's order, the same on every issue.
     @AppStorage("commentsNewestFirst") private var newestFirst = true
-    /// Skip the full reload when a write has already scheduled a lighter refresh.
-    @State private var ownLoad = ""
 
     var body: some View {
         Group {
@@ -791,7 +835,6 @@ struct IssueDetailView: View {
         // So does an issue window, closed and opened on another: what was open or typed there went with it, unsaved.
         .onChange(of: Shown(target: target, store: ObjectIdentifier(store))) { old, new in
             if old.store == new.store {
-                pageReveal.keep()  // the page still shows the issue it leaves, where the reader has it
                 // A title Jira refused, passed by untouched, is not sent again: its draft still has it.
                 if !ui.broughtBack.contains(.summary) { commitSummary(of: old.target) }
             } else {
@@ -3305,10 +3348,10 @@ final class BusySymbolView: NSView {
 /// default). The parts around it stay as they are. Read in the page's body, every field made every card, menu and
 /// button of the page anew: 30 ms for a W (CON-349).
 private struct Part<Also: Equatable, Content: View>: View, @MainActor Equatable {
-    let page: IssueDetailView
+    let page: IssuePage
     let state: AccountState?
     let also: Also
-    let content: @MainActor (IssueDetailView) -> Content
+    let content: @MainActor (IssuePage) -> Content
     // No `.equatable()`: its wrapper is one view to a stack, and an empty part (no subtasks) then took a gap. SwiftUI
     // compares by `==` without it, as this holds references.
     var body: some View { content(page) }
