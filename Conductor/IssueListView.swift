@@ -2396,6 +2396,15 @@ struct IssueRow: View {
     /// get a light backing, like the priority icon.
     @Environment(\.backgroundProminence) private var prominence
 
+    static func parentLabel(_ parent: IssueRef) -> some View {
+        Label {
+            Text(verbatim: "\(parent.key)  \(parent.fields.summary)")
+        } icon: {
+            Image(systemName: "arrow.turn.down.right").flipsForRightToLeftLayoutDirection(true)
+        }
+        .font(.caption).lineLimit(1)
+    }
+
     var body: some View {
         let selected = prominence == .increased
         let dim: Color = selected ? .white.opacity(0.85) : .secondary
@@ -2409,12 +2418,7 @@ struct IssueRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 if let parent = parentCrumb {
                     // The parent is not in this list, so say which one it is.
-                    Label {
-                        Text(verbatim: "\(parent.key)  \(parent.fields.summary)")
-                    } icon: {
-                        Image(systemName: "arrow.turn.down.right").flipsForRightToLeftLayoutDirection(true)
-                    }
-                    .font(.caption).foregroundStyle(dim).lineLimit(1)
+                    Self.parentLabel(parent).foregroundStyle(dim)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(issue.fields.summary).fontWeight(issue.isEpic ? .semibold : nil).lineLimit(2).strikethrough(

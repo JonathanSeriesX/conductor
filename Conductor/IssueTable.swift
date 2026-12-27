@@ -205,6 +205,78 @@ private struct ListRowLabelStyle: LabelStyle {
     }
 }
 
+/// Offscreen issue rows have two lines of content (the summary itself wraps once).
+/// Ask SwiftUI for the shared dimensions once, then fit each summary without building
+/// the row's images, controls, tooltips and selection. Visible rows still lay themselves out.
+@MainActor final class IssueRowSizer {
+    private enum Part: View {
+        case title(String)
+        case day(String)
+        case badge(Status)
+        case parent(IssueRef)
+
+        var body: some View {
+            switch self {
+            case .title(let summary): Text(summary).lineLimit(2)
+            case .day(let label): Text(label).font(.caption).fixedSize()
+            case .badge(let status): StatusPill(status: status).fixedSize()
+            case .parent(let parent): IssueRow.parentLabel(parent).labelStyle(ListRowLabelStyle())
+            }
+        }
+    }
+
+    private let host = NSHostingController(rootView: Part.title(""))
+    private var parentHeight: CGFloat?
+    private var days = [String: CGFloat]()
+    private var badges = [String: CGFloat]()
+    private lazy var one = size(.title("M")).height
+    private lazy var two = size(.title("M\nM")).height
+    private let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]
+
+    init() {
+        host.sizingOptions = []
+        host.sceneBridgingOptions = []
+        host.safeAreaRegions = []
+        _ = host.view
+    }
+
+    private func size(_ part: Part, width: CGFloat = .greatestFiniteMagnitude) -> NSSize {
+        host.rootView = part
+        return host.sizeThatFits(in: NSSize(width: width, height: .greatestFiniteMagnitude))
+    }
+
+    func height(_ row: ListRowView, width: CGFloat) -> CGFloat {
+        let issue = row.d.row.issue
+        // TableCell insets, type icon and gap, then the spacer after the summary in IssueRow.
+        var room = width - 32 - 16 - 10 - 8 - CGFloat(row.d.inset) * 24
+        if let date = row.sort.date(of: issue) {
+            let label = relativeDay(date)
+            if days[label] == nil { days[label] = size(.day(label)).width }
+            room -= 8 + days[label]!
+        }
+        let status = issue.fields.status
+        if badges[status.name] == nil { badges[status.name] = size(.badge(status)).height }
+        // Two pairs of 4 pt vertical insets, the gap, and the taller of the status and avatar.
+        var base = 16 + 5 + max(18, badges[status.name]!)
+        if let parent = row.d.parentCrumb {
+            if parentHeight == nil { parentHeight = size(.parent(parent)).height }
+            base += 5 + parentHeight!
+        }
+        let text = issue.fields.summary
+        // An internal line break always fills both lines, even before wrapping.
+        if text.utf8.contains(10), text.last?.isWhitespace == false { return base + two }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        let natural = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        // Let SwiftUI decide trailing whitespace and marginal fits, including fractional widths.
+        if text.isEmpty || abs(natural - room) < 1 || text.last?.isWhitespace == true
+            || text.rangeOfCharacter(from: .newlines) != nil
+        {
+            return base + size(.title(text), width: max(1, room)).height
+        }
+        return base + (natural < room ? one : two)
+    }
+}
+
 /// The table's row: its SwiftUI, clipped to the row as the List's rows were. The same graph measures the row and
 /// draws it, so a row is set up once.
 final class IssueTableRow: NSTableRowView {
@@ -449,6 +521,7 @@ extension IssueTable {
         private var before: [String: NSRect] = [:]
         /// Measures rows the table does not show: one row view takes each in turn.
         private lazy var sizer = IssueTableRow()
+        private lazy var issueSizer = IssueRowSizer()
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
         deinit {
@@ -1406,9 +1479,14 @@ extension IssueTable {
             let shown = rowOf[id].flatMap { outline?.rowView(atRow: $0, makeIfNecessary: false) as? IssueTableRow }
                 .flatMap { $0.rowID == id ? $0 : nil }
             let v = shown ?? (keep ? prepared[id] ?? spare.popLast() ?? IssueTableRow() : sizer)
-            v.show(c, id: id)
-            if keep, shown == nil { prepared[id] = v }
-            let h = v.height(width: width)
+            let h: CGFloat
+            if v === sizer, case .issue(let row) = c.content, !row.d.row.issue.isEpic {
+                h = issueSizer.height(row, width: width)
+            } else {
+                v.show(c, id: id)
+                if keep, shown == nil { prepared[id] = v }
+                h = v.height(width: width)
+            }
             record(id, rowKey(i), width, h)
             fresh.insert(id)
             return h

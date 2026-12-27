@@ -1974,6 +1974,36 @@ final class NestAndBoardColumnTests: XCTestCase {
                     .utf8))
     }
 
+    @MainActor func testOffscreenRowsKeepTheirHeightsWhenShown() throws {
+        let session = Session(accounts: [])
+        let state = AccountState(account: Account(site: URL(string: "https://sizing.invalid")!, email: "e", token: "t"))
+        let sizer = IssueRowSizer()
+        let visible = IssueTableRow()
+        for (i, title) in [
+            "Short", "مرحبا بكم في تجربة العناوين الطويلة", "Issue with an emoji 👩🏽‍💻 and a date",
+            "日本語の文章と英語のテキストを混ぜる", "First\nsecond", "Title with a trailing space ", "Trailing line break\n",
+            String(repeating: "A very long summary ", count: 10),
+        ].enumerated() {
+            var task = try issue("QA-\(i + 1)", parent: i.isMultiple(of: 2) ? "QA-99" : nil)
+            task.fields.summary = title
+            for inset in 0...2 {
+                let row = ListRowView(
+                    d: DisplayRow(row: ListRow(issue: task, state: state), inset: inset),
+                    site: false, sort: .init(field: inset == 0 ? .due : .updated, descending: true),
+                    selected: false, emphasized: false, above: false, below: false, expanded: false,
+                    pending: false, stale: false, tips: false, toggle: nil)
+                visible.show(TableCell(content: .issue(row), separator: true, session: session), id: row.d.id)
+                let edge =
+                    (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)])
+                    .width + 66
+                for width: CGFloat in [edge - 0.5, edge, edge + 0.5, 420, 425.5, 650] {
+                    XCTAssertEqual(
+                        sizer.height(row, width: width), visible.height(width: width), "\(title) at \(width)")
+                }
+            }
+        }
+    }
+
     @MainActor func testEpicOutlineAndStandaloneTasksShareTheirSortAndInset() throws {
         let state = AccountState(
             account: Account(site: URL(string: "https://a.atlassian.net")!, email: "e", token: "t"))
