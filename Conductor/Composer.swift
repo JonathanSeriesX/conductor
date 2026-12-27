@@ -638,7 +638,7 @@ struct PastedImage: Sendable {
     enum Source: Sendable {
         case file(URL)
         case png(Data)
-        case tiff(Data)
+        case image(Data)
     }
     let source: Source
     let name: String
@@ -652,16 +652,16 @@ struct PastedImage: Sendable {
         return urls.isEmpty ? nil : urls.map { PastedImage(source: .file($0), name: $0.lastPathComponent) }
     }
 
-    @MainActor static func read() -> PastedImage? {
-        let pb = NSPasteboard.general
+    @MainActor static func read(from pb: NSPasteboard = .general) -> PastedImage? {
         guard pb.string(forType: .string) == nil else { return nil }
+        // The pasteboard advertises a TIFF made on request after a JPEG. Prefer the original bytes.
         let source: Source
         if let png = pb.data(forType: .png) {
             source = .png(png)
-        } else if let tiff = pb.data(forType: .tiff)
-            ?? (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first?.tiffRepresentation
+        } else if let type = pb.types?.first(where: { NSImage.imageTypes.contains($0.rawValue) }),
+            let data = pb.data(forType: type)
         {
-            source = .tiff(tiff)
+            source = .image(data)
         } else {
             return nil
         }
@@ -671,11 +671,11 @@ struct PastedImage: Sendable {
         return PastedImage(source: source, name: String(localized: "Pasted image \(f.string(from: .now)).png"))
     }
 
-    /// Of the bytes in hand, for a tile until the upload answers; a TIFF's before it becomes a PNG.
+    /// Of the bytes in hand, for a tile until the upload answers; the original image's before it becomes a PNG.
     var size: Int {
         switch source {
         case .file(let url): (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        case .png(let data), .tiff(let data): data.count
+        case .png(let data), .image(let data): data.count
         }
     }
 
@@ -688,8 +688,11 @@ struct PastedImage: Sendable {
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 return try Data(contentsOf: url)
             case .png(let data): return data
-            case .tiff(let data):
-                guard let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+            case .image(let data):
+                let bitmap =
+                    NSBitmapImageRep(data: data)
+                    ?? NSImage(data: data)?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }
+                guard let png = bitmap?.representation(using: .png, properties: [:])
                 else { throw CocoaError(.fileReadCorruptFile) }
                 return png
             }

@@ -154,6 +154,68 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(#""parentId":"9""#) } })
     }
 
+    func testRefusedReplyAfterCloseKeepsItsParentOnDisk() async throws {
+        let w = try await open()
+        try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply("9")
+        try await Task.sleep(for: .milliseconds(350))
+        let editor = try XCTUnwrap(editors(w).last)
+        XCTAssertTrue(w.firstResponder === editor)
+        editor.insertText("Reply", replacementRange: editor.selectedRange())
+        // The Reply button becomes enabled in the next update, before the next key event.
+        try await Task.sleep(for: .milliseconds(100))
+        try await refuseAfterClose(w, text: "Reply") {
+            XCTAssertTrue(try press("\r", 36, .command, in: w))
+        } saved: {
+            $0.replies?["9"]?.text
+        }
+    }
+
+    func testRefusedTitleAfterCloseGoesToDisk() async throws {
+        let w = try await open()
+        try XCTUnwrap(session.keyIssue?.actions).perform(.editSummary)
+        try await Task.sleep(for: .milliseconds(400))
+        let editor = try XCTUnwrap(w.firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isFieldEditor)
+        editor.selectAll(nil)
+        editor.insertText("New title", replacementRange: editor.selectedRange())
+        try await refuseAfterClose(w, text: "New title") {
+            editor.insertNewline(nil)
+        } saved: {
+            $0.summary
+        }
+    }
+
+    private func refuseAfterClose(
+        _ w: NSWindow, text: String, send: () throws -> Void,
+        saved: (IssueDraft) -> String?
+    ) async throws {
+        PartsStub.refuses.withLock { $0 = true }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        _ = state.writes.enqueue([target.key]) { for await _ in gate {} }
+        try send()
+        for _ in 0..<20 where !state.writes.hasEdits(target.key) { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(state.writes.hasEdits(target.key))
+        w.close()
+        XCTAssertTrue(PartsStub.writes.withLock { $0.isEmpty })
+        release.finish()
+        for _ in 0..<40 where !NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let front = try XCTUnwrap(NSApp.windows.first { $0.attachedSheet != nil })
+        front.endSheet(try XCTUnwrap(front.attachedSheet))
+        XCTAssertFalse(w.isVisible)
+        XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(text) } })
+        func restored() -> String? {
+            guard let data = UserDefaults.standard.data(forKey: "issueDrafts"),
+                let drafts = try? JSONDecoder().decode([IssueTarget: IssueDraft].self, from: data)
+            else { return nil }
+            return drafts[target].flatMap(saved)
+        }
+        for _ in 0..<40 where restored() != text { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(restored(), text)
+    }
+
     func testRefusedReplyStaysWithItsParentWhileWritingAnother() async throws {
         PartsStub.refuses.withLock { $0 = true }
         let w = try await open(twoThreads: true)

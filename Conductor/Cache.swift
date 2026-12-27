@@ -23,12 +23,18 @@ enum DiskCache {
 
     /// An account given a new site (a Server that moved host) takes its copies along; nothing on the same host. What
     /// sits at the new site is a removed account's leftover, as no two accounts share a site and user.
-    static func move(_ old: Account, to new: Account) {
+    @MainActor static func move(_ old: Account, to new: Account) async {
         let from = folder(old)
         let to = folder(new)
         guard from != to else { return }
-        try? FileManager.default.removeItem(at: to)
-        try? FileManager.default.moveItem(at: from, to: to)
+        // Earlier saves to the old site must finish before the move, or they recreate its folder.
+        await withCheckedContinuation { done in
+            queue.async {
+                try? FileManager.default.removeItem(at: to)
+                try? FileManager.default.moveItem(at: from, to: to)
+                done.resume()
+            }
+        }
     }
 
     private static func safe(_ s: String) -> String {

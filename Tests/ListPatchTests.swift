@@ -217,7 +217,7 @@ extension ListPatchTests {
                 bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 3, bitsPerSample: 8, samplesPerPixel: 4,
                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let tiff = try XCTUnwrap(bitmap.tiffRepresentation)
-        let png = try await PastedImage(source: .tiff(tiff), name: "test.png").bytes()
+        let png = try await PastedImage(source: .image(tiff), name: "test.png").bytes()
         XCTAssertTrue(png.starts(with: [137, 80, 78, 71]))
         let pass = try await PastedImage(source: .png(png), name: "test.png").bytes()
         XCTAssertEqual(pass, png)

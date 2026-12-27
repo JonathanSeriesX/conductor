@@ -1273,7 +1273,92 @@ final class LocalizationTests: XCTestCase {
     }
 }
 
+/// Observe the four ways the client sends a request, including the HEAD that names a Cloud file.
+private final class CookieProbe: URLProtocol, @unchecked Sendable {
+    static let requests = Mutex<[URLRequest]>([])
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "cookies.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        Self.requests.withLock { $0.append(request) }
+        let issue = """
+            {"id":"1","key":"QA-1","fields":{"summary":"File","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},
+            "issuetype":{"id":"1","name":"Task"},"description":{"type":"doc","version":1,"content":[{"type":"mediaGroup",
+            "content":[{"type":"media","attrs":{"type":"file","id":"a1","collection":""}}]}]},
+            "attachment":[{"id":"1","filename":"a","size":1,"content":"https://cookies.atlassian.net/file",
+            "created":"2026-10-05T09:56:55.551+0300"}]}}
+            """
+        client?.urlProtocol(
+            self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((request.url?.lastPathComponent == "QA-1" ? issue : "[]").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+final class JiraRequestTests: XCTestCase {
+    func testJiraRequestsIgnoreCookies() async throws {
+        let url = URL(string: "https://cookies.atlassian.net")!
+        let jira = JiraClient(account: Account(site: url, email: "e", token: "t"))
+        CookieProbe.requests.withLock { $0 = [] }
+        URLProtocol.registerClass(CookieProbe.self)
+        defer { URLProtocol.unregisterClass(CookieProbe.self) }
+        _ = try await jira.cloneSource("QA-1")
+        _ = try await jira.data(for: url.appending(path: "avatar"))
+        _ = try await jira.uploadAttachment("QA-1", data: Data([1]), filename: "a")
+        let requests = CookieProbe.requests.withLock { $0 }
+        XCTAssertEqual(
+            requests.map { ($0.httpMethod ?? "") + " " + ($0.url?.lastPathComponent ?? "") },
+            ["GET QA-1", "HEAD file", "GET avatar", "POST attachments"])
+        for request in requests {
+            XCTAssertFalse(request.httpShouldHandleCookies)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+        }
+    }
+}
+
 final class CacheTests: XCTestCase {
+    func testAccountMoveTakesQueuedWritesAlong() async throws {
+        let email = UUID().uuidString
+        let old = Account(site: URL(string: "https://old.test")!, email: email, token: "")
+        let new = Account(site: URL(string: "https://new.test")!, email: email, token: "")
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "Conductor/cache")
+        let from = root.appending(path: "old.test|\(email)")
+        let to = root.appending(path: "new.test|\(email)")
+        defer {
+            try? FileManager.default.removeItem(at: from)
+            try? FileManager.default.removeItem(at: to)
+        }
+        DiskCache.save("stale", account: new, name: "before")
+        for i in 0..<10 { DiskCache.saveAsync(i, account: old, name: "value") }
+        await DiskCache.move(old, to: new)
+        await DiskCache.drained()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: from.path))
+        XCTAssertEqual(DiskCache.load(Int.self, account: new, name: "value"), 9)
+        XCTAssertNil(DiskCache.load(String.self, account: new, name: "before"))
+    }
+
+    @MainActor func testPasteSnapshotsOriginalJPEGBeforeConverting() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 6, bitsPerSample: 8, samplesPerPixel: 3,
+                hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+        XCTAssertTrue(board.setData(jpeg, forType: NSPasteboard.PasteboardType("public.jpeg")))
+        let paste = try XCTUnwrap(PastedImage.read(from: board))
+        guard case .image(let data) = paste.source else { return XCTFail("Already converted on paste") }
+        XCTAssertEqual(data, jpeg)
+        board.setString("Caption", forType: .string)
+        XCTAssertNil(PastedImage.read(from: board))
+        board.clearContents()
+        let png = try await paste.bytes()
+        XCTAssertTrue(png.starts(with: [137, 80, 78, 71]))
+        XCTAssertEqual(NSBitmapImageRep(data: png)?.pixelsWide, 8)
+    }
+
     func testCachedIconsIncludeBothDisplayScales() throws {
         let svg =
             #"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#

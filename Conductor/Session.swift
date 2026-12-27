@@ -97,13 +97,23 @@ struct IssueTarget: Hashable, Codable, Sendable {
             }
         }
         let apply = patch(change)
-        let finish = stage(issue, [AnyHashable(list), AnyHashable(id)], apply) { source in
-            let at = source[keyPath: list]?.firstIndex { $0.id == id }
-            let was = at.flatMap { source[keyPath: list]?[$0] }
+        // A second deletion sees a shorter list. Recover the order before the pending edits, and remember
+        // neighbours instead of offsets: any subset may be refused, in any order.
+        var original = issue
+        if let edits = pending[issue.key] {
+            for edit in edits.values { edit.confirmed(&original) }
+        }
+        let finish = stage(original, [AnyHashable(list), AnyHashable(id)], apply) { source in
+            let items = source[keyPath: list] ?? []
+            let was = items.first { $0.id == id }
+            let before = was == nil ? [] : Set(items.prefix { $0.id != id }.map(\.id))
             return patch { all in
-                let now = all.firstIndex { $0.id == id }
-                if let now { all.remove(at: now) }
-                if let was { all.insert(was, at: min(now ?? at ?? 0, all.count)) }
+                if let now = all.firstIndex(where: { $0.id == id }) {
+                    if let was { all[now] = was } else { all.remove(at: now) }
+                } else if let was {
+                    let previous = all.lastIndex { before.contains($0.id) }
+                    all.insert(was, at: previous.map { $0 + 1 } ?? 0)
+                }
             }
         }
         return (apply, finish)
@@ -1051,11 +1061,11 @@ final class Session {
         if let twin = stored.first(where: { $0.isTwin(of: account) }) { account.id = twin.id }
         let st = state(account.id) ?? AccountState(account: account)
         let previous = st.client.account
-        DiskCache.move(previous, to: account)
         st.client.account = account
+        await DiskCache.move(previous, to: account)
         do { try await st.load() } catch {
             st.client.account = previous
-            DiskCache.move(account, to: previous)
+            await DiskCache.move(account, to: previous)
             throw error
         }
         if let i = stored.firstIndex(where: { $0.id == account.id }) {

@@ -350,6 +350,46 @@ extension IssueDetailRaceTests {
         }
     }
 
+    /// Attachments keep Jira's order. Unlike comments, they aren't sorted again by date after an edit.
+    @MainActor func testRefusedRemovalsKeepTheirNeighbours() throws {
+        let ids = ["d", "b", "c", "a"]
+        let files = ids.map {
+            Attachment(
+                id: $0, filename: $0, mimeType: nil, size: 1, content: URL(filePath: $0),
+                thumbnail: nil, created: .now, author: nil)
+        }
+        let orders = [["d", "b", "c"], ["c", "b", "d"], ["b", "d", "c"]]
+        for remove in orders {
+            for settle in orders {
+                for accepted in [nil, "d", "b", "c"] {
+                    for refresh in [false, true] {
+                        var issue = try XCTUnwrap(store().issue)
+                        issue.fields.attachment = files
+                        let writes = IssueWrites()
+                        var finish: [String: (Bool) -> IssueWrites.Patch?] = [:]
+                        for id in remove {
+                            let edit = writes.stage(issue, \.fields.attachment, id) { $0.removeAll { $0.id == id } }
+                            finish[id] = edit.finish
+                            edit.apply(&issue)
+                        }
+                        XCTAssertEqual(issue.fields.attachment?.map(\.id), ["a"])
+                        if refresh {
+                            issue.fields.attachment = files.reversed()
+                            writes.rebase(issue)
+                            writes.overlay(&issue)
+                        }
+                        for id in settle {
+                            finish[id]?(id == accepted)?(&issue)
+                        }
+                        XCTAssertEqual(
+                            issue.fields.attachment?.map(\.id),
+                            (refresh ? ids.reversed() : ids).filter { $0 != accepted })
+                    }
+                }
+            }
+        }
+    }
+
     /// A list row has no thread, links or files: an edit of one reaches it as nothing, not as an empty list.
     @MainActor func testAnEditToAThreadLeavesARowWithoutOneAlone() throws {
         let writes = IssueWrites()
