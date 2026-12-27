@@ -295,7 +295,7 @@ final class JQLTests: XCTestCase {
     }
 
     /// Search suggestions: the five newest issues in memory by key prefix or summary, a key once across accounts.
-    @MainActor func testSuggestionsAreTheFiveNewestMatches() throws {
+    @MainActor func testSuggestionsAreTheFiveNewestMatches() async throws {
         let site = { (h: String) in
             AccountState(account: Account(site: URL(string: "https://\(h).atlassian.net")!, email: "e", token: "t"))
         }
@@ -316,6 +316,22 @@ final class JQLTests: XCTestCase {
             ["ST-1", "QA-7", "QA-6", "QA-5", "QA-4"])
         XCTAssertEqual(IssueListView.newestKnown(matching: "qa-8", in: [a, b]).map(\.key), ["QA-8"], "a key prefix")
         XCTAssertEqual(IssueListView.newestKnown(matching: "nothing", in: [a, b]).map(\.key), [])
+
+        // The middle site's old match still claims its key after five newer hits. Its
+        // nonmatch leaves the last site's issue with the same key eligible.
+        let c = site("c")
+        try put("QA-9", "Login", 1, b)
+        try put("QA-10", "Other", 2, b)
+        try put("QA-9", "Login", 59, c)
+        try put("QA-10", "Login", 58, c)
+        XCTAssertEqual(
+            IssueListView.newestKnown(matching: "login", in: [a, b, c]).map(\.key),
+            ["QA-10", "ST-1", "QA-7", "QA-6", "QA-5"])
+
+        let scan = Task { IssueListView.newestKnown(matching: "login", in: [a, b, c]) }
+        scan.cancel()
+        let superseded = await scan.value
+        XCTAssertTrue(superseded.isEmpty)
     }
 
     /// Jira puts undated issues first under "duedate DESC"; the list puts them last whichever way it sorts.

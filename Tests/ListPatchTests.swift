@@ -340,6 +340,29 @@ extension ListPatchTests {
 }
 
 extension ListPatchTests {
+    /// A search edit sends the same rows back to the table. They keep AppKit's layout schedule.
+    /// A real change still needs to draw before the frame that brings it.
+    @MainActor func testUnchangedCellsDoNotForceLayoutButChangedCellsStillDo() throws {
+        let session = Session(accounts: [])
+        let row = IssueTableRow()
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 400, height: 56), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = row
+        let caption = TableCell(content: .caption, separator: false, session: session)
+        row.show(caption, id: "caption")
+        let host = try XCTUnwrap(
+            row.subviews.flatMap(\.subviews).first { $0.nextResponder is NSHostingController<TableCell> })
+        host.needsLayout = true
+        row.show(caption, id: "caption")
+        XCTAssertTrue(host.needsLayout)
+        row.show(TableCell(content: .spinner, separator: false, session: session), id: "spinner")
+        XCTAssertEqual(row.rowID, "spinner")
+        XCTAssertFalse(host.needsLayout)
+    }
+
     /// Closing a table before its first display-link tick must release the coordinator.
     @MainActor func testClosingAnIssueListStopsItsBackgroundMeasurements() {
         weak var owner: IssueTable.Coordinator?

@@ -217,7 +217,10 @@ final class IssueTableRow: NSTableRowView {
     func show(_ cell: TableCell, id: String) {
         rowID = id
         if let host {
-            if host.rootView != cell { host.rootView = cell }
+            // A search edit sends every visible row back here. Only changed content needs
+            // layout now. A resize or a move into the window has its own pass below.
+            guard host.rootView != cell else { return }
+            host.rootView = cell
         } else {
             let h = NSHostingController(rootView: cell)
             h.sizingOptions = []

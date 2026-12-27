@@ -1931,13 +1931,17 @@ struct IssueListView: View {
     nonisolated static func newestKnown(matching needle: String, in peeks: [[String: Issue]]) -> [Issue] {
         let key = needle.uppercased()
         var (seen, top) = (Set<String>(), [Issue]())
-        for peek in peeks {
-            // Matched before it is counted as seen: one site's QA-14 that did not match hid the other site's that did.
-            for i in peek.values
-            where (i.key.hasPrefix(key) || i.fields.summary.localizedCaseInsensitiveContains(needle))
-                && seen.insert(i.key).inserted
-            {
+        for (index, peek) in peeks.enumerated() {
+            let last = index == peeks.count - 1
+            for i in peek.values {
+                guard !Task.isCancelled else { return [] }
                 let updated = i.fields.updated ?? .distantPast
+                // An older match cannot displace the fifth. Earlier sites still need to claim its
+                // key, or a duplicate on the next site could take its place.
+                if last, top.count == 5, updated <= (top[4].fields.updated ?? .distantPast) { continue }
+                guard i.key.hasPrefix(key) || i.fields.summary.localizedCaseInsensitiveContains(needle),
+                    seen.insert(i.key).inserted
+                else { continue }
                 let at = top.firstIndex { ($0.fields.updated ?? .distantPast) < updated } ?? top.endIndex
                 guard at < 5 else { continue }
                 top.insert(i, at: at)
@@ -1990,9 +1994,9 @@ struct IssueListView: View {
         // field, and ↩ opens it. Raw JQL gets the field and value help below instead.
         if !filters.isRawJQL {
             let (needle, peeks) = (q.trimmingCharacters(in: .whitespaces), session.states.map(\.peek))
-            let hits = await Task.detached(priority: .userInitiated) {
-                Self.newestKnown(matching: needle, in: peeks)
-            }.value
+            // The next key cancels this scan as well as the suggestions that asked for it.
+            async let scan = Self.newestKnown(matching: needle, in: peeks)
+            let hits = await scan
             guard !Task.isCancelled else { return }
             if !hits.isEmpty {
                 suggestions = hits.map { (display: "\($0.key)  \($0.fields.summary)", completion: $0.key) }
@@ -2023,6 +2027,7 @@ struct IssueListView: View {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let c = state?.client else { return }
             let values = (try? await c.jqlSuggestions(field: field, value: partial)) ?? []
+            guard !Task.isCancelled else { return }
             let prefix = String(m.1) + field + " " + String(m.3) + " "
             suggestions = values.prefix(8).map {
                 (
