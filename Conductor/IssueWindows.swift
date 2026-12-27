@@ -6,7 +6,12 @@ import SwiftUI
 /// it out of sight, so it comes up with its page in its first frame.
 @MainActor enum IssueWindows {
     /// The windows are its own: another one's go with it (each unit test has one).
-    static weak var session: Session? { didSet { if session !== oldValue { all = [] } } }
+    static weak var session: Session? {
+        didSet {
+            _ = observeTyping
+            if session !== oldValue { all = [] }
+        }
+    }
     /// Open windows and at most one spare, the oldest first.
     fileprivate static var all: [IssueWindowController] = []
 
@@ -65,6 +70,20 @@ import SwiftUI
         return c
     }
 
+    // Edits delivered straight to a text view need not reset the system's input timer.
+    // Preparing a window in the middle of those edits blocked the next key for 70 ms.
+    private static var lastEdit = -Double.infinity
+    private static let observeTyping = NotificationCenter.default.addObserver(
+        forName: NSText.didChangeNotification, object: nil, queue: .main
+    ) { _ in MainActor.assumeIsolated { lastEdit = CACurrentMediaTime() } }
+
+    static var idleTime: TimeInterval {
+        let any = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
+        return min(
+            CACurrentMediaTime() - lastEdit,
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any))
+    }
+
     private static var making: Task<Void, Never>?
 
     /// Has a window ready for the next issue. Making one takes the main thread some 200 ms, so it waits until the user
@@ -73,8 +92,7 @@ import SwiftUI
         guard making == nil, all.allSatisfy(\.isOpen) else { return }
         making = Task {
             defer { making = nil }
-            let any = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
-            while CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) < 2 {
+            while idleTime < 2 {
                 try? await Task.sleep(for: .seconds(1))
             }
             // Its toolbar and glass, that is: a page to warm up with cost 500 ms when it was a long one.
@@ -98,12 +116,11 @@ import SwiftUI
             // While moving through the list, a pause between rows can look like idle time.
             // Wait for the selection to settle before laying out a second copy of the page.
             if stepping { try? await Task.sleep(for: .seconds(2)) }
-            let any = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
             // For 20 s: its page is whole a moment after it is picked, and a draft typed meanwhile goes in too.
             for _ in 0..<80 {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, controller(for: target) == nil else { return }
-                if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) >= 1 {
+                if idleTime >= 1 {
                     _ = all.first { !$0.isOpen }?.prepare(target)
                 }
             }

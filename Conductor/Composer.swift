@@ -320,20 +320,16 @@ struct Composer: View {
         Int(max(maxHeight, 0) / 10) + 1
     }
 
-    /// The text the hidden sizing `Text` lays out. Past `maxHeight` the box stops growing, so a long text is cut after
-    /// enough lines to reach that height (each at least 10 pt in the body font): laying out all of a 31 000-character
-    /// description on every keystroke only to cap its height (CON-315). A text with too few line breaks is kept whole,
-    /// as its wrapped height depends on the width.
-    nonisolated static func sizingText(_ text: String, maxHeight: CGFloat) -> String {
-        let lines = sizingLines(maxHeight)
+    /// Enough explicit line breaks to fill the box even before wrapping. Once full, the hidden Text
+    /// can be blank. Laying out even the first 43 paragraphs slowed undo in a long description (CON-315).
+    nonisolated static func fillsBox(_ text: String, maxHeight: CGFloat) -> Bool {
         let bytes = text.utf8
         var start = bytes.startIndex
-        for _ in 0..<lines {
-            guard let end = bytes[start...].firstIndex(of: 0x0A) else { return text }
+        for _ in 0..<sizingLines(maxHeight) {
+            guard let end = bytes[start...].firstIndex(of: 0x0A) else { return false }
             start = bytes.index(after: end)
         }
-        // After a line feed is always a character boundary, including in "\r\n".
-        return String(text[..<start])
+        return true
     }
 
     private var suggestions: some View {
@@ -498,24 +494,41 @@ struct Composer: View {
             })
     }
 
+    /// SwiftUI asks TextKit to lay out the whole document for the editor's size on update.
+    /// When the edit came from the text view itself it already shows the exact bytes, even on Undo.
+    /// Keep that editor through the handover. The owner's own edits still go through TextEditor.
+    private struct Editor: View, @MainActor Equatable {
+        let binding: Binding<String>
+        let update: AnyObject
+        static func == (a: Self, b: Self) -> Bool { a.update === b.update }
+        var body: some View { TextEditor(text: binding).font(.body).scrollContentBackground(.hidden) }
+    }
+
+    private func update(for shown: String) -> AnyObject {
+        guard let tv = textView, !tv.hasMarkedText(),
+            Self.text(of: tv).utf8.elementsEqual(shown.utf8)
+        else { return NSObject() }
+        return typed
+    }
+
     @ViewBuilder private var editor: some View {
         // A TextEditor inside a ScrollView sizes itself unpredictably, which left the bottom of the comment
         // box unreachable. A hidden Text with the same content sets the height; the editor is an overlay,
         // so it never takes part in layout. Past maxHeight the editor scrolls on its own.
         let _ = looks
         let shown = current
-        Text(shown.isEmpty ? " " : Self.sizingText(shown, maxHeight: maxHeight)).font(.body)
+        let full = Self.fillsBox(shown, maxHeight: maxHeight)
+        Text(full || shown.isEmpty ? " " : shown).font(.body)
             .lineLimit(Self.sizingLines(maxHeight))
             .padding(.horizontal, 5).padding(.vertical, 1)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(minHeight: minHeight, maxHeight: maxHeight)
+            .frame(minHeight: full ? maxHeight : minHeight, maxHeight: maxHeight)
             .fixedSize(horizontal: false, vertical: true)  // ignore whatever height the page proposes
             .hidden()
             .overlay {
-                TextEditor(text: editorText)
+                Editor(binding: editorText, update: update(for: shown))
+                    .equatable()
                     .focused(focus ?? $ownFocus)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
             }
             .padding(6)
             .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))

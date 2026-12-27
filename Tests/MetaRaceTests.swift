@@ -766,6 +766,47 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
+    @MainActor func testChangingOwnersWithTheSameTextKeepsTypingAndUndoWithTheNewOwner() throws {
+        let (one, screen) = (Owner("draft"), Screen())
+        defer { screen.window.close() }
+        screen.show(one.composer)
+        let tv = try screen.editor()
+        let undo = try XCTUnwrap(tv.undoManager)
+        let automatic = undo.groupsByEvent
+        undo.groupsByEvent = false
+        defer { undo.groupsByEvent = automatic }
+        // Direct insertions share XCTest's event. Model two separate key presses.
+        func insert(_ text: String) {
+            tv.breakUndoCoalescing()
+            undo.beginUndoGrouping()
+            tv.insertText(text, replacementRange: tv.selectedRange())
+            undo.endUndoGrouping()
+            screen.turn()
+        }
+        insert("1")
+        Composer.handOverTyping()
+        screen.turn()
+        XCTAssertEqual(one.text, "draft1")
+        let two = Owner(one.text)
+        screen.show(two.composer)
+        XCTAssertTrue(try screen.textView() === tv)
+        XCTAssertTrue(screen.window.firstResponder === tv)
+        insert("2")
+        XCTAssertEqual(two.kept, "draft12")
+        Composer.handOverTyping()
+        screen.turn()
+        XCTAssertEqual(two.text, "draft12")
+        undo.undo()
+        screen.turn()
+        XCTAssertEqual(tv.string, "draft1")
+        XCTAssertEqual(two.kept, "draft1")
+        Composer.handOverTyping()
+        XCTAssertEqual(two.text, "draft1")
+        XCTAssertEqual(one.text, "draft1")
+        XCTAssertEqual(one.kept, "draft1")
+        XCTAssertEqual(one.writes, 1)
+    }
+
     @MainActor func testTheOwnersOwnTextWinsOverWhatWasTyped() throws {
         let (owner, screen) = (Owner("a"), Screen())
         defer { screen.window.close() }
@@ -849,6 +890,33 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertEqual(owner.kept, "")
         XCTAssertEqual(owner.text, "")
         XCTAssertEqual(box.frame.height, 44)
+    }
+
+    @MainActor func testEditingAcrossTheHeightLimitKeepsTheSameEditorAndHistory() throws {
+        let start = String(repeating: "長い\r\n", count: 30)
+        let (owner, screen) = (Owner(start), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer)
+        let tv = try screen.editor()
+        let box = try XCTUnwrap(tv.enclosingScrollView)
+        XCTAssertEqual(box.frame.height, 260)
+        tv.selectAll(nil)
+        tv.insertText("short", replacementRange: tv.selectedRange())
+        screen.turn()
+        XCTAssertTrue(try screen.textView() === tv)
+        XCTAssertEqual(box.frame.height, 44)
+        XCTAssertEqual(owner.kept, "short")
+        tv.undoManager?.undo()
+        screen.turn()
+        XCTAssertTrue(try screen.textView() === tv)
+        XCTAssertEqual(box.frame.height, 260)
+        XCTAssertEqual(tv.string, start)
+        XCTAssertEqual(owner.kept, start)
+        tv.undoManager?.redo()
+        screen.turn()
+        XCTAssertEqual(box.frame.height, 44)
+        Composer.handOverTyping()
+        XCTAssertEqual(owner.text, "short")
     }
 
     @MainActor func testUndoRestoresTheDraftsExactUnicode() throws {
@@ -1063,26 +1131,14 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertEqual(Composer.mentionQuery(before: text[..<caret], known: [String]()), "Ann")
     }
 
-    func testTheSizingTextKeepsAShortOrUnbrokenTextWhole() {
-        XCTAssertEqual(Composer.sizingText("", maxHeight: 420), "")
-        XCTAssertEqual(Composer.sizingText("one\ntwo", maxHeight: 420), "one\ntwo")
-        let lines = String(repeating: "line\n", count: 42)  // 42 breaks: the cut needs 43 for 420 pt
-        XCTAssertEqual(Composer.sizingText(lines, maxHeight: 420), lines)
-        let unbroken = String(repeating: "word ", count: 7_000)
-        XCTAssertEqual(Composer.sizingText(unbroken, maxHeight: 420), unbroken)
-    }
-
-    func testTheSizingTextOfALongTextReachesPastTheMaxHeight() {
-        let text = String(repeating: "Paragraph café 🙂\r\n\n", count: 1_800)  // over 31 000 characters
+    func testOnlyEnoughExplicitLinesCanSkipMeasuringTheWrappedText() {
+        XCTAssertFalse(Composer.fillsBox("", maxHeight: 420))
+        XCTAssertFalse(Composer.fillsBox(String(repeating: "word ", count: 7_000), maxHeight: 420))
         for maxHeight: CGFloat in [260, 420] {
-            let cut = Composer.sizingText(text, maxHeight: maxHeight)
-            XCTAssertTrue(text.hasPrefix(cut))
-            XCTAssertLessThan(cut.count, 1_000)
-            // Each line at least 10 pt high: more than maxHeight in all.
-            let lines = cut.utf8.filter { $0 == 0x0A }.count
-            XCTAssertGreaterThan(CGFloat(lines) * 10, maxHeight)
-            // Ends on a line feed, never half a "\r\n" (whose lone "\r" would fail hasPrefix above).
-            XCTAssertEqual(cut.utf8.last, 0x0A)
+            let lines = String(repeating: "Paragraph café 🙂\r\n", count: Int(maxHeight / 10))
+            XCTAssertFalse(Composer.fillsBox(lines, maxHeight: maxHeight))
+            XCTAssertTrue(Composer.fillsBox(lines + "\n", maxHeight: maxHeight))
+            XCTAssertTrue(Composer.fillsBox(String(repeating: lines, count: 50), maxHeight: maxHeight))
         }
     }
 }

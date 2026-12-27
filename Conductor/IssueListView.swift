@@ -1316,65 +1316,11 @@ struct IssueListView: View {
             // A turn later: the main window drops the selection when the account changes, and this lands after it.
             DispatchQueue.main.async { openKey() }
         }
-        .toolbar(id: "list") {
-            ToolbarItem(id: "title") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
-                    HStack(spacing: 4) {
-                        ListCount(store: store)
-                        Menu {
-                            SortMenuItems(sort: $filters.sort)
-                        } label: {
-                            HStack(spacing: 2) {
-                                Text("sorted by \(filters.sort.field.headerTitle)")
-                                Image(systemName: filters.sort.descending ? "arrow.down" : "arrow.up")
-                                    .font(.caption2.weight(.bold))
-                            }
-                        }
-                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                        .help("Sort order")
-                    }
-                    .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: true, vertical: false)  // never "47 issue…": the toolbar fits around it
-                .padding(.leading, 14)
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.size.width
-                } action: {
-                    // Only what moves the column's minimum: each write runs the whole window's body again.
-                    if max(420, $0 + 150) != max(420, titleWidth + 150) { titleWidth = $0 }
-                }
-            }
-            .glassTitle()
-            ToolbarItem(id: "new") {
-                Button {
-                    session.createIssueRequested = true
-                } label: {
-                    Label("New Issue", systemImage: "square.and.pencil")
-                }
-                .help("New issue (⌘N)")
-            }
-            ToolbarItem(id: "board") {
-                if let b = boardTarget {
-                    Button {
-                        openWindow(id: "board", value: b)
-                    } label: {
-                        Label("Board", systemImage: "rectangle.split.3x1")
-                    }
-                    .help("Open the project board (⇧⌘B)")
-                }
-            }
-            ToolbarItem(id: "saveFilter") {
-                Button {
-                    filterName = ""
-                    savingFilter = true
-                } label: {
-                    Label("Save Filter", systemImage: "bookmark")
-                }
-                .help("Keep these filters and search in the sidebar (⌘S)")
-                .disabled(!canSave)
-            }
-        }
+        .modifier(
+            ListToolbar(
+                store: store, title: title, boardTarget: boardTarget, canSave: canSave,
+                titleWidth: $titleWidth, sort: $filters.sort, filterName: $filterName, savingFilter: $savingFilter)
+        )
         .alert("Save Filter", isPresented: $savingFilter) {
             TextField("Filter name", text: $filterName)
             Button("Save") {
@@ -1411,7 +1357,7 @@ struct IssueListView: View {
             // the preview went on saying "Can't find" over the list the search gave back (CON-268). A key it found is
             // a row and stays, as an issue picked before the search does (see `RootView`'s onChange of the filters).
             let key = old.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if old.text != new.text { searchFolds.removeAll() }
+            if old.text != new.text, !searchFolds.isEmpty { searchFolds.removeAll() }
             if old.isKey, new.text.isEmpty, !selection.isEmpty, selection.allSatisfy({ $0.key == key }),
                 !store.rows.contains(where: { selection.contains($0.target) })
             {
@@ -2099,6 +2045,82 @@ struct IssueListView: View {
             .filter { $0.value.lowercased().hasPrefix(word) }
             .prefix(8)
             .map { ($0.displayName, head + $0.value + " ") }
+    }
+}
+
+/// Keep the toolbar items intact while the search text changes but their titles and actions do not.
+private struct ListToolbar: ViewModifier {
+    let store: IssueListStore
+    let title: String
+    let boardTarget: BoardTarget?
+    let canSave: Bool
+    @Binding var titleWidth: CGFloat
+    @Binding var sort: ListFilters.Sort
+    @Binding var filterName: String
+    @Binding var savingFilter: Bool
+    @Environment(Session.self) private var session
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.toolbar(id: "list") {
+            ToolbarItem(id: "title") {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    HStack(spacing: 4) {
+                        ListCount(store: store)
+                        Menu {
+                            SortMenuItems(sort: $sort)
+                        } label: {
+                            HStack(spacing: 2) {
+                                Text("sorted by \(sort.field.headerTitle)")
+                                Image(systemName: sort.descending ? "arrow.down" : "arrow.up")
+                                    .font(.caption2.weight(.bold))
+                            }
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .help("Sort order")
+                    }
+                    .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: true, vertical: false)  // never "47 issue…": the toolbar fits around it
+                .padding(.leading, 14)
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.width
+                } action: {
+                    // Only what moves the column's minimum: each write runs the whole window's body again.
+                    if max(420, $0 + 150) != max(420, titleWidth + 150) { titleWidth = $0 }
+                }
+            }
+            .glassTitle()
+            ToolbarItem(id: "new") {
+                Button {
+                    session.createIssueRequested = true
+                } label: {
+                    Label("New Issue", systemImage: "square.and.pencil")
+                }
+                .help("New issue (⌘N)")
+            }
+            ToolbarItem(id: "board") {
+                if let b = boardTarget {
+                    Button {
+                        openWindow(id: "board", value: b)
+                    } label: {
+                        Label("Board", systemImage: "rectangle.split.3x1")
+                    }
+                    .help("Open the project board (⇧⌘B)")
+                }
+            }
+            ToolbarItem(id: "saveFilter") {
+                Button {
+                    filterName = ""
+                    savingFilter = true
+                } label: {
+                    Label("Save Filter", systemImage: "bookmark")
+                }
+                .help("Keep these filters and search in the sidebar (⌘S)")
+                .disabled(!canSave)
+            }
+        }
     }
 }
 

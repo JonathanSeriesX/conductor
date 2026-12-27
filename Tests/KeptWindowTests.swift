@@ -69,6 +69,13 @@ private struct Switched: View {
         UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
     }
 
+    func testTextEditsPostponePreparingTheSpareWindow() {
+        let editor = NSTextView()
+        editor.insertText("a", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(editor.string, "a")
+        XCTAssertLessThan(IssueWindows.idleTime, 0.25)
+    }
+
     /// An issue whose page was shown lately, as by the preview.
     private func shown(_ key: String, at date: Date = .now) async throws -> IssueTarget {
         let f = DateFormatter()
