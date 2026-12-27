@@ -1967,6 +1967,43 @@ final class NestAndBoardColumnTests: XCTestCase {
                     .utf8))
     }
 
+    @MainActor func testEpicOutlineAndStandaloneTasksShareTheirSortAndInset() throws {
+        let state = AccountState(
+            account: Account(site: URL(string: "https://a.atlassian.net")!, email: "e", token: "t"))
+        var epic = try issue("A-1", minute: 5)
+        epic.fields.issuetype.hierarchyLevel = 1
+        func task(_ key: String, _ date: Int) throws -> Issue {
+            var child = try issue(key, parent: "A-1", minute: date)
+            child.fields.issuetype = try issue(key).fields.issuetype
+            return child
+        }
+        let rows = try [
+            issue("A-2", minute: 40), task("A-3", 30), task("A-4", 10), epic,
+            issue("A-5", parent: "A-4", minute: 50), issue("A-6", minute: 1),
+        ].map { ListRow(issue: $0, state: state) }
+        let sort = ListFilters.Sort(field: .updated, descending: true)
+        let visible = DisplayRow.nest(rows, toggled: [], sort: sort)
+        XCTAssertEqual(visible.map(\.row.issue.key), ["A-1", "A-4", "A-3", "A-2", "A-6"])
+        XCTAssertEqual(visible.map(\.depth), [0, 1, 1, 0, 0])
+        XCTAssertEqual(visible.map(\.inset), [0, 1, 1, 1, 1])
+        XCTAssertEqual(visible.map(\.inEpic), [false, true, true, false, false])
+        XCTAssertTrue(visible.allSatisfy { $0.parentCrumb == nil })
+        let open = DisplayRow.nest(rows, toggled: [rows[2].id], sort: sort)
+        XCTAssertEqual(open.map(\.depth), [0, 1, 2, 1, 0, 0])
+        let closed = DisplayRow.nest(rows, toggled: [rows[2].id, rows[3].id], sort: sort)
+        XCTAssertEqual(closed.map(\.row.issue.key), ["A-1", "A-2", "A-6"])
+        let server = DisplayRow.nest(rows, toggled: [], sort: .init(field: .created, descending: true))
+        XCTAssertEqual(server.map(\.row.issue.key), ["A-2", "A-1", "A-3", "A-4", "A-6"])
+        let other = AccountState(
+            account: Account(site: URL(string: "https://b.atlassian.net")!, email: "e", token: "t"))
+        let partial = [rows[1], ListRow(issue: epic, state: other)]
+        let before = DisplayRow.nest(partial, toggled: [], sort: sort)
+        XCTAssertEqual(before.first?.parentCrumb?.key, "A-1")
+        let after = DisplayRow.nest(partial + [rows[3]], toggled: [], sort: sort)
+        XCTAssertEqual(after.map(\.id), [rows[3].id, rows[1].id, partial[1].id])
+        XCTAssertNil(after[1].parentCrumb)
+    }
+
     @MainActor func testSubtasksFoldUnderAParentInTheListAndCarryItUpTheUpdatedOrder() throws {
         let state = AccountState(
             account: Account(site: URL(string: "https://a.atlassian.net")!, email: "e", token: "t"))
@@ -1976,22 +2013,22 @@ final class NestAndBoardColumnTests: XCTestCase {
             issue("A-4", parent: "A-9", minute: 20),
         ].map { ListRow(issue: $0, state: state) }
         let byUpdate = ListFilters.Sort(field: .updated, descending: true)
-        let folded = DisplayRow.nest(rows, expanded: [], sort: byUpdate)
+        let folded = DisplayRow.nest(rows, toggled: [], sort: byUpdate)
         XCTAssertEqual(folded.map(\.row.issue.key), ["A-2", "A-1", "A-4"], "A-2 moves up with its subtask")
         XCTAssertEqual(folded.map(\.depth), [0, 0, 0])
         XCTAssertEqual(folded.first?.children.map(\.issue.key), ["A-3"])
-        let open = DisplayRow.nest(rows, expanded: ["\(state.id)|A-2"], sort: byUpdate)
+        let open = DisplayRow.nest(rows, toggled: ["\(state.id)|A-2"], sort: byUpdate)
         XCTAssertEqual(open.map(\.row.issue.key), ["A-2", "A-3", "A-1", "A-4"])
         XCTAssertEqual(open.map(\.depth), [0, 1, 0, 0])
         let byCreated = ListFilters.Sort(field: .created, descending: true)
         XCTAssertEqual(
-            DisplayRow.nest(rows, expanded: [], sort: byCreated).map(\.row.issue.key), ["A-1", "A-2", "A-4"],
+            DisplayRow.nest(rows, toggled: [], sort: byCreated).map(\.row.issue.key), ["A-1", "A-2", "A-4"],
             "any other order is the server's")
         // A-4, marked done while selected, stays greyed where it was though its fresh copy was touched last.
         let done = rows.dropLast() + [ListRow(issue: try issue("A-4", parent: "A-9", minute: 59), state: state)]
-        XCTAssertEqual(DisplayRow.nest(Array(done), expanded: [], sort: byUpdate).first?.row.issue.key, "A-4")
+        XCTAssertEqual(DisplayRow.nest(Array(done), toggled: [], sort: byUpdate).first?.row.issue.key, "A-4")
         XCTAssertEqual(
-            DisplayRow.nest(Array(done), expanded: [], sort: byUpdate, stale: ["\(state.id)|A-4"]).map(\.row.issue.key),
+            DisplayRow.nest(Array(done), toggled: [], sort: byUpdate, stale: ["\(state.id)|A-4"]).map(\.row.issue.key),
             ["A-2", "A-1", "A-4"], "a greyed row keeps its place")
     }
 
@@ -2010,7 +2047,7 @@ final class NestAndBoardColumnTests: XCTestCase {
         ]
         for descending in [true, false] {
             XCTAssertEqual(
-                DisplayRow.nest(rows, expanded: [], sort: .init(field: .updated, descending: descending))
+                DisplayRow.nest(rows, toggled: [], sort: .init(field: .updated, descending: descending))
                     .map(\.row.issue.key),
                 descending
                     ? ["KAN-883", "KAN-879", "KAN-88", "KAN-9", "KAN-2", "KAN-1"]
@@ -2275,11 +2312,11 @@ final class IssueTableTests: XCTestCase {
         }
         let rows = [try row("A-2", 20), try row("A-3", 20), try row("A-1", 10), try row("A-4", 30, parent: "A-1")]
         let sort = ListFilters.Sort(field: .updated, descending: true)
-        let nested = DisplayRow.nest(rows, expanded: [], sort: sort)
+        let nested = DisplayRow.nest(rows, toggled: [], sort: sort)
         XCTAssertEqual(nested.map(\.row.issue.key), ["A-1", "A-2", "A-3"])
         XCTAssertEqual(nested.first?.children.map(\.issue.key), ["A-4"])
         XCTAssertEqual(
-            DisplayRow.nest(rows, expanded: ["\(st.id)|A-1"], sort: sort).map(\.row.issue.key),
+            DisplayRow.nest(rows, toggled: ["\(st.id)|A-1"], sort: sort).map(\.row.issue.key),
             ["A-1", "A-4", "A-2", "A-3"])
     }
 }
@@ -2568,7 +2605,7 @@ final class SearchLagTests: XCTestCase {
         state.writes.committed(target.key, id: "55")
         var places: [Int?] = []
         func look() {
-            let place = store.displayRows(expanded: []).firstIndex { $0.row.target == target }
+            let place = store.displayRows(toggled: []).firstIndex { $0.row.target == target }
             if places.last != .some(place) { places.append(place) }
         }
         look()

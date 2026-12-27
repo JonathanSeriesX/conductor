@@ -15,62 +15,79 @@ final class ListRow: Identifiable, Sendable {
     var target: IssueTarget { IssueTarget(accountID: state.id, key: issue.key) }
 }
 
-/// A row as the list draws it. A parent folds the subtasks that sit in the same list under itself;
-/// a subtask whose parent is elsewhere stays at the top level with a crumb naming the parent.
+/// Logical depth controls navigation. In a mixed list a standalone task starts at the same
+/// inset as an epic's child, but has no parent to jump to or guide connecting it to the row above.
 struct DisplayRow: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row === rhs.row && lhs.depth == rhs.depth && lhs.children.elementsEqual(rhs.children, by: { $0 === $1 })
+        lhs.row === rhs.row && lhs.depth == rhs.depth && lhs.inset == rhs.inset && lhs.inEpic == rhs.inEpic
+            && lhs.children.elementsEqual(rhs.children, by: { $0 === $1 })
     }
 
     let row: ListRow
     var children: [ListRow] = []
     var depth = 0
+    var inset = 0
+    var inEpic = false
     var id: String { row.id }
-    var parentCrumb: IssueRef? {
-        depth == 0 && row.issue.fields.issuetype.isSubtask ? row.issue.fields.parent : nil
-    }
+    var parentCrumb: IssueRef? { depth == 0 ? row.issue.fields.parent : nil }
 
-    /// `expanded` holds the ids of parents whose subtasks are shown; `stale`, those of the greyed rows (see
-    /// `IssueListStore.stale`).
+    /// The set records departures from the defaults. Epics start open, subtasks folded.
+    func isOpen(_ toggled: Set<String>) -> Bool { row.issue.isEpic != toggled.contains(id) }
+
     static func nest(
-        _ rows: [ListRow], expanded: Set<String>, sort: ListFilters.Sort, stale: Set<String> = []
+        _ rows: [ListRow], toggled: Set<String>, sort: ListFilters.Sort, stale: Set<String> = []
     ) -> [DisplayRow] {
-        let present = Set(rows.map(\.id))
+        let present = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var children: [String: [ListRow]] = [:]
         var top: [ListRow] = []
+        func level(_ row: ListRow) -> Int {
+            let type = row.issue.fields.issuetype
+            return type.isSubtask ? -1 : type.hierarchyLevel ?? 0
+        }
         for r in rows {
-            if r.issue.fields.issuetype.isSubtask, let p = r.issue.fields.parent?.key,
-                present.contains("\(r.state.id)|\(p)")
+            // Require a higher level even with stale cache data: no self links or cycles.
+            if let key = r.issue.fields.parent?.key, let parent = present["\(r.state.id)|\(key)"],
+                level(parent) > level(r)
             {
-                children["\(r.state.id)|\(p)", default: []].append(r)
+                children[parent.id, default: []].append(r)
             } else {
                 top.append(r)
             }
         }
-        // Sorted by update, a parent whose children were touched more recently moves with them; any other
-        // order is the server's and stays as it came.
-        if sort.field == .updated {
-            // Each row's date worked out once: in the comparison, it cost every comparison a pass over the children.
-            // A greyed row stays where it was, by the date of the row Jira had above it: fetched again (`refetch`), it
-            // carries the date of the edit that took it out of the list, and went to the list's top in one frame,
-            // the rows around it with it.
+
+        // Updated order follows the latest activity in the whole branch, folded or not.
+        // Ties and all other sorts keep Jira's order within each set of siblings.
+        func latest(_ r: ListRow) -> Date {
+            var date = r.issue.fields.updated ?? .distantPast
+            if let kids = children[r.id] {
+                for child in kids where !stale.contains(child.id) { date = max(date, latest(child)) }
+            }
+            return date
+        }
+        func ordered(_ siblings: [ListRow]) -> [ListRow] {
+            guard sort.field == .updated, siblings.count > 1 else { return siblings }
             var above = sort.descending ? Date.distantFuture : .distantPast
-            let dated: [(row: ListRow, date: Date)] = top.map { r in
+            let dated = siblings.map { r -> (row: ListRow, date: Date) in
+                // An edit that took a selected row out of the list must not move it to the top (CON-245).
                 if stale.contains(r.id) { return (r, above) }
                 above = r.issue.fields.updated ?? .distantPast
-                let kids = children[r.id]?.compactMap(\.issue.fields.updated).max() ?? .distantPast
-                return (r, max(above, kids))
+                return (r, latest(r))
             }
-            // Stable: rows that tie keep Jira's order, which the merge keeps too; their ids as text put KAN-88
-            // between KAN-879 and KAN-883 (CON-245).
-            let descending = sort.descending
-            top = dated.sorted { descending ? $0.date > $1.date : $0.date < $1.date }.map(\.row)
+            return dated.sorted { sort.descending ? $0.date > $1.date : $0.date < $1.date }.map(\.row)
         }
+        let mixed = top.contains { $0.issue.isEpic }
         var out: [DisplayRow] = []
-        for r in top {
-            let kids = children[r.id] ?? []
-            out.append(DisplayRow(row: r, children: kids))
-            if expanded.contains(r.id) { out += kids.map { DisplayRow(row: $0, depth: 1) } }
+        out.reserveCapacity(rows.count)
+        func append(_ r: ListRow, depth: Int, inset: Int, inEpic: Bool) {
+            let d = DisplayRow(row: r, children: children[r.id] ?? [], depth: depth, inset: inset, inEpic: inEpic)
+            out.append(d)
+            guard !d.children.isEmpty, d.isOpen(toggled) else { return }
+            for child in ordered(d.children) {
+                append(child, depth: depth + 1, inset: inset + 1, inEpic: inEpic || r.issue.isEpic)
+            }
+        }
+        for r in ordered(top) {
+            append(r, depth: 0, inset: mixed && !r.issue.isEpic ? 1 : 0, inEpic: false)
         }
         return out
     }
@@ -89,14 +106,14 @@ final class IssueListStore {
     var rows: [ListRow] = [] { didSet { nested = nil } }
     /// `DisplayRow.nest` of `rows`, until they, the unfolded parents or the order change: the body, each arrow press
     /// and each fold asked for it again, a pass over every row each time.
-    @ObservationIgnored private var nested: (expanded: Set<String>, sort: ListFilters.Sort, rows: [DisplayRow])?
+    @ObservationIgnored private var nested: (toggled: Set<String>, sort: ListFilters.Sort, rows: [DisplayRow])?
     /// In the order of the list the rows are of (`shown`): from a click on another list to its rows landing, the
     /// chips have its order already, and the rows on screen sorted by it moved for a few frames.
-    func displayRows(expanded: Set<String>) -> [DisplayRow] {
+    func displayRows(toggled: Set<String>) -> [DisplayRow] {
         let (rows, sort) = (rows, shown.sort)  // read either way: the caller redraws when they change
-        if let n = nested, n.expanded == expanded, n.sort == sort { return n.rows }
-        let out = DisplayRow.nest(rows, expanded: expanded, sort: sort, stale: stale)
-        nested = (expanded, sort, out)
+        if let n = nested, n.toggled == toggled, n.sort == sort { return n.rows }
+        let out = DisplayRow.nest(rows, toggled: toggled, sort: sort, stale: stale)
+        nested = (toggled, sort, out)
         return out
     }
     /// Ids of selected rows a reload no longer brings (an edit took them out of the list): they stay where they
@@ -1118,11 +1135,12 @@ struct IssueListView: View {
     @State private var previewFocused = false
     /// A plain press on one row of a multi-selection, and where: the mouse-up narrows the selection to it.
     @State private var pressed: (Int, NSPoint)?
-    /// Parents whose subtasks are unfolded. Per parent, so opening one never shifts the rows above it.
-    @State private var expanded: Set<String> = []
+    @State private var folds: Set<String> = []
+    @State private var searchFolds: Set<String> = []
+    private var toggled: Binding<Set<String>> { store.shown.text.isEmpty ? $folds : $searchFolds }
     /// The chip strip's height: the rows start under it, and scroll under it.
     @State private var chipsHeight: CGFloat = 0
-    private var displayRows: [DisplayRow] { store.displayRows(expanded: expanded) }
+    private var displayRows: [DisplayRow] { store.displayRows(toggled: toggled.wrappedValue) }
 
     /// The account the chips describe; the first one stands in for unified lists (search assist, issue types).
     private var state: AccountState? {
@@ -1192,7 +1210,7 @@ struct IssueListView: View {
             store.shownKey != nil && store.shown != filters
             ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
         IssueRows(
-            store: store, selection: $selection, expanded: $expanded,
+            store: store, selection: $selection, toggled: toggled,
             previewFocused: $previewFocused, chips: chipsHeight,
             waitingForSearch: waitingForSearch,
             menu: { targets in
@@ -1365,6 +1383,7 @@ struct IssueListView: View {
             // the preview went on saying "Can't find" over the list the search gave back (CON-268). A key it found is
             // a row and stays, as an issue picked before the search does (see `RootView`'s onChange of the filters).
             let key = old.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if old.text != new.text { searchFolds.removeAll() }
             if old.isKey, new.text.isEmpty, !selection.isEmpty, selection.allSatisfy({ $0.key == key }),
                 !store.rows.contains(where: { selection.contains($0.target) })
             {
@@ -1613,8 +1632,8 @@ struct IssueListView: View {
             || (towardPreview && selection.count == 1 && NSApp.keyWindow?.focusPreviewPage() == true)
     }
 
-    /// → unfolds the selected parent's subtasks, ← folds them, as in an outline (the other way round right to left).
-    /// ← on a subtask goes to its parent, as in the Finder's list view, and the next ← folds it. The row is the one
+    /// → unfolds the selected row's children, ← folds them, as in an outline (the other way round right to left).
+    /// ← on a child goes to its parent, as in the Finder's list view, and the next ← folds it. The row is the one
     /// `step` moves from: `selection` reads as of the pass that made this handler.
     private func fold(open: Bool) -> Bool {
         let current = cursor.map { [$0] } ?? selection
@@ -1622,11 +1641,11 @@ struct IssueListView: View {
         guard current.count == 1, let sel = current.first, let i = rows.firstIndex(where: { $0.row.target == sel })
         else { return false }
         let d = rows[i]
-        if !d.children.isEmpty, expanded.contains(d.id) != open {
-            withAnimation(.snappy(duration: 0.25)) { expanded.formSymmetricDifference([d.id]) }
+        if !d.children.isEmpty, d.isOpen(toggled.wrappedValue) != open {
+            withAnimation(.snappy(duration: 0.25)) { toggled.wrappedValue.formSymmetricDifference([d.id]) }
             return true
         }
-        // Subtasks follow their parent (see `DisplayRow.nest`): it is the nearest row above that sits less deep.
+        // Children follow their parent (see `DisplayRow.nest`): it is the nearest row above that sits less deep.
         guard !open, d.depth > 0, let p = rows[..<i].lastIndex(where: { $0.depth < d.depth }) else { return false }
         return step(by: p - i, plain: true, repeating: false)
     }
@@ -2071,7 +2090,7 @@ private struct ListCount: View {
 private struct IssueRows: View {
     let store: IssueListStore
     @Binding var selection: Set<IssueTarget>
-    @Binding var expanded: Set<String>
+    @Binding var toggled: Set<String>
     @Binding var previewFocused: Bool
     let chips: CGFloat
     let waitingForSearch: Bool
@@ -2081,8 +2100,19 @@ private struct IssueRows: View {
     @Environment(Session.self) private var session
     @Environment(\.appearsActive) private var active
 
+    private func toggle(_ d: DisplayRow) {
+        withAnimation(.snappy(duration: 0.25)) {
+            toggled.formSymmetricDifference([d.id])
+            guard !d.isOpen(toggled), !selection.isEmpty else { return }
+            // Never leave hidden descendants selected for a subsequent keyboard or bulk action.
+            let visible = store.displayRows(toggled: toggled)
+            let remaining = Set(visible.lazy.map(\.row.target).filter { selection.contains($0) })
+            if remaining != selection { selection = remaining.isEmpty ? [d.row.target] : remaining }
+        }
+    }
+
     var body: some View {
-        let shown = store.displayRows(expanded: expanded)
+        let shown = store.displayRows(toggled: toggled)
         let selection = store.travelling.map { [$0] } ?? selection
         // As the list the rows are of, until another list's rows land.
         let of = store.shown
@@ -2114,10 +2144,10 @@ private struct IssueRows: View {
                     selected: selected, emphasized: selected && active && !previewFocused,
                     above: i > 0 && selection.contains(shown[i - 1].row.target),
                     below: i + 1 < shown.count && selection.contains(shown[i + 1].row.target),
-                    expanded: expanded.contains(d.id), pending: store.pending[row.target] != nil,
+                    expanded: d.isOpen(toggled), pending: store.pending[row.target] != nil,
                     stale: store.stale.contains(row.id), tips: store.hovered == d.id,
                     toggle: d.children.isEmpty
-                        ? nil : { withAnimation(.snappy(duration: 0.25)) { expanded.formSymmetricDifference([d.id]) } }
+                        ? nil : { toggle(d) }
                 )
             },
             session: session, menu: menu, open: open, key: key,
@@ -2299,7 +2329,7 @@ struct ListRowView: View, Equatable {
         // The same row is the same issue (a `ListRow` never changes): no whole issue compared for each row shown, on
         // every update.
         (a.d.row === b.d.row || a.d.row.issue == b.d.row.issue && a.d.row.state === b.d.row.state)
-            && a.d.depth == b.d.depth
+            && a.d.depth == b.d.depth && a.d.inset == b.d.inset && a.d.inEpic == b.d.inEpic
             && a.d.children.count == b.d.children.count && a.site == b.site && a.sort == b.sort
             && a.selected == b.selected && a.emphasized == b.emphasized && a.above == b.above && a.below == b.below
             && a.expanded == b.expanded && a.pending == b.pending && a.stale == b.stale && a.tips == b.tips
@@ -2309,7 +2339,7 @@ struct ListRowView: View, Equatable {
         let row = d.row
         IssueRow(
             issue: row.issue, site: site ? (row.state.title, row.state.color) : nil, date: sort.date(of: row.issue),
-            dayOnly: sort.field == .due, depth: d.depth, parentCrumb: d.parentCrumb, folded: d.children.count,
+            dayOnly: sort.field == .due, depth: d.inset, parentCrumb: d.parentCrumb, folded: d.children.count,
             expanded: expanded, toggle: toggle, pending: pending, tips: tips
         )
         .opacity(stale ? 0.45 : 1)
@@ -2350,10 +2380,10 @@ struct IssueRow: View {
     var date: Date?
     /// A due date is a calendar day; its tooltip shows no time.
     var dayOnly = false
-    /// 1 for a subtask drawn under its parent.
+    /// Visual indentation in the outline.
     var depth = 0
     var parentCrumb: IssueRef?
-    /// Subtasks folded under this row; a chevron shows when there are any.
+    /// Children in this list; a chevron shows when there are any.
     var folded = 0
     var expanded = false
     var toggle: (() -> Void)?
@@ -2386,7 +2416,9 @@ struct IssueRow: View {
                     .font(.caption).foregroundStyle(dim).lineLimit(1)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(issue.fields.summary).lineLimit(2).strikethrough(issue.isDone).foregroundStyle(
+                    Text(issue.fields.summary).fontWeight(issue.isEpic ? .semibold : nil).lineLimit(2).strikethrough(
+                        issue.isDone
+                    ).foregroundStyle(
                         issue.isDone ? dim : selected ? .white : .primary)
                     Spacer(minLength: 0)
                     if let date {
@@ -2417,17 +2449,22 @@ struct IssueRow: View {
                         .layoutPriority(1)
                     }
                     if let toggle {
+                        let action = expanded ? Text("Collapse") : Text("Expand")
                         Button(action: toggle) {
-                            Label(
-                                expanded ? "Hide subtasks" : "Show subtasks",
-                                systemImage: expanded ? "chevron.down" : "chevron.forward"
-                            )
-                            .labelStyle(.iconOnly)
-                            .font(.caption.weight(.semibold)).foregroundStyle(dim).frame(width: 18, height: 18)
+                            HStack(spacing: 3) {
+                                if issue.isEpic { Text(verbatim: String(folded)).monospacedDigit() }
+                                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                            }
+                            .font(.caption.weight(.semibold)).foregroundStyle(dim).frame(minWidth: 18, minHeight: 18)
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .help(Text(expanded ? "Hide subtasks" : "Show \(folded) subtasks from this list"), tips: tips)
+                        .accessibilityLabel(issue.isEpic ? action : Text(expanded ? "Hide subtasks" : "Show subtasks"))
+                        .help(
+                            issue.isEpic
+                                ? Text(verbatim: issues(folded))
+                                : Text(expanded ? "Hide subtasks" : "Show \(folded) subtasks from this list"),
+                            tips: tips)
                     }
                     Spacer(minLength: 0)
                     if let p = issue.fields.priority { PriorityIcon(priority: p, tips: tips) }

@@ -179,7 +179,13 @@ struct TableCell: View, Equatable {
             if separator, case .issue(let row) = content {
                 // From the summary to the row's end, as the list's separators ran.
                 Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
-                    .padding(.leading, 42 + CGFloat(row.d.depth) * 24).padding(.trailing, 16)
+                    .padding(.leading, 42 + CGFloat(row.d.inset) * 24).padding(.trailing, 16)
+            }
+        }
+        .background(alignment: .leading) {
+            if case .issue(let row) = content, row.d.inEpic {
+                Rectangle().fill(row.emphasized ? Color.white.opacity(0.55) : Color(nsColor: .separatorColor))
+                    .frame(width: 1).padding(.leading, 24)
             }
         }
         .background {
@@ -507,7 +513,7 @@ extension IssueTable {
                 viewed: d.row.issue.fields.lastViewed, created: d.row.issue.fields.created,
                 due: d.row.issue.fields.duedate,
                 crumb: d.parentCrumb != nil,
-                depth: d.depth, folds: !d.children.isEmpty, row: d.row)
+                depth: d.inset, folds: !d.children.isEmpty, row: d.row)
         }
 
         /// What every row's height depends on (`layout`): the account tag, and the field the order is by, which picks the
@@ -697,9 +703,8 @@ extension IssueTable {
                 )
             default: break
             }
-            // Past the first pages' 50 rows an account, folded subtasks counted: the next launch reads the whole list.
-            let deep =
-                !anchors.isEmpty && p.rows[..<k].reduce(0) { $0 + ($1.depth == 0 ? 1 + $1.children.count : 0) } >= 45
+            // A fold can hide a whole page, and a late epic can move to the top with a recent child.
+            let deep = !anchors.isEmpty && (k >= 45 || p.rows.prefix(k + 1).contains { !$0.children.isEmpty })
             ScrollMemory.keep(.init(list: list, anchors: anchors, deep: deep))
         }
 
@@ -1383,7 +1388,11 @@ extension IssueTable {
             // pass.
             guard let rows = parent?.rows, i < rows.count else { return key == RowKey() }
             let d = rows[i]
-            if key.row === d.row, key.depth == d.depth, key.folds == !d.children.isEmpty { return true }
+            if key.row === d.row, key.depth == d.inset && key.crumb == (d.parentCrumb != nil),
+                key.folds == !d.children.isEmpty
+            {
+                return true
+            }
             guard key == Self.key(d) else { return false }
             heights[id]?.key?.row = d.row  // a new row of the same content (a list opened again): found above next time
             return true
