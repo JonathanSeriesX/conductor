@@ -216,13 +216,14 @@ final class IssueListStore {
     /// The subtitle's number: the rows once the whole list is loaded, else the server's count.
     var count: Int {
         let n = rows.count - stale.count
-        return query != nil && !hasMore && !isLoading ? n : max(total ?? 0, n)
+        guard let total, total > n else { return n }
+        return query != nil && !hasMore && !isLoading ? n : total
     }
     /// The rows the count says are still to come while the list loads its pages, up to `cap` an account: the table
     /// keeps room for them (see `IssueTable.toCome`). None before the first rows, once all are here or the load
     /// stopped, or with no count.
     var toCome: Int {
-        guard isLoading, !complete, !rows.isEmpty, let total else { return 0 }
+        guard !complete, isLoading, !rows.isEmpty, let total else { return 0 }
         return max(0, min(total, Self.cap * pages.count) - (rows.count - stale.count))
     }
     /// True from the start: a new list is always about to load, and must not flash "No issues" first.
@@ -1130,18 +1131,37 @@ struct IssueListView: View {
     }
     /// Ticks when the app comes to the front or every few minutes, so the list never sits stale for long.
     @State private var refreshTick = 0
-    private var loadKey: LoadKey {
-        LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick, refresh: refreshTick)
-    }
     private var waitingForSearch: Bool { !filters.text.isEmpty && filters.text != debouncedText }
 
-    /// Compared field by field: a string of the filters cost a reflection pass on every render.
-    private struct LoadKey: Hashable {
+    /// Keep a background refresh from rebuilding the toolbar, search field and filters.
+    private struct ListLoad: ViewModifier {
         let filters: ListFilters
-        let reload: Int
-        let list: Int
+        let store: IssueListStore
         let refresh: Int
+        @Binding var debouncedText: String
+        @Environment(Session.self) private var session
+
+        private struct LoadKey: Hashable {
+            let filters: ListFilters
+            let reload: Int
+            let list: Int
+            let refresh: Int
+        }
+
+        func body(content: Content) -> some View {
+            let key = LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick, refresh: refresh)
+            content.task(id: key) {
+                // Only typing waits. A chip, refresh or write with the same search goes straight to Jira.
+                if !filters.text.isEmpty && filters.text != debouncedText {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+                guard !Task.isCancelled else { return }
+                debouncedText = filters.text
+                await store.load(filters, accounts: session.states, request: key)
+            }
+        }
     }
+
     /// What the clear button goes back to: the sidebar entry the list came from, or the bare project; the search
     /// and the sort order stay. It shows only once the chips differ from that. `preset`: the one the list came from.
     private func cleared(_ preset: Preset?) -> ListFilters {
@@ -1322,16 +1342,7 @@ struct IssueListView: View {
             )
         }
         .onDisappear { store.stopLoading() }
-        .task(id: loadKey) {
-            // Debounce typing; JQL is evaluated server-side. Only typing: a chip, ⌘R, a write or the periodic
-            // reload over a list with search text waited the 350 ms too.
-            if waitingForSearch {
-                try? await Task.sleep(for: .milliseconds(350))
-            }
-            guard !Task.isCancelled else { return }
-            debouncedText = filters.text
-            await store.load(filters, accounts: session.states, request: loadKey)
-        }
+        .modifier(ListLoad(filters: filters, store: store, refresh: refreshTick, debouncedText: $debouncedText))
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
         .task(id: SuggestionsKey(text: filters.text, focused: searchFocused)) { await updateSuggestions() }
         .task {
@@ -2073,16 +2084,15 @@ private struct IssueRows: View {
         let _ = LaunchProbe.once("list.rows", when: !shown.isEmpty)
         // Only a multi-selection has links to copy: a pass over every row for each arrow press was for nothing.
         let picked = selection.count > 1 ? shown.map(\.row).filter { selection.contains($0.target) } : []
+        // Observe loading only where it changes the footer. A refresh behind a full list
+        // does not need to update the table when it starts and again when it ends.
+        let spinner =
+            store.rows.isEmpty || store.endPending
+            || store.hasMore && store.isLoadingMore && store.lastShown == shown.last?.id
+        let caption = of.scope == .recent && !store.rows.isEmpty
         IssueTable(
             rows: shown,
-            // The spinner only while there is nothing to show, or rows are still to come under the last one on screen
-            // or under a waiting End: a refresh behind rows that are already on screen must not add and remove a row
-            // at the end of the list.
-            footer: store.isLoading
-                ? (store.rows.isEmpty
-                    || store.endPending || store.hasMore && store.isLoadingMore && store.lastShown == shown.last?.id
-                    ? .spinner : nil)
-                : of.scope == .recent && !store.rows.isEmpty ? .caption : nil,
+            footer: spinner && store.isLoading ? .spinner : caption && !store.isLoading ? .caption : nil,
             selection: Binding(
                 get: { store.travelling.map { [$0] } ?? self.selection },
                 set: {
@@ -2169,7 +2179,7 @@ private struct ListOverlay: View {
                 ))
         } else if let e = store.queryError {
             ContentUnavailableView("Incomplete query", systemImage: "text.magnifyingglass", description: Text(e))
-        } else if !store.isLoading, store.rows.isEmpty, !accounts.isEmpty, errors.count == accounts.count {
+        } else if store.rows.isEmpty, !store.isLoading, !accounts.isEmpty, errors.count == accounts.count {
             // Every account of the list failed its check: empty for that, not because nothing matched (CON-285).
             ContentUnavailableView {
                 if rejected != nil {
@@ -2186,7 +2196,7 @@ private struct ListOverlay: View {
                     Button("Retry") { Task { await session.reconnect() } }
                 }
             }
-        } else if !store.isLoading, store.rows.isEmpty {
+        } else if store.rows.isEmpty, !store.isLoading {
             ContentUnavailableView {
                 Label(filters.isActive ? "No matches" : "No issues", systemImage: "tray")
             } description: {

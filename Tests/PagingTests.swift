@@ -248,6 +248,33 @@ final class PagingTests: XCTestCase {
     }
     override func tearDown() { URLProtocol.unregisterClass(PagingStub.self) }
 
+    @MainActor func testRefreshingACompleteListDoesNotInvalidateItsCountOrScrollRange() async throws {
+        let state = AccountState(account: client.account)
+        let store = IssueListStore()
+        var filters = ListFilters()
+        filters.text = "key in (QA-1,QA-2)"
+        await store.load(filters, accounts: [state])
+        XCTAssertFalse(store.rows.isEmpty)
+        XCTAssertTrue(store.complete)
+        let n = store.rows.count
+        store.total = n
+        let changed = Mutex(false)
+        withObservationTracking {
+            XCTAssertEqual(store.count, n)
+            XCTAssertEqual(store.toCome, 0)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        store.isLoading = true
+        XCTAssertFalse(changed.withLock { $0 })
+        // A larger estimate still appears during the refresh, until the last page confirms the count.
+        store.total = n + 3
+        XCTAssertTrue(changed.withLock { $0 })
+        XCTAssertEqual(store.count, n + 3)
+        store.isLoading = false
+        XCTAssertEqual(store.count, n)
+    }
+
     /// The last 76 rows used to be unreachable. Exercise both a live token and a refresh, which
     /// leaves a key sweep in place of a token. The next refresh must keep all 5,076 rows.
     @MainActor func testScrollingPastThePrefetchLimit() async {
