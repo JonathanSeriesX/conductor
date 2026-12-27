@@ -138,6 +138,7 @@ struct ListFilters: Hashable, Codable {
         }
         var field: Field = .updated
         var descending = true
+        var breaksTiesByKey: Bool { [.status, .type, .priority].contains(field) }
         /// Statuses go To Do, In Progress, Done (`Status.compare`) rather than in the site's own order, which is
         /// any order at all. Server cannot sort by category: `JiraClient.serverJQL` drops it there.
         /// Many issues share a status, a type or a priority, and Jira gave equals in any order, another one on each
@@ -168,7 +169,7 @@ struct ListFilters: Hashable, Codable {
                 // A local re-sort must agree with Jira on a tie, in either direction: a date's equals come newest
                 // issue first; a status's, a type's and a priority's by key, as `clause` asks for them.
                 // Due dates have an explicit secondary sort in compare(_:_:).
-                if ![.status, .type, .priority].contains(field), let x = Int(a.id), let y = Int(b.id), x != y {
+                if !breaksTiesByKey, let x = Int(a.id), let y = Int(b.id), x != y {
                     return x > y
                 }
                 return a.key.localizedStandardCompare(b.key) == .orderedDescending

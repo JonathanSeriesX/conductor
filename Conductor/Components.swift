@@ -369,29 +369,18 @@ struct GlassCard<Content: View>: View {
     var body: some View {
         Foldable(collapsed: collapsed, gap: title == nil || empty != nil ? 0 : 12) { fold in
             if let title {
-                HStack(spacing: 3) {
-                    // The gap before the bullet equals the space after it. On one baseline: centred on the title, the
-                    // smaller hint sat a point high.
-                    // One line in a narrow column: the title, the figure and the control stay whole, the key hint
-                    // gives way first.
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(title).font(.headline).foregroundStyle(.secondary).fixedSize()
-                        if let hint { Text(hint).keyHint(.subheadline).lineLimit(1) }
-                        if let detail {
-                            Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary).fixedSize()
-                        }
-                        // Nothing to order in a folded card. The fold's binding changes in its animation, so the
-                        // control fades out with the content; last in the row, it moves nothing as it goes.
-                        if let accessory, collapsed?.wrappedValue != true { accessory.fixedSize() }
-                        if let empty {
-                            Spacer(minLength: 8)
-                            Text(empty).font(.subheadline).foregroundStyle(.tertiary).fixedSize()
+                // Keep the title, count and fold together. Move the hint and sort control to a second
+                // line if the whole row would truncate a shortcut or crowd out the chevron.
+                ViewThatFits(in: .horizontal) {
+                    heading(title, inline: true, fold: fold)
+                    VStack(alignment: .leading, spacing: 2) {
+                        heading(title, inline: false, fold: fold)
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            if let hint { Text(standaloneHint(hint)).keyHint(.subheadline) }
+                            order
                         }
                     }
-                    if let collapsed {
-                        Spacer(minLength: 8)
-                        Disclosure(collapsed: collapsed.wrappedValue, fold: fold)
-                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } content: {
@@ -403,6 +392,29 @@ struct GlassCard<Content: View>: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frosted(cornerRadius: 20)
+    }
+
+    @ViewBuilder private var order: some View {
+        if let accessory, collapsed?.wrappedValue != true { accessory.fixedSize() }
+    }
+
+    private func heading(_ title: LocalizedStringKey, inline: Bool, fold: @escaping () -> Void) -> some View {
+        HStack(spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(title).font(.headline).foregroundStyle(.secondary).fixedSize()
+                if inline, let hint { Text(hint).keyHint(.subheadline) }
+                if let detail { Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary) }
+                if inline { order }
+                if let empty {
+                    Spacer(minLength: 8)
+                    Text(empty).font(.subheadline).foregroundStyle(.tertiary)
+                }
+            }
+            if let collapsed {
+                Spacer(minLength: 8)
+                Disclosure(collapsed: collapsed.wrappedValue, fold: fold)
+            }
+        }
     }
 }
 
@@ -581,12 +593,17 @@ func issues(_ n: Int, more: Bool = false) -> String {
             VStack(alignment: .leading, spacing: 2) {
                 caption
                 if let hint {
-                    Text(hint.hasPrefix("• ") ? String(hint.dropFirst(2)) : hint).keyHint(.caption2)
+                    Text(standaloneHint(hint)).keyHint(.caption2)
                 }
             }
         }
         value()
     }
+}
+
+/// A hint starting its own line has no preceding caption to separate it from.
+private func standaloneHint(_ hint: String) -> String {
+    hint.hasPrefix("• ") ? String(hint.dropFirst(2)) : hint
 }
 
 extension Text {

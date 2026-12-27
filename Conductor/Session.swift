@@ -778,6 +778,8 @@ final class Session {
     /// has. Opened before, a link that launched the app found no restored window of its issue to raise and made a
     /// second (CON-249).
     @ObservationIgnored private var pendingOpens: [IssueTarget]? = []
+    /// An account with no cache becomes available after its startup check. Keep its links until it does.
+    @ObservationIgnored private var unresolvedLinks: [(key: String, host: String?)] = []
     /// Requests from Spotlight, notifications and links land in an issue window, each of them (CON-317).
     private func open(_ target: IssueTarget) {
         if pendingOpens != nil { pendingOpens?.append(target) } else { IssueWindows.open(target, activate: true) }
@@ -860,9 +862,9 @@ final class Session {
 
     /// Accounts and their caches are read before the first frame, so the window opens showing the last session's
     /// sidebar and list rather than a spinner; the network checks them afterwards in `restore`.
-    init() {
+    init(accounts: [Account]? = nil) {
         LaunchProbe.once("session.init")
-        stored = Self.launchAccounts.take() ?? Keychain.load()
+        stored = accounts ?? Self.launchAccounts.take() ?? Keychain.load()
         LaunchProbe.once("keychain.read")
         #if DEBUG
             // Dev convenience: CONDUCTOR_SITE/EMAIL/TOKEN (and _2, _3…) sign in without the form. They are merged
@@ -995,7 +997,11 @@ final class Session {
         guard !didRestore else { return }
         didRestore = true
         watchConnectivity()
-        defer { isRestoring = false }
+        defer {
+            isRestoring = false
+            openResolvedLinks()
+            unresolvedLinks.removeAll()
+        }
         // Launched before the session's first unlock (a login item): the keychain answers -25308 until then. Any
         // other failure (a denied prompt on the legacy keychain) never clears by waiting: the sign-in card says why.
         while Keychain.isLocked {
@@ -1007,35 +1013,33 @@ final class Session {
             }
         }
         let pending = connecting.map { st in
-            (
-                st,
-                Task<(any Error)?, Never> { @MainActor in
-                    do {
-                        try await st.load()
-                        return nil
-                    } catch { return error }
+            Task { @MainActor in
+                let failure: (any Error)?
+                do {
+                    try await st.load()
+                    failure = nil
+                } catch { failure = error }
+                let account = st.account
+                // A cached account could be removed while its launch check was still in flight.
+                guard stored.contains(account) else { return }
+                if let failure {
+                    if state(st.id) != nil {
+                        // Already attached from its cache: keep one section in the sidebar and show the error there.
+                        st.error = failure
+                    } else {
+                        // Even a 401 can be a captive portal. Keep the saved account with a way to retry.
+                        unreachable[account.id] = failure
+                    }
+                    openResolvedLinks()
+                } else {
+                    // A slow site does not hold a ready one. Attach keeps the saved sidebar order.
+                    attach(st)
+                    isRestoring = false
                 }
-            )
-        }
-        connecting = []
-        for (st, task) in pending {
-            let failure = await task.value
-            let account = st.account
-            // A cached account could be removed while its launch check was still in flight.
-            guard stored.contains(account) else { continue }
-            if failure == nil {
-                attach(st)
-                isRestoring = false
-            } else if states.contains(where: { $0.id == st.id }) {
-                // Attached from its cache already, a rejected token included: listed as unreachable too, the sidebar
-                // drew the account twice, the second time as a copy of its live section under the same id.
-                st.error = failure
-            } else {
-                // Never forget an account on its own, a 401 included: a captive portal or proxy can answer 401 for
-                // every site. A rejected one offers a new token.
-                unreachable[account.id] = failure
             }
         }
+        connecting = []
+        for task in pending { await task.value }
         LaunchProbe.once("restore.done")
         // Restore never writes the Keychain: a read that failed (a rebuilt dev binary is a different app to the
         // Keychain) would otherwise save an empty list and wipe every account. Add and remove save for themselves.
@@ -1044,6 +1048,7 @@ final class Session {
 
     /// Adds a state to the live list, keeping the stored order and dealing a colour the first time.
     func attach(_ st: AccountState) {
+        defer { openResolvedLinks() }  // a cached account may now know another project
         guard !states.contains(where: { $0.id == st.id }) else { return }
         if st.colorName.isEmpty { st.setColor(Palette.next(avoiding: states.map(\.colorName))) }
         states.append(st)
@@ -1100,6 +1105,10 @@ final class Session {
     }
 
     func remove(_ account: Account) {
+        let hosts = [account.site.host(), state(account.id)?.baseURL?.host()].compactMap { $0?.lowercased() }
+        // A bare key may have belonged to the account that just signed out.
+        unresolvedLinks.removeAll { $0.host.map { hosts.contains($0.lowercased()) } ?? true }
+        pendingOpens?.removeAll { $0.accountID == account.id }
         states.removeAll { $0.id == account.id }
         stored.removeAll { $0.id == account.id }
         unreachable[account.id] = nil
@@ -1327,9 +1336,7 @@ final class Session {
             if url.host() == "issue" {
                 let key = url.lastPathComponent.uppercased()
                 // "conductor://issue/" has no key: its "/" opened a window on an HTTP 405 (CON-343).
-                if Self.isKey(key), let st = state(forKey: key) {
-                    open(IssueTarget(accountID: st.id, key: key))
-                }
+                if Self.isKey(key) { openLinkedIssue(key, host: nil) }
                 return
             }
             guard
@@ -1340,26 +1347,68 @@ final class Session {
             else { return }
             target = inner
         }
-        guard let key = Self.issueKey(in: target) else { return }
-        // A site no account is on opens nothing: another account's issue of the same key would be the wrong one.
-        guard let st = state(host: target.host() ?? "") else {
-            NSLog("No account for %@; not opening %@", target.host() ?? "", key)
-            return
+        guard let key = Self.issueKey(in: target), let host = target.host() else { return }
+        openLinkedIssue(key, host: host)
+    }
+
+    private func openLinkedIssue(_ key: String, host: String?) {
+        // A bare key may belong to a saved account whose projects are still loading.
+        let checking = isRestoring || stored.contains(where: isChecking)
+        if let st = linkState(key: key, host: host, allowFallback: !checking) {
+            open(IssueTarget(accountID: st.id, key: key))
+        } else if checking {
+            unresolvedLinks.append((key, host))
+        } else if let host {
+            NSLog("No account for %@; not opening %@", host, key)
         }
-        open(IssueTarget(accountID: st.id, key: key))
+    }
+
+    private func openResolvedLinks() {
+        guard !unresolvedLinks.isEmpty else { return }
+        let links = unresolvedLinks
+        unresolvedLinks.removeAll()
+        for link in links {
+            if let st = linkState(key: link.key, host: link.host, allowFallback: stored.count == 1) {
+                open(IssueTarget(accountID: st.id, key: link.key))
+            } else {
+                unresolvedLinks.append(link)
+            }
+        }
+    }
+
+    private func isChecking(_ account: Account) -> Bool { state(account.id) == nil && unreachable[account.id] == nil }
+
+    private func linkState(key: String, host: String?, allowFallback: Bool) -> AccountState? {
+        if let host {
+            let match = state(host: host)
+            if match?.host.caseInsensitiveCompare(host) == .orderedSame { return match }
+            // A Server's base URL takes second place to the site the link names.
+            if stored.contains(where: { $0.site.host()?.caseInsensitiveCompare(host) == .orderedSame && isChecking($0) }
+            ) {
+                return nil
+            }
+            return match
+        }
+        let match = state(forKey: key, allowFallback: allowFallback)
+        if let match, let index = stored.firstIndex(where: { $0.id == match.id }),
+            stored[..<index].contains(where: isChecking)
+        {
+            return nil
+        }
+        return match
     }
 
     /// The account whose projects include the key's ("ES-123" → ES), else the first one.
-    func state(forKey key: String) -> AccountState? {
+    func state(forKey key: String, allowFallback: Bool = true) -> AccountState? {
         let project = key.prefix { $0 != "-" }
-        return states.first { st in st.projects.contains { $0.key == project } } ?? states.first
+        return states.first { st in st.projects.contains { $0.key == project } } ?? (allowFallback ? states.first : nil)
     }
 
     /// Spotlight results carry "host|KEY".
     func open(spotlightID: String) {
         let parts = spotlightID.split(separator: "|", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let st = state(host: parts[0]) else { return }
-        open(IssueTarget(accountID: st.id, key: parts[1]))
+        guard parts.count == 2 else { return }
+        openLinkedIssue(parts[1], host: parts[0])
     }
 
     /// "…/browse/ES-123", "…/jira/software/…/issues/ES-123" (or core) or "…?selectedIssue=ES-123" → "ES-123";

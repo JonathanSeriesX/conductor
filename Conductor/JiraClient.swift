@@ -584,6 +584,12 @@ struct JiraClient: Sendable {
         return server ? await namingMentions([i])[0] : await namingFiles(i)
     }
 
+    /// The issue endpoint returned 404. Completing comments or work logs can fail independently of looking up the issue.
+    struct IssueNotFound: LocalizedError, Sendable {
+        let error: JiraError
+        var errorDescription: String? { error.errorDescription }
+    }
+
     /// The full record, with every comment and every work log.
     func issue(_ key: String) async throws -> Issue {
         // Cloud takes its comments from the comment endpoint whenever there are any (see `completingComments`), so
@@ -591,7 +597,12 @@ struct JiraClient: Sendable {
         // and write. A page that fails is asked for again there, with its error.
         async let first: CommentPage? =
             server ? nil : try? await get("issue/\(key)/comment", query: ["startAt": "0", "maxResults": "100"])
-        let i: Issue = try await get("issue/\(key)", query: ["fields": detailFields])
+        let i: Issue
+        do {
+            i = try await get("issue/\(key)", query: ["fields": detailFields])
+        } catch let error as JiraError where error.status == 404 {
+            throw IssueNotFound(error: error)
+        }
         return try await completing(await withEpics([i])[0], firstComments: await first)
     }
 

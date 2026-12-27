@@ -728,15 +728,15 @@ final class IssueListStore {
         // Off the main thread: thousands of rows, keyed and compared, held a frame of a sort change.
         let fresh = (changed + found).filter { versions[$0.key] == st.writes.versions[$0.key] }
             .map { ListRow(issue: $0, state: st) }
-        let sort = sort
+        let (sort, rawJQL) = (sort, shown.isRawJQL)
         var rows = await Task.detached(priority: .userInitiated) {
-            Self.synced(keys, rows: now.rows, changed: fresh, sort: sort)
+            Self.synced(keys, rows: now.rows, changed: fresh, sort: sort, rawJQL: rawJQL)
         }.value
         guard gen == generation, let after = pages[id] else { return }
         // An edit landed meanwhile: the rows it changed are taken again, here.
         if after.rows.count != now.rows.count || zip(after.rows, now.rows).contains(where: { $0 !== $1 }) {
             let recent = fresh.filter { versions[$0.issue.key] == st.writes.versions[$0.issue.key] }
-            rows = Self.synced(keys, rows: after.rows, changed: recent, sort: sort)
+            rows = Self.synced(keys, rows: after.rows, changed: recent, sort: sort, rawJQL: rawJQL)
         }
         rows = Self.showingEdits(rows, state: st)
         pages[id]!.rows = rows
@@ -810,15 +810,16 @@ final class IssueListStore {
     static func countName(_ jql: String) -> String { "list-" + DiskCache.hash(unordered(jql)) }
 
     /// One account's rows brought up to date: `keys` in their order (the server's, each once), each the newest copy
-    /// there is, a changed row's, else the row as it stands; a key neither has is left out. Rows that tie on the sort
-    /// field keep the order they stand in, so a list sorted here reorders once, when Jira's order lands.
-    nonisolated static func synced(_ keys: [String], rows: [ListRow], changed: [ListRow], sort: ListFilters.Sort)
-        -> [ListRow]
-    {
+    /// there is, a changed row's, else the row as it stands; a key neither has is left out. Where the app's sort
+    /// asks Jira for key order among ties, the sweep already has that order. Other ties can keep their places.
+    nonisolated static func synced(
+        _ keys: [String], rows: [ListRow], changed: [ListRow], sort: ListFilters.Sort, rawJQL: Bool = false
+    ) -> [ListRow] {
         var known = Dictionary(rows.map { ($0.issue.key, $0) }, uniquingKeysWith: { a, _ in a })
         for r in changed where known[r.issue.key]?.issue != r.issue { known[r.issue.key] = r }
         var seen = Set<String>()
         var out = keys.compactMap { seen.insert($0).inserted ? known[$0] : nil }
+        guard rawJQL || !sort.breaksTiesByKey else { return out }
         let place = Dictionary(rows.enumerated().map { ($1.issue.key, $0) }, uniquingKeysWith: { a, _ in a })
         // Each row's place as it stands, new ones last; already in that order (a refresh, mostly), nothing to keep.
         let at = out.map { place[$0.issue.key] ?? .max }

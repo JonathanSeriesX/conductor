@@ -39,10 +39,16 @@ import SwiftUI
         let shown = controller(for: target)
         let c = shown ?? spare(session)
         if shown == nil { c.show(target) }
+        let closeCount = c.closeCount
+        let readyBy = ContinuousClock.now + .milliseconds(150)
         opening = Task { [opening] in
             await opening?.value
-            await c.ready()
-            guard c.isOpen else { return }  // closed again meanwhile
+            let current = {
+                Self.session === session && c.isOpen && c.closeCount == closeCount && c.page.target == target
+            }
+            guard current() else { return }
+            if !c.window.isVisible || c.window.alphaValue == 0 { await c.ready(until: readyBy) }
+            guard current() else { return }
             c.comeForward(placing: shown == nil)
             if activate { NSApp.activate() }
             if shown == nil { session.announceWindow(target) }
@@ -169,6 +175,7 @@ import SwiftUI
     let number: Int
     let window: NSWindow
     private(set) var isOpen = false
+    fileprivate private(set) var closeCount = 0
     private let session: Session
 
     /// All that a page's first frame is made from, other than what it follows live.
@@ -277,10 +284,12 @@ import SwiftUI
         window.makeFirstResponder(nil)
     }
 
-    /// The page is in place: at once for an issue shown lately, a few frames later for one read from the disk. One
-    /// that has to come from Jira is not waited for.
-    fileprivate func ready() async {
-        for _ in 0..<15 where page.store.displayed != page.target { try? await Task.sleep(for: .milliseconds(10)) }
+    /// Give the cached page a few frames from the time it was requested. A burst shares that time while waiting
+    /// its turn to come forward, and a page that needs Jira can finish loading in its visible window.
+    fileprivate func ready(until deadline: ContinuousClock.Instant) async {
+        while page.store.displayed != page.target, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     fileprivate func comeForward(placing: Bool) {
@@ -348,6 +357,7 @@ import SwiftUI
         LaunchProbe.mark("issue.closing")
         hide()
         isOpen = false
+        closeCount += 1
         // On Sequoia the spare window keeps its undo manager, even when it opens on another issue.
         window.undoManager?.removeAllActions()
         page.store.paused = true
@@ -387,10 +397,12 @@ import SwiftUI
         c.isOpen = true  // a link to the same issue finds it
         c.page.target = target
         c.window.alphaValue = 0
+        let closeCount = c.closeCount
         completionHandler(c.window, nil)
         Task {
             for _ in 0..<50 where IssueDetailStore.isSeeding(target) { try? await Task.sleep(for: .milliseconds(10)) }
-            if c.isOpen, c.page.target == target {  // not closed meanwhile
+            guard c.isOpen, c.closeCount == closeCount else { return }
+            if c.page.target == target {
                 c.show(target)
                 c.commit()
                 session.announceWindow(target)

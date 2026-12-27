@@ -615,7 +615,7 @@ private struct HostedEditor: View {
 @MainActor private final class TextMeasurer {
     private let storage = NSTextStorage()
     private let manager = TextLayout()
-    private let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+    private let container = TextLayout.Container(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
 
     init() {
         container.lineFragmentPadding = TextLayout.pad
@@ -929,7 +929,7 @@ class CommentTextView: NSTextView {
     init() {
         let storage = NSTextStorage()
         let manager = TextLayout()
-        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        let container = TextLayout.Container(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         // Room for a code pill's rounded end at the start of a line (see `TextLayout`): TextKit draws nothing outside
         // a line, so the line starts this far before the text, and whoever places the view makes it as much wider
         // on each side.
@@ -1618,8 +1618,7 @@ extension ADFNode {
                 mono.size = (base.size * 0.9).rounded()
                 attrs[.font] = mono.font(mono: true, bold: bold, italic: italic)
                 let text = node.text ?? ""
-                attrs[.code] =
-                    ceil(NSAttributedString(string: text, attributes: attrs).size().width) + 2 * TextLayout.room
+                attrs[.code] = NSAttributedString(string: text, attributes: attrs).size().width + TextLayout.room
                 let s = NSMutableAttributedString(string: text, attributes: attrs)
                 if s.length > 0 {
                     s.addAttribute(.kern, value: TextLayout.room, range: NSRange(location: s.length - 1, length: 1))
@@ -2021,14 +2020,30 @@ final class FileChipCell: ChipCell, FileCell {
 extension NSAttributedString.Key {
     /// On an expand's title line: the expand's path, for the click that opens or closes it.
     static let expand = NSAttributedString.Key("conductor.expand")
-    /// On inline code: the run's width with its pill, which `TextLayout` draws and keeps on one line while short.
+    /// On inline code: the run's advance on an empty line, including the spacing after it.
     static let code = NSAttributedString.Key("conductor.code")
 }
 
-/// TextKit 1 with inline code as GitHub and Slack draw it: a rounded pill around each line's part of the run, where
-/// `.backgroundColor` filled whole line heights and, on a wrapped run, ran to the edge of the text on both lines.
-/// A run up to half a line wide never wraps: it moves to the next line whole.
+/// TextKit 1 with a rounded pill around each line's part of an inline code run. Code that fits on a full line
+/// moves there whole when TextKit can break before the run.
 final class TextLayout: NSLayoutManager, NSLayoutManagerDelegate {
+    final class Container: NSTextContainer {
+        private(set) var lineStart = 0
+        private(set) var lineWidth: CGFloat = 0
+
+        override func lineFragmentRect(
+            forProposedRect rect: NSRect, at characterIndex: Int, writingDirection direction: NSWritingDirection,
+            remaining: NSRectPointer?
+        ) -> NSRect {
+            let fragment = super.lineFragmentRect(
+                forProposedRect: rect, at: characterIndex, writingDirection: direction, remaining: remaining)
+            // TextKit supplies the text block's geometry here, then applies the paragraph's indents and padding.
+            lineStart = characterIndex
+            lineWidth = fragment.width
+            return fragment
+        }
+    }
+
     /// How far the pill reaches past the letters on each side, and the room the text makes for it with kerning: a
     /// point more, so a bracket beside it never touches.
     static let pad: CGFloat = 3
@@ -2041,12 +2056,24 @@ final class TextLayout: NSLayoutManager, NSLayoutManagerDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func layoutManager(_ lm: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt i: Int) -> Bool {
+        allowsBreak(at: i, in: lm)
+    }
+
+    func layoutManager(_ lm: NSLayoutManager, shouldBreakLineByHyphenatingBeforeCharacterAt i: Int) -> Bool {
+        allowsBreak(at: i, in: lm)
+    }
+
+    private func allowsBreak(at i: Int, in lm: NSLayoutManager) -> Bool {
         guard let s = lm.textStorage, i < s.length else { return true }
         var run = NSRange()
-        guard let width = s.attribute(.code, at: i, effectiveRange: &run) as? CGFloat, i > run.location else {
-            return true
-        }
-        return width > (lm.textContainers.first?.size.width ?? 0) / 2
+        guard let width = s.attribute(.code, at: i, effectiveRange: &run) as? CGFloat,
+            let container = lm.textContainers.first as? Container,
+            container.lineStart < run.location, i > run.location
+        else { return true }
+        let style = s.attribute(.paragraphStyle, at: i, effectiveRange: nil) as? NSParagraphStyle ?? .default
+        let tail = style.tailIndent
+        let end = tail > 0 ? min(tail, container.lineWidth) : container.lineWidth + tail
+        return width > end - style.headIndent - 2 * container.lineFragmentPadding
     }
 
     override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {

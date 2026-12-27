@@ -436,7 +436,7 @@ final class IssueDetailStore {
             if let meta { await state.learnEditMeta(meta, of: fresh) }
         } catch {
             guard current() else { return }
-            if (error as? JiraError)?.status == 404 {
+            if error is JiraClient.IssueNotFound {
                 gone = true
                 issue = nil
                 Spotlight.remove(key, host: state.host)
