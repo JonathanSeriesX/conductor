@@ -418,6 +418,21 @@ private struct HostedEditor: View {
             self.recomputeTops()
             self.heightChanged()
             self.needsLayout = true
+
+            // The first scroll fills a band twice the window's height, but at the top only half of
+            // that extra screenful exists. Make the missing reusable rows while still, one per turn.
+            guard let clip = self.enclosingScrollView?.contentView, self.height > 0 else { return }
+            let band = ceil(2 * clip.bounds.height * CGFloat(self.comments.count) / self.height)
+            let wanted = min(24, self.comments.count, Int(band))
+            while self.shown.count + self.pool.count < wanted, self.window?.isVisible == true,
+                CACurrentMediaTime() - self.scrolled > 0.1, !Task.isCancelled
+            {
+                let row = CommentRowView(thread: self)
+                row.isHidden = true
+                self.addSubview(row)
+                self.pool.append(row)
+                try? await Task.sleep(for: .milliseconds(12))
+            }
         }
     }
 
