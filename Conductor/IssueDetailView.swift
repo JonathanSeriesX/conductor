@@ -668,6 +668,9 @@ private final class PageState {
 }
 
 struct IssueDetailView: View {
+    /// The page owns the toolbar and cards. Warming the wrapper alone misses their view type.
+    nonisolated static func warmPage() { warmViewType(IssuePage.self) }
+
     let target: IssueTarget
     var open: (IssueTarget) -> Void
     /// Set by the window when there is an issue to go back to.

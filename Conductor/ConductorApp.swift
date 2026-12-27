@@ -45,11 +45,8 @@ struct ConductorApp: App {
         // The account caches decode on other threads while SwiftUI sets itself up.
         Session.prepare()
         LaunchProbe.once("prepare.done")
-        // The issue page's body is one type some sixty modifiers deep, and the runtime builds that type and its View
-        // conformances the first time a page is made: on the main thread, between the window and its first issue.
-        // Built here on another thread (some 40 ms of it), the page finds them ready; the list's and the sidebar's
-        // gained nothing.
-        Task.detached(priority: .userInitiated) { warmViewType(IssueDetailView.self) }
+        // Build the issue page's nested body type and View conformances while SwiftUI starts up.
+        Task.detached(priority: .userInitiated) { IssueDetailView.warmPage() }
         MenuClickThrough.install()
         ToolbarRepaint.install()
         PopoverFocusReturn.install()
