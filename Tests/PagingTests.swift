@@ -401,6 +401,32 @@ final class PagingTests: XCTestCase {
         XCTAssertEqual(BoardView.grid(parent, columns: 2), [["A-1", "A-3", "E-1"], ["A-2"]])
         XCTAssertEqual(BoardView.grid(store.lanes(.none), columns: 2), [["E-1", "A-1"], ["A-2"]], "A-3 folds")
     }
+
+    @MainActor func testSwimlaneLayoutPlacesAMovingCardInEveryMatchingColumnOnce() async throws {
+        let store = BoardStore()
+        let start = BoardConfiguration.Column(name: "To Do", statuses: [.init(id: "1")], min: nil, max: nil)
+        let done = BoardConfiguration.Column(
+            name: "Done", statuses: [.init(id: "3"), .init(id: "3")], min: nil, max: nil)
+        let alsoDone = BoardConfiguration.Column(name: "Also Done", statuses: [.init(id: "3")], min: nil, max: nil)
+        store.config = BoardConfiguration(type: "kanban", columnConfig: .init(columns: [start, done, alsoDone]))
+        let issue = try card("A-1", parent: "P-1")
+        let finished = try card("A-1", status: "3", parent: "P-1").fields.status
+        store.issues = [issue]
+        let state = AccountState(account: client.account)
+        let move = try XCTUnwrap(
+            store.move(issue, to: done, state: state) { status in
+                store.issues[0].fields.status = status
+            } finish: {
+            } transfer: { _ in
+                finished
+            })
+        let pending = try XCTUnwrap(store.lanes(.parent).first)
+        XCTAssertEqual(pending.issues.map(\.key), ["A-1"])
+        XCTAssertEqual(pending.columns.map { $0.map(\.key) }, [[], ["A-1"], ["A-1"]])
+        await move.value
+        XCTAssertEqual(store.lanes(.parent).first?.columns.map { $0.map(\.key) }, [[], ["A-1"], ["A-1"]])
+    }
+
     /// CON-330: a clone asks for the issue once, with only the fields it copies; no comment or work-log pages.
     func testACloneAsksForJustTheFieldsItCopies() async throws {
         let issue = try await client.cloneSource("C-1")

@@ -85,24 +85,25 @@ final class BoardStore {
         for (n, c) in columns.enumerated() {
             for s in Set(c.statuses.map(\.id)) { at[s, default: []].append(n) }
         }
+        let all = issues
         let fold = swimlanes != .parent
-        func columnIssues(_ list: [Issue]) -> [[Issue]] {
-            var out = Array(repeating: [Issue](), count: columns.count)
-            for i in list {
-                guard let ns = at[moving[i.key] ?? i.fields.status.id] else { continue }
-                if fold, i.fields.issuetype.isSubtask, let p = i.fields.parent, keys.contains(p.key) { continue }
-                for n in ns { out[n].append(i) }
+        let parents = keys
+        func columnIndexes(_ issue: Issue) -> [Int] {
+            guard let indexes = at[moving[issue.key] ?? issue.fields.status.id] else { return [] }
+            if fold, issue.fields.issuetype.isSubtask, let parent = issue.fields.parent, parents.contains(parent.key) {
+                return []
             }
-            return out
+            return indexes
         }
+        let empty = Array(repeating: [Issue](), count: columns.count)
         guard swimlanes != .none else {
-            return [Swimlanes.Lane(id: "all", title: "", issues: issues, columns: columnIssues(issues))]
+            var grouped = empty
+            for issue in all {
+                for index in columnIndexes(issue) { grouped[index].append(issue) }
+            }
+            return [Swimlanes.Lane(id: "all", title: "", issues: all, columns: grouped)]
         }
-        return swimlanes.lanes(issues).map { lane in
-            var lane = lane
-            lane.columns = columnIssues(lane.issues)
-            return lane
-        }
+        return swimlanes.lanes(all, columnCount: columns.count, columnsFor: columnIndexes)
     }
 
     /// Last run's board, read on the spot rather than after a hop to another thread: a board window calls this
@@ -473,41 +474,49 @@ enum Swimlanes: String, CaseIterable {
     struct Lane: Identifiable {
         let id: String
         let title: String
-        let issues: [Issue]
-        /// The lane's cards per board column, as drawn; filled by `BoardStore.lanes(_:)`.
+        var issues: [Issue]
+        /// The lane's cards per board column, as drawn.
         var columns: [[Issue]] = []
     }
 
     /// Lanes in first-seen order, with the "nobody" lane last.
-    func lanes(_ issues: [Issue]) -> [Lane] {
+    func lanes(
+        _ issues: [Issue], columnCount: Int = 0, columnsFor: (Issue) -> [Int] = { _ in [] }
+    ) -> [Lane] {
         let key: (Issue) -> (String, String)? =
             switch self {
             case .none: { _ in ("all", "") }
             case .assignee: { $0.fields.assignee.map { ($0.accountId, $0.displayName) } }
             case .parent: { $0.fields.parent.map { ($0.key, $0.fields.summary) } }
             }
-        var order: [String] = []
-        var titles: [String: String] = [:]
-        var groups: [String: [Issue]] = [:]
-        var rest: [Issue] = []
-        for i in issues {
-            guard let (id, title) = key(i) else {
-                rest.append(i)
+        var positions: [String: Int] = [:]
+        var lanes: [Lane] = []
+        let empty = Array(repeating: [Issue](), count: columnCount)
+        var rest = Lane(id: "none", title: "", issues: [], columns: empty)
+        func add(_ issue: Issue, to lane: inout Lane) {
+            lane.issues.append(issue)
+            for column in columnsFor(issue) { lane.columns[column].append(issue) }
+        }
+        for issue in issues {
+            guard let (id, name) = key(issue) else {
+                add(issue, to: &rest)
                 continue
             }
-            if groups[id] == nil {
-                order.append(id)
-                titles[id] = self == .parent ? "\(id)  \(title)" : title
+            if let index = positions[id] {
+                add(issue, to: &lanes[index])
+            } else {
+                positions[id] = lanes.count
+                var lane = Lane(id: id, title: self == .parent ? "\(id)  \(name)" : name, issues: [], columns: empty)
+                add(issue, to: &lane)
+                lanes.append(lane)
             }
-            groups[id, default: []].append(i)
         }
-        var lanes = order.map { Lane(id: $0, title: titles[$0]!, issues: groups[$0]!) }
-        if !rest.isEmpty {
+        if !rest.issues.isEmpty {
             lanes.append(
                 Lane(
-                    id: "none",
+                    id: rest.id,
                     title: self == .assignee ? String(localized: "Unassigned") : String(localized: "No parent"),
-                    issues: rest))
+                    issues: rest.issues, columns: rest.columns))
         }
         return lanes
     }
