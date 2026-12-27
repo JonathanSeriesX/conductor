@@ -4,6 +4,13 @@ import XCTest
 
 @testable import Conductor
 
+final class TestHostTests: XCTestCase {
+    @MainActor func testHostDoesNotReopenUserWindows() {
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "ApplePersistenceIgnoreState"))
+        XCTAssertFalse(NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue.hasPrefix("login-") == true })
+    }
+}
+
 final class JQLTests: XCTestCase {
     let account = UUID()
     /// Chips all off, whatever the Hide Done setting says.

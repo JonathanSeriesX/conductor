@@ -30,10 +30,17 @@ struct ConductorApp: App {
         if let last, !last.isHidden { last.isHidden = true }
     }
 
+    // The test host has no Keychain accounts, but shares the installed app's saved window state.
+    private static let hostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     init() {
         LaunchProbe.install()
         // Windows come back after ⌘Q whatever the system-wide "Close windows when quitting" setting says.
-        UserDefaults.standard.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        if Self.hostingTests {
+            UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+        } else {
+            UserDefaults.standard.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        }
         LaunchProbe.once("defaults.set")
         // The account caches decode on other threads while SwiftUI sets itself up.
         Session.prepare()
@@ -137,7 +144,7 @@ struct ConductorApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        .defaultLaunchBehavior(session.accounts.isEmpty ? .presented : .suppressed)
+        .defaultLaunchBehavior(session.accounts.isEmpty && !Self.hostingTests ? .presented : .suppressed)
         // Not in the Window menu: SwiftUI listed the sign-in card there as "Conductor", a second main window.
         .commandsRemoved()
 
