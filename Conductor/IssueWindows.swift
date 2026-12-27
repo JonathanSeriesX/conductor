@@ -83,6 +83,7 @@ import SwiftUI
     }
 
     private static var preparing: Task<Void, Never>?
+    private static var lastPick: ContinuousClock.Instant?
 
     /// The issue the main window previews: its page is laid out in the spare window once the user has left the Mac
     /// alone for a second, so that opened from the list (↩, a double-click) it only has to come forward, 100 ms
@@ -90,7 +91,13 @@ import SwiftUI
     static func prepare(_ target: IssueTarget?) {
         preparing?.cancel()
         guard let target else { return }
+        let now = ContinuousClock.now
+        let stepping = lastPick.map { now - $0 < .seconds(2) } ?? false
+        lastPick = now
         preparing = Task {
+            // While moving through the list, a pause between rows can look like idle time.
+            // Wait for the selection to settle before laying out a second copy of the page.
+            if stepping { try? await Task.sleep(for: .seconds(2)) }
             let any = CGEventType(rawValue: ~0)!  // kCGAnyInputEventType
             // For 20 s: its page is whole a moment after it is picked, and a draft typed meanwhile goes in too.
             for _ in 0..<80 {

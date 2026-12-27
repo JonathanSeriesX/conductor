@@ -101,6 +101,30 @@ private struct Switched: View {
         return try XCTUnwrap(rep.tiffRepresentation)
     }
 
+    func testMovingBetweenPreviewsLeavesTheSpareAloneUntilNeeded() async throws {
+        let first = try await shown("QA-1")
+        let next = try await shown("QA-2")
+        IssueWindows.open(first)
+        let window = try XCTUnwrap(IssueWindows.window(for: first))
+        await IssueWindows.opening?.value
+        window.close()
+        let spare = try XCTUnwrap(window.delegate as? IssueWindowController)
+
+        IssueWindows.prepare(first)
+        IssueWindows.prepare(next)
+        defer { IssueWindows.prepare(nil) }
+        try await Task.sleep(for: .milliseconds(1300))
+        XCTAssertEqual(spare.page.target, first)
+        XCTAssertFalse(window.isVisible)
+
+        // Opening the selection explicitly never waits for the idle timer.
+        IssueWindows.open(next)
+        await IssueWindows.opening?.value
+        XCTAssertTrue(IssueWindows.window(for: next) === window)
+        XCTAssertEqual(spare.page.target, next)
+        XCTAssertTrue(window.isVisible)
+    }
+
     /// A page laid out ahead said "1 minute ago" however much later its window came up.
     func testAPageLaidOutAheadComesUpWithItsAgesAsOfNow() async throws {
         let made = Date(timeIntervalSinceNow: -116)
