@@ -305,16 +305,30 @@ struct IssueWindow: View {
     var embedded = false
     /// The page's store, a new one for every issue its window opens on; nil in the preview, whose page keeps its own.
     var store: IssueDetailStore? = nil
-    /// Issues this window showed before the current one, so a jump to a subtask or link can come back. With the opening
-    /// they belong to: the next one starts without them from its first pass, which builds the title and its Back.
-    @State private var steps: (opening: ObjectIdentifier?, issues: [IssueTarget]) = (nil, [])
-    private var opening: ObjectIdentifier? { store.map(ObjectIdentifier.init) }
-    private var trail: [IssueTarget] {
-        get { steps.opening == opening ? steps.issues : [] }
-        nonmutating set { steps = (opening, newValue) }
+    /// The page builds Back on its first pass, before onChange can clear an old trail.
+    /// A link carries the trail to its destination. Picking a row starts fresh.
+    struct Trail {
+        var opening: ObjectIdentifier?
+        var destination: IssueTarget?
+        var issues: [IssueTarget] = []
+        var forward = true
+
+        func at(_ target: IssueTarget, opening: ObjectIdentifier?) -> Trail {
+            self.opening == opening && destination == target ? self : Trail()
+        }
+
+        // A second ⌘[ can run before the view re-renders with back = nil.
+        mutating func back(from target: IssueTarget, opening: ObjectIdentifier?) -> IssueTarget? {
+            guard self.opening == opening, destination == target, let last = issues.popLast() else { return nil }
+            destination = last
+            forward = false
+            return last
+        }
     }
-    @State private var navigating = false
-    @State private var forward = true
+
+    @State private var trail = Trail()
+    private var opening: ObjectIdentifier? { store.map(ObjectIdentifier.init) }
+    private var current: Trail { trail.at(target, opening: opening) }
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
@@ -325,20 +339,14 @@ struct IssueWindow: View {
                 IssueDetailView(
                     target: target, writes: st.writes,
                     open: {
-                        trail.append(target)
-                        navigating = true
-                        forward = true
+                        trail = Trail(opening: opening, destination: $0, issues: current.issues + [target])
                         target = $0
                     },
-                    back: trail.isEmpty
+                    back: current.issues.isEmpty
                         ? nil
                         : {
-                            // A second ⌘[ can run before the view re-renders with back = nil.
-                            guard let last = trail.popLast() else { return }
-                            navigating = true
-                            forward = false
-                            target = last
-                        }, embedded: embedded, forward: forward, store: store
+                            if let last = trail.back(from: target, opening: opening) { target = last }
+                        }, embedded: embedded, forward: current.forward, store: store
                 )
                 .equatable()
                 .environment(\.jira, st)
@@ -365,11 +373,9 @@ struct IssueWindow: View {
         }
         .writingToolsBehavior(.disabled)
         .onChange(of: target) {
-            if !navigating { trail = [] }  // another row was picked: that is a new start, not a step
-            navigating = false
+            if trail.destination != nil && trail.destination != target { trail = Trail() }
         }
-        // The window opened on another issue, or on the same one again.
-        .onChange(of: opening) { (trail, navigating, forward) = ([], false, true) }
+        .onChange(of: opening) { trail = Trail() }
         // The main window's monitor covers the preview column; a window of its own needs one.
         .background(
             embedded

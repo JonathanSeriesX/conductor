@@ -45,6 +45,21 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
     private var hint: Data?
     private var target: IssueTarget { IssueTarget(accountID: state.id, key: "QA-1") }
 
+    func testDirectSelectionDropsBackBeforeTheFirstPagePass() {
+        let linked = IssueTarget(accountID: state.id, key: "QA-2")
+        let other = IssueTarget(accountID: UUID(), key: linked.key)
+        var trail = IssueWindow.Trail(destination: linked, issues: [target])
+        XCTAssertEqual(trail.at(linked, opening: nil).issues, [target])
+        XCTAssertTrue(trail.at(target, opening: nil).issues.isEmpty)
+        XCTAssertTrue(trail.at(other, opening: nil).issues.isEmpty)
+        XCTAssertTrue(trail.at(linked, opening: ObjectIdentifier(state)).issues.isEmpty)
+        XCTAssertNil(trail.back(from: target, opening: nil))
+        XCTAssertEqual(trail.back(from: linked, opening: nil), target)
+        XCTAssertFalse(trail.at(target, opening: nil).forward)
+        XCTAssertNil(trail.back(from: target, opening: nil))
+        XCTAssertTrue(trail.at(linked, opening: nil).forward)
+    }
+
     override func setUp() async throws {
         session = Session()
         try XCTSkipUnless(session.accounts.isEmpty)
