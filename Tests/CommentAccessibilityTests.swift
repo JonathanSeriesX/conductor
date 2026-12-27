@@ -33,6 +33,38 @@ import XCTest
         XCTAssertEqual(actions, ["reply 1", "edit 1", "delete 1"])
     }
 
+    func testJumpKeepsATallCommentAndItsReplyButtonInView() throws {
+        let (window, thread) = fixture()
+        defer { window.close() }
+        let scroll = try XCTUnwrap(thread.enclosingScrollView)
+        var comments = (1...250).map { comment(String($0)) }
+        comments[125].body = .document(markdown: String(repeating: "A paragraph.\n\n", count: 10))
+        show(comments, in: thread)
+        thread.setFrameSize(NSSize(width: thread.frame.width, height: thread.height))
+        thread.layoutSubtreeIfNeeded()
+
+        // All rows before the target are one line high, including those still waiting for the idle pass.
+        let first = try XCTUnwrap(thread.subviews.compactMap { $0 as? CommentRowView }.first { $0.key?.id == "1" })
+        let lineHeight = first.frame.height
+        let y = 125 * (lineHeight + CommentThreadView.spacing)
+        XCTAssertGreaterThan(thread.unmeasured, 125)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        thread.layoutSubtreeIfNeeded()
+
+        let row = try XCTUnwrap(thread.subviews.compactMap { $0 as? CommentRowView }.first { $0.key?.id == "126" })
+        XCTAssertEqual(row.frame.minY, y, accuracy: 0.5)
+        XCTAssertGreaterThan(row.frame.height, lineHeight)
+        let reply = try XCTUnwrap(
+            NSAccessibility.unignoredChildren(from: [row]).compactMap {
+                $0 as? any NSAccessibilityProtocol
+            }.first { $0.accessibilityRole() == .button })
+        var target: String?
+        thread.onReply = { target = $0 }
+        XCTAssertTrue(reply.accessibilityPerformPress())
+        XCTAssertEqual(target, "126")
+    }
+
     func testInlineFilesHaveNamesAndCanBePreviewedFromAccessibilityTree() throws {
         let file = Attachment(
             id: "1", filename: "QA notes.pdf", mimeType: "application/pdf", size: 12,

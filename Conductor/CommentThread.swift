@@ -267,14 +267,18 @@ private struct HostedEditor: View {
     /// Row `i`'s text width: a reply's row starts one avatar further in.
     private func textWidth(_ i: Int) -> CGFloat { width - Self.textInset * (nested(i) ? 2 : 1) }
 
-    private func recomputeTops() {
-        var sum: CGFloat = 0
-        var n = 0
-        for h in heights.values where h.width >= 0 {
-            sum += h.height
-            n += 1
+    private func recomputeTops(keepingEstimate: Bool = false) {
+        // After a jump, one tall comment changed the estimate for every unmeasured row above the window.
+        // That moved the window onto another set of rows to measure and draw in the same frame (CON-262).
+        if !keepingEstimate {
+            var sum: CGFloat = 0
+            var n = 0
+            for h in heights.values where h.width >= 0 {
+                sum += h.height
+                n += 1
+            }
+            if n > 0 { estimate = sum / CGFloat(n) }
         }
-        if n > 0 { estimate = sum / CGFloat(n) }
         let est = estimate
         var y: CGFloat = 0
         tops.removeAll(keepingCapacity: true)
@@ -404,7 +408,7 @@ private struct HostedEditor: View {
                 // frames took the new height at once while their tops waited, and they overlapped as they scrolled
                 // in. Only the rows' places: the page hears of the height once, at the end.
                 if under {
-                    self.recomputeTops()
+                    self.recomputeTops(keepingEstimate: scrolling && anchor > 0)
                     self.needsLayout = true
                 }
                 if pending.isEmpty { break }
@@ -507,7 +511,7 @@ private struct HostedEditor: View {
             i += 1
         }
         if changed {
-            recomputeTops()
+            recomputeTops(keepingEstimate: top > 0 && CACurrentMediaTime() - scrolled < 0.1)
             heightChanged()
         }
         let est = estimate
