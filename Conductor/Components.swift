@@ -184,8 +184,11 @@ struct RemoteImage: View {
             ImageCache.missing.withLock { _ = $0.insert(url) }
             return nil
         }
-        LaunchProbe.once(
-            "img \(url.lastPathComponent) \(data.prefix(4).map { String(format: "%02x", $0) }.joined()) \(data.count)B")
+        if LaunchProbe.enabled {
+            LaunchProbe.once(
+                "img \(url.lastPathComponent) \(data.prefix(4).map { String(format: "%02x", $0) }.joined()) \(data.count)B"
+            )
+        }
         ImageCache.shared.setObject(img, forKey: url as NSURL)
         return img
     }

@@ -1048,7 +1048,7 @@ final class Session {
         launchAccounts = accounts
         let preview = IssueDetailStore.lastPreviewed
         let targets = [preview].compactMap { $0 } + IssueWindows.lastTargets.filter { $0 != preview }
-        IssueDetailStore.prepare(Set(targets))
+        IssueDetailStore.prepare(Set(targets.filter { t in accounts.contains { $0.id == t.accountID } }))
         // The list shown last, when its place is past its first page (see `ScrollMemory`): its whole list too, account
         // by account, so that its first frame stands on the row.
         decodingWhole.enter()
@@ -1071,9 +1071,13 @@ final class Session {
                 // Build restored pages beside the icon warm-up. Waiting for all the project's
                 // icons first could miss the window's only chance to take its page.
                 let pages = targets.filter { $0.accountID == account.id }
-                if !pages.isEmpty, c.me != nil {
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        IssueDetailStore.seed(pages, account: account, cached: c)
+                if !pages.isEmpty {
+                    if c.me == nil {
+                        IssueDetailStore.skipSeed(pages)
+                    } else {
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            IssueDetailStore.seed(pages, account: account, cached: c)
+                        }
                     }
                 }
                 ImageCache.warm(

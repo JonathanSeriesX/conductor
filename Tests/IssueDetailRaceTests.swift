@@ -10,6 +10,15 @@ final class IssueDetailRaceTests: XCTestCase {
     /// The same key on another site.
     let twin = IssueTarget(accountID: UUID(), key: "QA-1")
 
+    @MainActor func testMissingProfileReleasesOnlyItsOwnWindows() {
+        IssueDetailStore.prepare([target, twin])
+        defer { IssueDetailStore.skipSeed([twin]) }
+        IssueDetailStore.skipSeed([target])
+        XCTAssertFalse(IssueDetailStore.isSeeding(target))
+        XCTAssertNil(IssueDetailStore.takeSeed(target, writes: IssueWrites()))
+        XCTAssertTrue(IssueDetailStore.isSeeding(twin))
+    }
+
     @MainActor func testWriteSpinnerWaitsForSlowWritesAndStaysUntilTheLastOne() async throws {
         let s = try store()
         let state = AccountState(account: Account(site: URL(string: "https://writes.invalid")!, email: "e", token: "t"))

@@ -240,6 +240,11 @@ final class IssueDetailStore {
         }
     }
 
+    /// The account has no cached profile. No page will land until it connects.
+    nonisolated static func skipSeed(_ targets: [IssueTarget]) {
+        for target in targets { landed(target, nil) }
+    }
+
     /// `target`'s page is still being read.
     static func isSeeding(_ target: IssueTarget) -> Bool { seeded.withLock { $0.waiting[target] != nil } }
 

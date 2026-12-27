@@ -1211,7 +1211,7 @@ struct IssueListView: View {
             ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
         IssueRows(
             store: store, selection: $selection, toggled: toggled,
-            previewFocused: $previewFocused, chips: chipsHeight,
+            previewFocused: $previewFocused, chips: $chipsHeight,
             waitingForSearch: waitingForSearch,
             menu: { targets in
                 // Over a selected row the menu acts on the whole selection, else on the row under the pointer.
@@ -2092,7 +2092,7 @@ private struct IssueRows: View {
     @Binding var selection: Set<IssueTarget>
     @Binding var toggled: Set<String>
     @Binding var previewFocused: Bool
-    let chips: CGFloat
+    @Binding var chips: CGFloat
     let waitingForSearch: Bool
     let menu: (Set<IssueTarget>) -> NSMenu?
     let open: (Set<IssueTarget>) -> Void
@@ -2102,10 +2102,11 @@ private struct IssueRows: View {
 
     private func toggle(_ d: DisplayRow) {
         withAnimation(.snappy(duration: 0.25)) {
-            toggled.formSymmetricDifference([d.id])
-            guard !d.isOpen(toggled), !selection.isEmpty else { return }
+            let next = toggled.symmetricDifference([d.id])
+            toggled = next
+            guard !d.isOpen(next), !selection.isEmpty else { return }
             // Never leave hidden descendants selected for a subsequent keyboard or bulk action.
-            let visible = store.displayRows(toggled: toggled)
+            let visible = store.displayRows(toggled: next)
             let remaining = Set(visible.lazy.map(\.row.target).filter { selection.contains($0) })
             if remaining != selection { selection = remaining.isEmpty ? [d.row.target] : remaining }
         }
