@@ -2191,9 +2191,21 @@ private struct IssueRows: View {
             footer: spinner && store.isLoading ? .spinner : caption && !store.isLoading ? .caption : nil,
             selection: Binding(
                 get: { store.travelling.map { [$0] } ?? self.selection },
-                set: {
-                    store.travelling = nil
-                    self.selection = $0
+                set: { new in
+                    // One row picked with the mouse: the rows first, the page in the pass after, as for an arrow
+                    // (see `step`). Until then the row is where a held arrow's is, and the next key or click settles it.
+                    guard new.count == 1, let picked = new.first, new != self.selection else {
+                        store.travelling = nil
+                        self.selection = new
+                        return
+                    }
+                    store.travelling = picked
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(1))
+                        guard store.travelling == picked else { return }
+                        store.travelling = nil
+                        self.selection = [picked]
+                    }
                 }),
             chips: chips,
             content: { i in
