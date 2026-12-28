@@ -2860,11 +2860,14 @@ struct NativeSelectionOff: NSViewRepresentable {
         nonisolated(unsafe) private var monitor: Any?
         nonisolated(unsafe) private var observer: Any?
         nonisolated(unsafe) private var scrollEnd: Any?
+        nonisolated(unsafe) private var scrollStart: Any?
         nonisolated(unsafe) private var scrolled: Any?
         override func viewDidMoveToWindow() { find(attempt: 0) }
         deinit {
             if let monitor { NSEvent.removeMonitor(monitor) }
-            for o in [observer, scrollEnd, scrolled] { if let o { NotificationCenter.default.removeObserver(o) } }
+            for o in [observer, scrollEnd, scrollStart, scrolled] {
+                if let o { NotificationCenter.default.removeObserver(o) }
+            }
         }
 
         // Moves of the pointer alone: a scroll under a resting pointer leaves the tooltips where they were until it
@@ -2880,18 +2883,29 @@ struct NativeSelectionOff: NSViewRepresentable {
         }
         override func mouseEntered(with event: NSEvent) { pointerMoved() }
         override func mouseMoved(with event: NSEvent) { pointerMoved() }
-        override func mouseExited(with event: NSEvent) { hovered(nil) }
+        // Left for no other row, the last row keeps its tooltips: there is nothing they would show over.
+        override func mouseExited(with event: NSEvent) { resting?.cancel() }
 
+        /// The row the pointer rests on takes the tooltips, a quarter of a second after the pointer last moved: a
+        /// tooltip waits far longer. Moved at every row border the pointer crossed, the two rows drawn again cost 30
+        /// to 40 ms each time, a frame or two off whatever came next (a scroll begun as the pointer arrived).
         private func pointerMoved() {
-            guard let table, let window = table.window else { return }
+            resting?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.rested() }
+            resting = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        }
+        private var resting: DispatchWorkItem?
+        /// Under a scroll the tooltips stay where they are; the pointer's row is asked for as it ends.
+        private var scrolling = false
+
+        /// The list learns the row under the pointer first, then the table shows the row that had the tooltips and
+        /// the one the pointer is on again.
+        private func rested() {
+            guard !scrolling, let table, let window = table.window else { return }
             let p = table.convert(window.mouseLocationOutsideOfEventStream, from: nil)
             let row = table.visibleRect.contains(p) ? table.row(at: p) : -1
-            hovered(row >= 0 ? row : nil)
-        }
-
-        /// The list learns the row under the pointer first, then the table shows the row it left and the one it is on
-        /// again, the tooltips moved.
-        private func hovered(_ row: Int?) {
+            guard row >= 0 else { return }
             hover?(row)
             (table as? IssueOutline)?.coordinator?.hover(row)
         }
@@ -2935,7 +2949,16 @@ struct NativeSelectionOff: NSViewRepresentable {
             if let scrollEnd { NotificationCenter.default.removeObserver(scrollEnd) }
             scrollEnd = NotificationCenter.default.addObserver(
                 forName: NSScrollView.didEndLiveScrollNotification, object: table.enclosingScrollView, queue: .main
-            ) { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved() } }
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.scrolling = false
+                    self?.pointerMoved()
+                }
+            }
+            if let scrollStart { NotificationCenter.default.removeObserver(scrollStart) }
+            scrollStart = NotificationCenter.default.addObserver(
+                forName: NSScrollView.willStartLiveScrollNotification, object: table.enclosingScrollView, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.scrolling = true } }
             if let scrolled { NotificationCenter.default.removeObserver(scrolled) }
             scrolled = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification, object: table.enclosingScrollView?.contentView, queue: nil

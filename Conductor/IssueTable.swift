@@ -1603,9 +1603,9 @@ extension IssueTable {
         /// The row whose cell was shown last as the one under the pointer, by id.
         private var tipped: String?
 
-        /// The pointer is over row `row`, or none: the row it left and the one it is on take their cells again, the
+        /// The pointer rests on row `row`: the row that had the tooltips and this one take their cells again, the
         /// tooltips moved (see `ListRowView.tips`). The others are left be: read by every row, the hover redrew them
-        /// all at each row border the pointer crossed.
+        /// all.
         func hover(_ row: Int?) {
             let id = row.flatMap { items.indices.contains($0) ? items[$0].id : nil }
             guard id != tipped, let outline else { return }
