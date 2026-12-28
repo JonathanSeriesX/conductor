@@ -4,18 +4,120 @@
     {
       "layers": [
         {
+          "name": "Edge",
+          "image-name": "Front Edge.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [0, 27] },
+          "opacity-specializations": [
+            { "value": 0.47 },
+            { "appearance": "dark", "value": 0.47 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
+          "name": "Shimmer",
+          "image-name": "Front Shimmer.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [0, 27] },
+          "opacity-specializations": [
+            { "value": 0.44 },
+            { "appearance": "dark", "value": 0.55 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
+          "name": "Opal",
+          "image-name": "Front Opal.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [0, 27] },
+          "opacity-specializations": [
+            { "value": 0.93 },
+            { "appearance": "dark", "value": 0.97 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
           "image-name": "Front.png",
           "name": "Front",
           "glass": true,
           "position": { "scale": 0.43, "translation-in-points": [0, 27] }
+        },
+        {
+          "image-name": "Front Rim.png",
+          "name": "Outer rim",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [0, 27] },
+          "opacity-specializations": [
+            { "value": 0 },
+            { "appearance": "dark", "value": 1 },
+            { "appearance": "tinted", "value": 1 }
+          ]
         }
       ],
       "name": "Front",
-      "shadow": { "kind": "neutral", "opacity": 0.48 },
-      "translucency": { "enabled": false, "value": 0.5 }
+      "specular-specializations": [
+        { "value": true },
+        { "appearance": "dark", "value": false },
+        { "appearance": "tinted", "value": false }
+      ],
+      "shadow-specializations": [
+        { "value": { "kind": "neutral", "opacity": 0.6 } },
+        {
+          "appearance": "tinted",
+          "value": { "kind": "neutral", "opacity": 0.48 }
+        }
+      ],
+      "translucency-specializations": [
+        { "value": { "enabled": true, "value": 0.32 } },
+        { "appearance": "tinted", "value": { "enabled": false, "value": 0.5 } }
+      ],
+      "blur-material-specializations": [
+        { "value": 0.93 },
+        { "appearance": "tinted", "value": 0 }
+      ],
+      "refractivity-specializations": [
+        { "value": { "enabled": true, "strength": 0.36, "depth": 0.33 } },
+        {
+          "appearance": "tinted",
+          "value": { "enabled": false, "strength": 0.36, "depth": 0.33 }
+        }
+      ]
     },
     {
       "layers": [
+        {
+          "name": "Edge",
+          "image-name": "Middle Edge.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
+          "opacity-specializations": [
+            { "value": 0.47 },
+            { "appearance": "dark", "value": 0.47 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
+          "name": "Shimmer",
+          "image-name": "Middle Shimmer.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
+          "opacity-specializations": [
+            { "value": 0.44 },
+            { "appearance": "dark", "value": 0.55 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
+          "name": "Opal",
+          "image-name": "Middle Opal.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
+          "opacity-specializations": [
+            { "value": 0.93 },
+            { "appearance": "dark", "value": 0.97 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
         {
           "image-name": "Middle.png",
           "name": "Middle",
@@ -23,7 +125,6 @@
           "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
           "opacity-specializations": [
             { "value": 1 },
-            { "appearance": "dark", "value": 0.76 },
             { "appearance": "tinted", "value": 0.73 }
           ]
         },
@@ -35,22 +136,91 @@
           "fill-specializations": [
             { "value": { "solid": "srgb:0.83529,0.67059,0.29020,1.00000" } },
             {
-              "appearance": "dark",
-              "value": { "solid": "srgb:1.00000,0.79216,0.19608,1.00000" }
-            },
-            {
               "appearance": "tinted",
               "value": { "solid": "srgb:0.21961,0.21961,0.21961,1.00000" }
             }
+          ],
+          "opacity-specializations": [
+            { "value": 1 },
+            { "appearance": "dark", "value": 0 }
+          ]
+        },
+        {
+          "image-name": "Middle Rim.png",
+          "name": "Outer rim",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
+          "opacity-specializations": [
+            { "value": 0 },
+            { "appearance": "dark", "value": 1 },
+            { "appearance": "tinted", "value": 1 }
           ]
         }
       ],
       "name": "Middle",
-      "shadow": { "kind": "neutral", "opacity": 0.48 },
-      "translucency": { "enabled": false, "value": 0.5 }
+      "specular-specializations": [
+        { "value": true },
+        { "appearance": "dark", "value": false },
+        { "appearance": "tinted", "value": false }
+      ],
+      "shadow-specializations": [
+        { "value": { "kind": "neutral", "opacity": 0.6 } },
+        {
+          "appearance": "tinted",
+          "value": { "kind": "neutral", "opacity": 0.48 }
+        }
+      ],
+      "translucency-specializations": [
+        { "value": { "enabled": true, "value": 0.42 } },
+        { "appearance": "tinted", "value": { "enabled": false, "value": 0.5 } }
+      ],
+      "blur-material-specializations": [
+        { "value": 0.93 },
+        { "appearance": "tinted", "value": 0 }
+      ],
+      "refractivity-specializations": [
+        { "value": { "enabled": true, "strength": 0.36, "depth": 0.33 } },
+        {
+          "appearance": "tinted",
+          "value": { "enabled": false, "strength": 0.36, "depth": 0.33 }
+        }
+      ]
     },
     {
       "layers": [
+        {
+          "name": "Edge",
+          "image-name": "Back Edge.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [2, -22] },
+          "opacity-specializations": [
+            { "value": 0.47 },
+            { "appearance": "dark", "value": 0.47 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
+          "name": "Shimmer",
+          "image-name": "Back Shimmer.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [2, -22] },
+          "opacity-specializations": [
+            { "value": 0.44 },
+            { "appearance": "dark", "value": 0.55 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
+        {
+          "name": "Opal",
+          "image-name": "Back Opal.png",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [2, -22] },
+          "opacity-specializations": [
+            { "value": 0.93 },
+            { "appearance": "dark", "value": 0.97 },
+            { "appearance": "tinted", "value": 0 }
+          ]
+        },
         {
           "image-name": "Back.png",
           "name": "Back",
@@ -58,7 +228,6 @@
           "position": { "scale": 0.43, "translation-in-points": [2, -22] },
           "opacity-specializations": [
             { "value": 1 },
-            { "appearance": "dark", "value": 0.44 },
             { "appearance": "tinted", "value": 0.47 }
           ]
         },
@@ -70,19 +239,55 @@
           "fill-specializations": [
             { "value": { "solid": "srgb:0.83529,0.67059,0.29020,1.00000" } },
             {
-              "appearance": "dark",
-              "value": { "solid": "srgb:1.00000,0.79216,0.19608,1.00000" }
-            },
-            {
               "appearance": "tinted",
               "value": { "solid": "srgb:0.21961,0.21961,0.21961,1.00000" }
             }
+          ],
+          "opacity-specializations": [
+            { "value": 1 },
+            { "appearance": "dark", "value": 0 }
+          ]
+        },
+        {
+          "image-name": "Back Rim.png",
+          "name": "Outer rim",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [2, -22] },
+          "opacity-specializations": [
+            { "value": 0 },
+            { "appearance": "dark", "value": 1 },
+            { "appearance": "tinted", "value": 1 }
           ]
         }
       ],
       "name": "Back",
-      "shadow": { "kind": "neutral", "opacity": 0.48 },
-      "translucency": { "enabled": false, "value": 0.5 }
+      "specular-specializations": [
+        { "value": true },
+        { "appearance": "dark", "value": false },
+        { "appearance": "tinted", "value": false }
+      ],
+      "shadow-specializations": [
+        { "value": { "kind": "neutral", "opacity": 0.6 } },
+        {
+          "appearance": "tinted",
+          "value": { "kind": "neutral", "opacity": 0.48 }
+        }
+      ],
+      "translucency-specializations": [
+        { "value": { "enabled": true, "value": 0.58 } },
+        { "appearance": "tinted", "value": { "enabled": false, "value": 0.5 } }
+      ],
+      "blur-material-specializations": [
+        { "value": 0.93 },
+        { "appearance": "tinted", "value": 0 }
+      ],
+      "refractivity-specializations": [
+        { "value": { "enabled": true, "strength": 0.36, "depth": 0.33 } },
+        {
+          "appearance": "tinted",
+          "value": { "enabled": false, "strength": 0.36, "depth": 0.33 }
+        }
+      ]
     }
   ],
   "supported-platforms": { "squares": ["macOS"] }
