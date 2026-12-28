@@ -203,4 +203,28 @@ final class PerfTests: XCTestCase {
         await store.load(filters, accounts: [state], request: 2)
         XCTAssertEqual(ReloadStub.searches.withLock { $0 }, 5)
     }
+
+    /// The preview column's least size is measured once, answered from memory while the page changes, and measured
+    /// again once the page has been still; a measurement asks for no further one.
+    @MainActor func testTheColumnsLeastSizeIsMeasuredAgainOnlyOnceStill() async throws {
+        let kept = KeptMinimum()
+        var asked = 0
+        let measure = {
+            asked += 1
+            return CGSize(width: 283, height: 0)
+        }
+        XCTAssertEqual(kept.least(measure).width, 283)
+        XCTAssertEqual(kept.least(measure).width, 283)
+        XCTAssertEqual(asked, 1)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(kept.turn, 0, "the questions of the measuring pass ask for no other")
+        XCTAssertEqual(kept.least(measure).width, 283)
+        XCTAssertEqual(asked, 1, "a change is answered from memory")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(kept.turn, 1, "and measured once the page is still")
+        _ = kept.least(measure)
+        XCTAssertEqual(asked, 2)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(kept.turn, 1)
+    }
 }

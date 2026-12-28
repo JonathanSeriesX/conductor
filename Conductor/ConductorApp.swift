@@ -325,10 +325,12 @@ struct RootView: View {
                 } detail: {
                     if let sel = previewed {
                         // Nil-safe: SwiftUI reads the binding once more after Escape emptied the selection.
-                        IssueWindow(
-                            target: Binding(
-                                get: { previewed ?? sel }, set: { if previewed != nil { selection = [$0] } }),
-                            embedded: true)
+                        SettledMinimum {
+                            IssueWindow(
+                                target: Binding(
+                                    get: { previewed ?? sel }, set: { if previewed != nil { selection = [$0] } }),
+                                embedded: true)
+                        }
                     } else {
                         ContentUnavailableView(
                             selection.isEmpty ? "No Issue Selected" : "\(selection.count) Issues Selected",

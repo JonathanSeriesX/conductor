@@ -668,6 +668,69 @@ struct WindowEventMonitor: NSViewRepresentable {
     }
 }
 
+/// The preview column's least size, kept from its last measurement. The split view asks for it with every change of
+/// the page, two or three times a pass, and SwiftUI then measures the whole page at no width: 8 to 13 ms of each step
+/// between issues. It is the comment box's toolbar's width on every issue; what does move it (a reply box opening)
+/// is measured once the page has been still for a moment.
+struct SettledMinimum<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var kept = KeptMinimum()
+
+    var body: some View { KeepingMinimum(kept: kept, turn: kept.turn) { content } }
+}
+
+@MainActor @Observable final class KeptMinimum {
+    /// A new value has the column laid out again, and so measured.
+    private(set) var turn = 0
+    @ObservationIgnored private var size: CGSize?
+    @ObservationIgnored private var measured: TimeInterval = 0
+    @ObservationIgnored private var due: DispatchWorkItem?
+
+    func least(_ measure: () -> CGSize) -> CGSize {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let size else {
+            let fresh = measure()
+            (size, measured) = (fresh, now)
+            return fresh
+        }
+        // Not for the questions that follow a measurement, its own pass's: each would ask for the next one, forever.
+        if now - measured > 0.1 {
+            due?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.size = nil
+                self?.turn += 1
+            }
+            due = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+        }
+        return size
+    }
+}
+
+private struct KeepingMinimum: Layout {
+    let kept: KeptMinimum
+    let turn: Int
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard proposal == .zero, Thread.isMainThread else { return subviews[0].sizeThatFits(proposal) }
+        return MainActor.assumeIsolated { kept.least { subviews[0].sizeThatFits(proposal) } }
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+
+    // None: a column has nothing to align with, and the page's own guides are found by measuring it at no width too.
+    func explicitAlignment(
+        of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
+        cache: inout ()
+    ) -> CGFloat? { nil }
+    func explicitAlignment(
+        of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
+        cache: inout ()
+    ) -> CGFloat? { nil }
+}
+
 /// Lays the window's toolbar out before a frame is committed whenever a SwiftUI toolbar item has changed width (the
 /// list's count arriving, a longer title). AppKit's own pass cannot: an item that grows during the toolbar's layout
 /// re-requests one that is dropped when the pass returns, and a change SwiftUI applies inside the commit comes after
