@@ -142,7 +142,21 @@ final class CreateIssueModel {
         guard tgen == typesGeneration else { return }  // another project or account was picked during the disk read
         if gen == metaGeneration { isLoadingMeta = now == nil }
         if let now { await setTypes(now, st) }
-        if let list = await fresh.value, tgen == typesGeneration { await setTypes(list, st) }
+        if let list = await fresh.value {
+            if tgen == typesGeneration { await setTypes(list, st) }
+        } else if tgen == typesGeneration, !Connectivity.shared.offlineHosts.contains(st.host) {
+            // Jira answers 404 for a project deleted since the sidebar listed it. The catalog says whether it is
+            // gone, and takes it out of the sidebar and this window's pop-up.
+            await st.refreshCatalog()
+            if tgen == typesGeneration {
+                if !st.projects.contains(where: { $0.key == key }) {
+                    (types, type, fields, choice) = ([], nil, [], nil)
+                    error = String(localized: "Can't find \(p.name) in Jira")
+                } else if types.isEmpty {
+                    error = String(localized: "Couldn't load \(p.name)")
+                }
+            }
+        }
         if gen == metaGeneration { isLoadingMeta = false }  // else a fields lookup since owns the spinner
     }
 
@@ -180,7 +194,7 @@ final class CreateIssueModel {
         guard gen == metaGeneration else { return }
         if let list {
             setFields(list)
-        } else if fields.isEmpty, !Connectivity.shared.isOffline {
+        } else if fields.isEmpty, !Connectivity.shared.offlineHosts.contains(st.host) {
             // `has` assumes the usual fields while none are known, which would hide a create screen that failed to load.
             error = String(localized: "Couldn't load the fields for \(t.name).")
         }

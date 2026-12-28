@@ -79,12 +79,50 @@ final class BoardStub: URLProtocol {
     }
 }
 
+/// gone.atlassian.net lists one project, KEPT, and answers 404 for everything else, as Jira does for a deleted project.
+final class GoneStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "gone.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let listed = url.path().hasSuffix("project/search")
+        client?.urlProtocol(
+            self,
+            didReceive: HTTPURLResponse(url: url, statusCode: listed ? 200 : 404, httpVersion: nil, headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(
+            self,
+            didLoad: Data((listed ? #"{"values":[{"id":"1","key":"KEPT","name":"KEPT"}],"isLast":true}"# : "{}").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 final class MetaRaceTests: XCTestCase {
     private let client = JiraClient(
         account: Account(site: URL(string: "https://race.atlassian.net")!, email: "e", token: "t"))
 
     override func setUp() { URLProtocol.registerClass(BoardStub.self) }
     override func tearDown() { URLProtocol.unregisterClass(BoardStub.self) }
+
+    /// A project deleted on the site since the sidebar listed it: New Issue says so and waits for another project,
+    /// and the project leaves the account's list rather than a window with no types and no word why.
+    @MainActor func testNewIssueForADeletedProjectSaysSoAndDropsIt() async {
+        URLProtocol.registerClass(GoneStub.self)
+        defer { URLProtocol.unregisterClass(GoneStub.self) }
+        let st = AccountState(
+            account: Account(site: URL(string: "https://gone.atlassian.net")!, email: "e", token: "t"))
+        let project = { Project(id: $0, key: $0, name: $0, projectTypeKey: nil, avatarUrls: nil, favourite: nil) }
+        st.projects = [project("KEPT"), project("GONE")]
+        let m = CreateIssueModel(request: CreateRequest(), session: Session(accounts: []))
+        m.choice = ProjectChoice(project: project("GONE"), accountID: st.id)
+        await m.loadTypes(st)
+        XCTAssertEqual(st.projects.map(\.key), ["KEPT"])
+        XCTAssertNil(m.choice)
+        XCTAssertEqual(m.error, "Can't find GONE in Jira")
+        XCTAssertFalse(m.isLoadingMeta)
+        XCTAssertFalse(m.canSubmit)
+    }
 
     @MainActor func testRetryAfterAccountRemovalCannotSignItInOrRestoreItsError() async {
         let session = Session()
