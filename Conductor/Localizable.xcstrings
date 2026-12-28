@@ -38994,96 +38994,96 @@
         }
       }
     },
-    "The token is removed from the Keychain. Cached issues stay until the cache is cleared." : {
+    "The token is removed from the Keychain. This Mac deletes the cached issues and user profiles for this account." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "تتم إزالة الرمز من سلسلة المفاتيح. تبقى المشكلات المخزنة مؤقتًا حتى يتم مسح ذاكرة التخزين المؤقت."
+            "value" : "تتم إزالة الرمز من سلسلة المفاتيح. تُحذف المشكلات وملفات تعريف المستخدمين المخزنة مؤقتًا لهذا الحساب من جهاز Mac هذا."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Token wird aus dem Schlüsselbund entfernt. Zwischengespeicherte Vorgänge bleiben erhalten, bis der Cache geleert wird."
+            "value" : "Das Token wird aus dem Schlüsselbund entfernt. Die zwischengespeicherten Vorgänge und Benutzerprofile dieses Kontos werden von diesem Mac gelöscht."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El token se elimina del Llavero. Las incidencias en caché se conservan hasta que se borre la caché."
+            "value" : "El token se elimina del Llavero. Las incidencias y los perfiles de usuario de esta cuenta almacenados en caché se eliminan de este Mac."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le jeton est supprimé du trousseau. Les tickets en cache sont conservés jusqu’à ce que le cache soit vidé."
+            "value" : "Le jeton est supprimé du trousseau. Les tickets et les profils utilisateur mis en cache pour ce compte sont supprimés de ce Mac."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "टोकन कीचेन से हटा दिया जाता है। कैश किए गए इश्यू तब तक रहते हैं जब तक कैश साफ़ नहीं किया जाता।"
+            "value" : "टोकन कीचेन से हटा दिया जाता है। इस खाते के लिए कैश किए गए इश्यू और उपयोगकर्ता प्रोफ़ाइल इस Mac से हटा दिए जाते हैं।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Il token viene rimosso dal Portachiavi. I ticket nella cache restano finché la cache non viene svuotata."
+            "value" : "Il token viene rimosso dal Portachiavi. I ticket e i profili utente nella cache di questo account vengono eliminati da questo Mac."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "トークンはキーチェーンから削除されます。キャッシュされた課題は、キャッシュを消去するまで残ります。"
+            "value" : "トークンはキーチェーンから削除されます。このアカウント用にキャッシュされた課題とユーザープロファイルは、このMacから削除されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "토큰이 키체인에서 제거됩니다. 캐시된 이슈는 캐시를 지울 때까지 유지됩니다."
+            "value" : "토큰이 키체인에서 제거됩니다. 이 계정에 대해 캐시된 이슈와 사용자 프로필이 이 Mac에서 삭제됩니다."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Token zostanie usunięty z pęku kluczy. Zgłoszenia w pamięci podręcznej pozostaną do jej wyczyszczenia."
+            "value" : "Token zostanie usunięty z pęku kluczy. Zgłoszenia i profile użytkowników zapisane w pamięci podręcznej tego konta zostaną usunięte z tego Maca."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O token é removido das Chaves. Os itens em cache permanecem até que o cache seja limpo."
+            "value" : "O token é removido das Chaves. Os itens e perfis de usuário armazenados em cache para esta conta são apagados deste Mac."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Токен будет удален из Связки ключей. Задачи в кэше останутся до его очистки."
+            "value" : "Токен будет удален из Связки ключей. Кэшированные задачи и профили пользователей этой учетной записи будут удалены с этого Mac."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Belirteç Anahtar Zinciri'nden kaldırılır. Önbellekteki konular, önbellek temizlenene kadar kalır."
+            "value" : "Belirteç Anahtar Zinciri'nden kaldırılır. Bu hesap için önbelleğe alınan konular ve kullanıcı profilleri bu Mac’ten silinir."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Токен буде вилучено з в’язки. Кешовані задачі зберігатимуться, доки кеш не буде очищено."
+            "value" : "Токен буде вилучено з в’язки. Кешовані задачі та профілі користувачів цього облікового запису буде видалено з цього Mac."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "令牌将从钥匙串中移除。缓存的事务会保留，直到清除缓存。"
+            "value" : "令牌将从钥匙串中移除。此帐户缓存的事务和用户个人资料将从这台 Mac 上删除。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "權杖會從鑰匙圈中移除。快取的問題會保留，直到清除快取為止。"
+            "value" : "權杖會從鑰匙圈中移除。此帳號快取的問題和使用者個人檔案會從這部 Mac 刪除。"
           }
         }
       }

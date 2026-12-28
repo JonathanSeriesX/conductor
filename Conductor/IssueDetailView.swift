@@ -176,6 +176,17 @@ final class IssueDetailStore {
     /// after its list, the last issue still in the preview meanwhile. Jira's copy follows either way.
     private static var recent: [PageSeed] = []
 
+    static func forget(account id: UUID) {
+        recent.removeAll { $0.target.accountID == id }
+        seeded.withLock { seeds in
+            seeds.pages = seeds.pages.filter { $0.key.accountID != id }
+            for target in seeds.waiting.keys where target.accountID == id {
+                seeds.waiting.removeValue(forKey: target)?.leave()
+            }
+        }
+        if lastPreviewed?.accountID == id { lastPreviewed = nil }
+    }
+
     /// `target`'s page as it was shown last, under the edits still on their way.
     static func recentSeed(_ target: IssueTarget, writes: IssueWrites) -> PageSeed? {
         guard var seed = recent.last(where: { $0.target == target }) else { return nil }
@@ -323,7 +334,10 @@ final class IssueDetailStore {
         revision += 1
         let read = revision
         let version = state.writes.version(key)
-        func current() -> Bool { holds(state, key) && revision == read && state.writes.version(key) == version }
+        func current() -> Bool {
+            !state.account.cacheAccess.isRemoved && holds(state, key) && revision == read
+                && state.writes.version(key) == version
+        }
         if full { asking = IssueTarget(accountID: state.id, key: key) }
         defer { if revision == read { asking = nil } }
         let client = state.client

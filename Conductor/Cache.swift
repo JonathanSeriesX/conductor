@@ -8,7 +8,15 @@ import ImageIO
 enum DiskCache {
     private static let root: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appending(path: "Conductor/cache", directoryHint: .isDirectory)
+        let root = base.appending(path: "Conductor/cache", directoryHint: .isDirectory)
+        // A quit can interrupt the background deletion. Only retry folders retired by this app.
+        queue.async {
+            let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            for url in files where url.lastPathComponent.hasPrefix(".removed-") {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        return root
     }()
 
     private static func folder(_ account: Account) -> URL {
@@ -16,9 +24,33 @@ enum DiskCache {
     }
 
     private static func file(_ account: Account, _ name: String) -> URL {
-        let folder = folder(account)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appending(path: safe(name) + ".json")
+        folder(account).appending(path: safe(name) + ".json")
+    }
+
+    private static func writableFile(_ account: Account, _ name: String) -> URL? {
+        guard !account.cacheAccess.isRemoved else { return nil }
+        let url = file(account, name)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Retire the folder in write order before another sign-in can read it. Delete the files off the main thread.
+    static func remove(_ account: Account) {
+        account.cacheAccess.removed.withLock { $0 = true }
+        account.cacheAccess.mentions.withLock { $0.names.removeAll() }
+        let dir = folder(account)
+        queue.sync { discard(dir) }
+    }
+
+    private static func discard(_ dir: URL) {
+        let fm = FileManager.default
+        let retired = root.appending(path: ".removed-\(UUID().uuidString)")
+        do {
+            try fm.moveItem(at: dir, to: retired)
+            queue.async { try? FileManager.default.removeItem(at: retired) }
+        } catch {
+            if fm.fileExists(atPath: dir.path) { try? fm.removeItem(at: dir) }
+        }
     }
 
     /// An account given a new site (a Server that moved host) takes its copies along; nothing on the same host. What
@@ -28,12 +60,10 @@ enum DiskCache {
         let from = folder(old)
         let to = folder(new)
         guard from != to else { return }
-        let leftover = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         queue.sync {
-            try? FileManager.default.moveItem(at: to, to: leftover)
+            discard(to)
             try? FileManager.default.moveItem(at: from, to: to)
         }
-        queue.async { try? FileManager.default.removeItem(at: leftover) }
     }
 
     private static func safe(_ s: String) -> String {
@@ -57,7 +87,7 @@ enum DiskCache {
     /// The first pages of the lists saved most recently, by file name: the sidebar's lists (refreshed every launch)
     /// and whatever was open last, so the window can draw them in its first frame.
     static func recentLists(account: Account, limit: Int = 12) -> [String: [Issue]] {
-        let folder = file(account, "x").deletingLastPathComponent()
+        let folder = folder(account)
         let files =
             (try? FileManager.default.contentsOfDirectory(
                 at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -87,8 +117,7 @@ enum DiskCache {
 
     /// `asOf` dates the file (its modification date) to when what it holds was current, rather than when it was written.
     static func save(_ value: some Encodable, account: Account, name: String, asOf: Date? = nil) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        let url = file(account, name)
+        guard let url = writableFile(account, name), let data = try? JSONEncoder().encode(value) else { return }
         try? data.write(to: url, options: .atomic)
         if let asOf { try? FileManager.default.setAttributes([.modificationDate: asOf], ofItemAtPath: url.path) }
     }
@@ -129,7 +158,10 @@ enum DiskCache {
         }
 
         func saveAsync(account: Account, name: String, replacing previous: Self?) {
-            queue.async { _ = try? save(to: file(account, name), replacing: previous) }
+            queue.async {
+                guard let url = writableFile(account, name) else { return }
+                _ = try? save(to: url, replacing: previous)
+            }
         }
     }
 

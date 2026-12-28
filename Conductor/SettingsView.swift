@@ -127,7 +127,9 @@ extension View {
             }
             Button("Cancel", role: .cancel) { account.wrappedValue = nil }
         } message: {
-            Text("The token is removed from the Keychain. Cached issues stay until the cache is cleared.")
+            Text(
+                "The token is removed from the Keychain. This Mac deletes the cached issues and user profiles for this account."
+            )
         }
     }
 }

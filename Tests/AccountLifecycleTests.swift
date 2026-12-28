@@ -252,6 +252,55 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(session.states.map(\.id), [old.id])
     }
 
+    func testRemovalDeletesOnlyThatUsersCacheEvenWithPendingWrites() async {
+        let removed = account("removed")
+        let other = Account(site: removed.site, email: "other", token: "remaining")
+        fixtures.append(other)
+        let session = Session(accounts: [removed, other])
+        let target = IssueTarget(accountID: removed.id, key: "QA-1")
+        let twin = IssueTarget(accountID: other.id, key: target.key)
+        IssueDetailStore.prepare([target, twin])
+        defer { IssueDetailStore.skipSeed([target, twin]) }
+        let folder = URL.applicationSupportDirectory.appending(path: "Conductor/cache/\(removed.site.host()!)|tester")
+        for user in [removed, other] {
+            DiskCache.save(user.email, account: user, name: "me")
+            DiskCache.saveAsync([user.email], account: user, name: "people")
+            DiskCache.saveAsync(user.email, account: user, name: "issue-QA-1")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        session.remove(removed)
+        XCTAssertFalse(IssueDetailStore.isSeeding(target))
+        XCTAssertTrue(IssueDetailStore.isSeeding(twin))
+        await DiskCache.drained()
+        XCTAssertNil(DiskCache.load(String.self, account: removed, name: "me"))
+        XCTAssertNil(DiskCache.load([String].self, account: removed, name: "people"))
+        XCTAssertNil(DiskCache.load(String.self, account: removed, name: "issue-QA-1"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(DiskCache.load(String.self, account: other, name: "me"), "other")
+        XCTAssertEqual(DiskCache.load(String.self, account: other, name: "issue-QA-1"), "other")
+        XCTAssertEqual(session.accounts, [other])
+    }
+
+    func testLateWritesCannotRefillCacheAfterSigningBackIn() async throws {
+        let user = account("valid")
+        let session = Session(accounts: [])
+        let old = try await session.add(user)
+        let beforeUpdate = old.account
+        var updated = user
+        updated.token = "updated"
+        try await session.add(updated)
+        session.remove(user)
+        let fresh = try await session.add(user)
+        DiskCache.saveAsync("fresh", account: fresh.account, name: "issue-QA-1")
+        DiskCache.saveAsync("old", account: old.account, name: "issue-QA-1")
+        DiskCache.saveAsync("before update", account: beforeUpdate, name: "issue-QA-1")
+        DiskCache.ListSnapshot(rows: [], date: .now).saveAsync(
+            account: old.account, name: "listfull-old", replacing: nil)
+        await DiskCache.drained()
+        XCTAssertEqual(DiskCache.load(String.self, account: fresh.account, name: "issue-QA-1"), "fresh")
+        XCTAssertNil(DiskCache.modified(account: fresh.account, name: "listfull-old"))
+    }
+
     func testRemovingBeforeRestoreDoesNotSendStoredCredentials() async {
         let old = account("old")
         let session = Session(accounts: [old])

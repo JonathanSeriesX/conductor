@@ -1059,7 +1059,9 @@ final class Session {
             let mine = accounts.filter { last.list.accounts.contains($0.id) }
             DispatchQueue.concurrentPerform(iterations: mine.count) { i in
                 guard let issues: [Issue] = DiskCache.load(account: mine[i], name: name) else { return }
-                wholes.withLock { $0[mine[i].id] = (name, issues) }
+                wholes.withLock {
+                    if !mine[i].cacheAccess.isRemoved { $0[mine[i].id] = (name, issues) }
+                }
             }
         }
         for account in accounts {
@@ -1192,6 +1194,7 @@ final class Session {
     func add(_ account: Account) async throws -> AccountState {
         var account = account
         if let twin = stored.first(where: { $0.isTwin(of: account) }) { account.id = twin.id }
+        account.cacheAccess = stored.first(where: { $0.id == account.id })?.cacheAccess ?? Account.CacheAccess()
         let change = accountChanges[account.id]
         let result: Result<AccountState.Check, any Error>
         do {
@@ -1263,6 +1266,9 @@ final class Session {
         Notifier.shared.reset(account.id)
         connecting.removeAll { $0.id == account.id }
         st?.signOut()
+        DiskCache.remove(current)
+        IssueDetailStore.forget(account: account.id)
+        Self.wholes.withLock { $0[account.id] = nil }
         states.removeAll { $0.id == account.id }
         stored.removeAll { $0.id == account.id }
         unreachable[account.id] = nil

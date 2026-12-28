@@ -9,6 +9,18 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
     var email: String
     var token: String
 
+    /// Copies held by outstanding requests share this sign-in's lifetime. Signing back in reuses the id.
+    final class CacheAccess: Sendable {
+        let removed = Mutex(false)
+        var isRemoved: Bool { removed.withLock { $0 } }
+        let mentions = Mutex((loaded: false, names: [String: String]()))
+    }
+    var cacheAccess = CacheAccess()
+    private enum CodingKeys: String, CodingKey { case id, site, email, token }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.site == rhs.site && lhs.email == rhs.email && lhs.token == rhs.token
+    }
+
     /// The id is derived from host + email so a re-added account (or a dev launch) matches windows restored from a previous run.
     init(site: URL, email: String, token: String) {
         self.site = site
@@ -677,12 +689,14 @@ struct JiraClient: Sendable {
     /// The display names of the usernames `wanted`, and of whoever else is known.
     private func mentionNames(_ wanted: Set<String>, known: [String: String] = [:]) async -> [String: String] {
         guard !wanted.isEmpty else { return known }
-        let host = account.site.host() ?? ""
-        if Self.mentionNamesRead.withLock({ $0.insert(host).inserted }) {
-            let disk: [String: String] = DiskCache.load(account: account, name: "mention-names") ?? [:]
-            Self.mentionNames.withLock { $0[host, default: [:]].merge(disk) { run, _ in run } }
+        var names = account.cacheAccess.mentions.withLock { cache in
+            if !cache.loaded {
+                let disk: [String: String] = DiskCache.load(account: account, name: "mention-names") ?? [:]
+                cache.names.merge(disk) { run, _ in run }
+                cache.loaded = true
+            }
+            return cache.names
         }
-        var names = Self.mentionNames.withLock { $0[host] ?? [:] }
         names.merge(known) { _, new in new }
         let unknown = wanted.subtracting(names.keys)
         var fetched: [String: String] = [:]
@@ -706,9 +720,9 @@ struct JiraClient: Sendable {
             names.merge(fetched) { _, new in new }
         }
         // Merged, not replaced: pages named at once (a prefetch completes eight) would drop each other's names.
-        let all = Self.mentionNames.withLock { [names] in
-            $0[host, default: [:]].merge(names) { _, new in new }
-            return $0[host] ?? [:]
+        let all = account.cacheAccess.mentions.withLock { [names] in
+            $0.names.merge(names) { _, new in new }
+            return $0.names
         }
         // Kept for the next launch once Jira named someone; one it refused is asked again then.
         if fetched.contains(where: { $0.key != $0.value }) {
@@ -716,16 +730,12 @@ struct JiraClient: Sendable {
         }
         return names
     }
-    /// Display names by username, per Server host, for the whole run; one Jira could not return maps to itself.
-    private static let mentionNames = Mutex<[String: [String: String]]>([:])
-    /// The hosts whose names kept on disk are read already, once a run.
-    private static let mentionNamesRead = Mutex<Set<String>>([])
 
     /// Server: the site's people name the mentions of them, without a request each.
     func knowing(_ people: [JiraUser]) {
         guard server else { return }
         let names = Dictionary(people.map { ($0.accountId, $0.displayName) }) { first, _ in first }
-        Self.mentionNames.withLock { $0[account.site.host() ?? "", default: [:]].merge(names) { _, new in new } }
+        account.cacheAccess.mentions.withLock { $0.names.merge(names) { _, new in new } }
     }
 
     /// Server: each issue's epic, read from its epic-link field as a bare key, gets its summary, status and type,
