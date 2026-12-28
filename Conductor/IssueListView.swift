@@ -2097,6 +2097,11 @@ private struct ListToolbar: ViewModifier {
                     // Only what moves the column's minimum: each write runs the whole window's body again.
                     if max(420, $0 + 150) != max(420, titleWidth + 150) { titleWidth = $0 }
                 }
+                // A slot of the room the column's minimum leaves the title (420 - 150), so a title that fits never
+                // changes the item's width: one that did sat centred in the old slot, up to 7 pt off its place,
+                // until the toolbar's next layout.
+                // ponytail: a title wider than 270 still resizes the item and leans on ToolbarRelayout.
+                .frame(minWidth: 270, alignment: .leading)
             }
             .glassTitle()
             ToolbarItem(id: "new") {
