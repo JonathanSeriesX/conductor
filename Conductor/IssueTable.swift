@@ -179,19 +179,58 @@ struct TableCell: View, Equatable {
             if separator, case .issue(let row) = content {
                 // From the summary to the row's end, as the list's separators ran.
                 Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
-                    .padding(.leading, 42 + CGFloat(row.d.inset) * 24).padding(.trailing, 16)
+                    .padding(.leading, 42 + row.d.indentation).padding(.trailing, 16)
             }
         }
-        .background(alignment: .leading) {
-            if case .issue(let row) = content, row.d.inEpic {
-                Rectangle().fill(row.emphasized ? Color.white.opacity(0.55) : Color(nsColor: .separatorColor))
-                    .frame(width: 1).padding(.leading, 24)
+        .background {
+            if case .issue(let row) = content {
+                let opens = row.expanded && !row.d.children.isEmpty
+                if row.d.depth > 0 || opens {
+                    IssueBranches(continues: row.d.continues, opens: opens)
+                        .stroke(
+                            row.emphasized ? Color.white.opacity(0.7) : Color.primary.opacity(0.24),
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                        )
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .background {
             if case .issue(let row) = content { row.selectionBlock }
         }
         .environment(session)
+    }
+}
+
+/// Each row draws its own section of the tree, so branches follow the row through
+/// folding, sorting and reuse. The elbow lines up with the icon even on a wrapped title.
+private struct IssueBranches: Shape {
+    let continues: [Bool]
+    let opens: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        var x = rect.minX + 24  // 16 pt cell padding and half the icon
+        let y = rect.minY + 18  // 8 pt padding, 2 pt icon offset and half the icon
+        for (i, more) in continues.enumerated() {
+            if more {
+                path.move(to: CGPoint(x: x, y: rect.minY))
+                path.addLine(to: CGPoint(x: x, y: rect.maxY))
+            }
+            if i + 1 == continues.count {
+                path.move(to: CGPoint(x: x, y: more ? y - 9 : rect.minY))
+                if !more { path.addLine(to: CGPoint(x: x, y: y - 9)) }
+                path.addQuadCurve(to: CGPoint(x: x + 9, y: y), control: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: x + 12, y: y))
+            }
+            x += DisplayRow.indent
+        }
+        if opens {
+            path.move(to: CGPoint(x: x, y: y + 12))
+            path.addLine(to: CGPoint(x: x, y: rect.maxY))
+        }
+        return path
     }
 }
 
@@ -248,7 +287,7 @@ private struct ListRowLabelStyle: LabelStyle {
     func height(_ row: ListRowView, width: CGFloat) -> CGFloat {
         let issue = row.d.row.issue
         // TableCell insets, type icon and gap, then the spacer after the summary in IssueRow.
-        var room = width - 32 - 16 - 10 - 8 - CGFloat(row.d.inset) * 24
+        var room = width - 32 - 16 - 10 - 8 - row.d.indentation
         if let date = row.sort.date(of: issue) {
             let label = relativeDay(date)
             if days[label] == nil { days[label] = size(.day(label)).width }
@@ -579,7 +618,7 @@ extension IssueTable {
             for i in rows.indices {
                 let a = rows[i]
                 let b = old[i]
-                if a.row === b.row, a.inset == b.inset, a.depth == b.depth,
+                if a.row === b.row, a.depth == b.depth,
                     a.children.isEmpty == b.children.isEmpty
                 {
                     continue
@@ -604,7 +643,7 @@ extension IssueTable {
                 viewed: d.row.issue.fields.lastViewed, created: d.row.issue.fields.created,
                 due: d.row.issue.fields.duedate,
                 crumb: d.parentCrumb != nil,
-                depth: d.inset, folds: !d.children.isEmpty, row: d.row)
+                depth: d.depth, folds: !d.children.isEmpty, row: d.row)
         }
 
         /// What every row's height depends on (`layout`): the account tag, and the field the order is by, which picks the
@@ -1477,7 +1516,7 @@ extension IssueTable {
             // pass.
             guard let rows = parent?.rows, i < rows.count else { return key == RowKey() }
             let d = rows[i]
-            if key.row === d.row, key.depth == d.inset && key.crumb == (d.parentCrumb != nil),
+            if key.row === d.row, key.depth == d.depth && key.crumb == (d.parentCrumb != nil),
                 key.folds == !d.children.isEmpty
             {
                 return true

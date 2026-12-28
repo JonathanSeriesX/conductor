@@ -72,8 +72,12 @@ final class ListPatchTests: XCTestCase {
         let same = IssueTable.Coordinator.sameLayout
         XCTAssertTrue(same(before, after))
         var deeper = after
-        deeper[0].inset += 1
+        deeper[0].continues = [false]
         XCTAssertFalse(same(before, deeper))
+        var middle = deeper
+        middle[0].continues = [true]
+        XCTAssertNotEqual(middle, deeper)
+        XCTAssertTrue(same(middle, deeper))
         store.patch([row.target]) { $0.fields.summary = "Changed" }
         XCTAssertFalse(same(before, store.displayRows(toggled: [])))
         let other = AccountState(account: Account(site: URL(string: "https://other.invalid")!, email: "e", token: "t"))

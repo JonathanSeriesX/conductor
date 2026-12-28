@@ -1989,7 +1989,8 @@ final class NestAndBoardColumnTests: XCTestCase {
             task.fields.summary = title
             for inset in 0...2 {
                 let row = ListRowView(
-                    d: DisplayRow(row: ListRow(issue: task, state: state), inset: inset),
+                    d: DisplayRow(
+                        row: ListRow(issue: task, state: state), continues: Array(repeating: false, count: inset)),
                     site: false, sort: .init(field: inset == 0 ? .due : .updated, descending: true),
                     selected: false, emphasized: false, above: false, below: false, expanded: false,
                     pending: false, stale: false, tips: false, toggle: nil)
@@ -2034,7 +2035,7 @@ final class NestAndBoardColumnTests: XCTestCase {
         }
     }
 
-    @MainActor func testEpicOutlineAndStandaloneTasksShareTheirSortAndInset() throws {
+    @MainActor func testEpicBranchesFollowSiblingOrderAndStandaloneTasksStayAtTheRoot() throws {
         let state = AccountState(
             account: Account(site: URL(string: "https://a.atlassian.net")!, email: "e", token: "t"))
         var epic = try issue("A-1", minute: 5)
@@ -2052,13 +2053,17 @@ final class NestAndBoardColumnTests: XCTestCase {
         let visible = DisplayRow.nest(rows, toggled: [], sort: sort)
         XCTAssertEqual(visible.map(\.row.issue.key), ["A-1", "A-4", "A-3", "A-2", "A-6"])
         XCTAssertEqual(visible.map(\.depth), [0, 1, 1, 0, 0])
-        XCTAssertEqual(visible.map(\.inset), [0, 1, 1, 1, 1])
-        XCTAssertEqual(visible.map(\.inEpic), [false, true, true, false, false])
+        XCTAssertEqual(visible.map(\.continues), [[], [true], [false], [], []])
         XCTAssertTrue(visible.allSatisfy { $0.parentCrumb == nil })
         let open = DisplayRow.nest(rows, toggled: [rows[2].id], sort: sort)
         XCTAssertEqual(open.map(\.depth), [0, 1, 2, 1, 0, 0])
+        XCTAssertEqual(open.map(\.continues), [[], [true], [true, false], [false], [], []])
+        let reversed = DisplayRow.nest(rows, toggled: [rows[2].id], sort: .init(field: .updated, descending: false))
+        XCTAssertEqual(reversed.map(\.row.issue.key), ["A-6", "A-2", "A-1", "A-3", "A-4", "A-5"])
+        XCTAssertEqual(reversed.map(\.continues), [[], [], [], [true], [false], [false, false]])
         let closed = DisplayRow.nest(rows, toggled: [rows[2].id, rows[3].id], sort: sort)
         XCTAssertEqual(closed.map(\.row.issue.key), ["A-1", "A-2", "A-6"])
+        XCTAssertTrue(closed.allSatisfy { $0.continues.isEmpty })
         let server = DisplayRow.nest(rows, toggled: [], sort: .init(field: .created, descending: true))
         XCTAssertEqual(server.map(\.row.issue.key), ["A-2", "A-1", "A-3", "A-4", "A-6"])
         let other = AccountState(

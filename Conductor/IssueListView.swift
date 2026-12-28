@@ -15,19 +15,20 @@ final class ListRow: Identifiable, Sendable {
     var target: IssueTarget { IssueTarget(accountID: state.id, key: issue.key) }
 }
 
-/// Logical depth controls navigation. In a mixed list a standalone task starts at the same
-/// inset as an epic's child, but has no parent to jump to or guide connecting it to the row above.
 struct DisplayRow: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row === rhs.row && lhs.depth == rhs.depth && lhs.inset == rhs.inset && lhs.inEpic == rhs.inEpic
+        lhs.row === rhs.row && lhs.continues == rhs.continues
             && lhs.children.elementsEqual(rhs.children, by: { $0 === $1 })
     }
 
     var row: ListRow
     var children: [ListRow] = []
-    var depth = 0
-    var inset = 0
-    var inEpic = false
+    /// One entry per visible ancestor. A later sibling at that level keeps its line
+    /// going through this row, including when this row is itself a subtask.
+    var continues: [Bool] = []
+    var depth: Int { continues.count }
+    static let indent: CGFloat = 24
+    var indentation: CGFloat { CGFloat(depth) * Self.indent }
     var id: String { row.id }
     var parentCrumb: IssueRef? { depth == 0 ? row.issue.fields.parent : nil }
 
@@ -75,20 +76,19 @@ struct DisplayRow: Identifiable, Equatable {
             }
             return dated.sorted { sort.descending ? $0.date > $1.date : $0.date < $1.date }.map(\.row)
         }
-        let mixed = top.contains { $0.issue.isEpic }
         var out: [DisplayRow] = []
         out.reserveCapacity(rows.count)
-        func append(_ r: ListRow, depth: Int, inset: Int, inEpic: Bool) {
-            let d = DisplayRow(row: r, children: children[r.id] ?? [], depth: depth, inset: inset, inEpic: inEpic)
+        func append(_ r: ListRow, continues: [Bool]) {
+            let d = DisplayRow(row: r, children: children[r.id] ?? [], continues: continues)
             out.append(d)
             guard !d.children.isEmpty, d.isOpen(toggled) else { return }
-            for child in ordered(d.children) {
-                append(child, depth: depth + 1, inset: inset + 1, inEpic: inEpic || r.issue.isEpic)
-            }
+            let kids = ordered(d.children)
+            // Share the same guides across all but the last sibling.
+            let through = continues + [true]
+            for child in kids.dropLast() { append(child, continues: through) }
+            if let last = kids.last { append(last, continues: continues + [false]) }
         }
-        for r in ordered(top) {
-            append(r, depth: 0, inset: mixed && !r.issue.isEpic ? 1 : 0, inEpic: false)
-        }
+        for r in ordered(top) { append(r, continues: []) }
         return out
     }
 }
@@ -2387,7 +2387,7 @@ struct ListRowView: View, Equatable {
         // The same row is the same issue (a `ListRow` never changes): no whole issue compared for each row shown, on
         // every update.
         (a.d.row === b.d.row || a.d.row.issue == b.d.row.issue && a.d.row.state === b.d.row.state)
-            && a.d.depth == b.d.depth && a.d.inset == b.d.inset && a.d.inEpic == b.d.inEpic
+            && a.d.continues == b.d.continues
             && a.d.children.count == b.d.children.count && a.site == b.site && a.sort == b.sort
             && a.selected == b.selected && a.emphasized == b.emphasized && a.above == b.above && a.below == b.below
             && a.expanded == b.expanded && a.pending == b.pending && a.stale == b.stale && a.tips == b.tips
@@ -2397,7 +2397,8 @@ struct ListRowView: View, Equatable {
         let row = d.row
         IssueRow(
             issue: row.issue, site: site ? (row.state.title, row.state.color) : nil, date: sort.date(of: row.issue),
-            dayOnly: sort.field == .due, depth: d.inset, parentCrumb: d.parentCrumb, folded: d.children.count,
+            dayOnly: sort.field == .due, indentation: d.indentation, parentCrumb: d.parentCrumb,
+            folded: d.children.count,
             expanded: expanded, toggle: toggle, pending: pending, tips: tips
         )
         .opacity(stale ? 0.45 : 1)
@@ -2439,7 +2440,7 @@ struct IssueRow: View {
     /// A due date is a calendar day; its tooltip shows no time.
     var dayOnly = false
     /// Visual indentation in the outline.
-    var depth = 0
+    var indentation: CGFloat = 0
     var parentCrumb: IssueRef?
     /// Children in this list; a chevron shows when there are any.
     var folded = 0
@@ -2535,10 +2536,10 @@ struct IssueRow: View {
             }
         }
         .padding(.vertical, 4)
-        .padding(.leading, CGFloat(depth) * 24)
+        .padding(.leading, indentation)
         // The separator runs from the summary to the row's end on every row; a row with a chevron button would
         // otherwise get its own, shorter guess.
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 26 + CGFloat(depth) * 24 }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 26 + indentation }
         .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] }
     }
 }
