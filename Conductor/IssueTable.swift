@@ -156,7 +156,9 @@ struct TableCell: View, Equatable {
                 if row.pending || row.toggle != nil || row.d.parentCrumb != nil {
                     row
                 } else {
-                    row.drawingGroup()
+                    // The selected icon's backing extends 2 pt into the leading margin.
+                    // Give it room in the bitmap without moving the row's content.
+                    row.padding(.leading, 2).drawingGroup().padding(.leading, -2)
                 }
             case .spinner:
                 HStack {
