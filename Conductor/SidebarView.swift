@@ -130,7 +130,12 @@ struct ListFilters: Hashable, Codable {
                 case .updated, .created, .viewed:
                     d ? String(localized: "Newest first") : String(localized: "Oldest first")
                 case .due: d ? String(localized: "Latest first") : String(localized: "Earliest first")
-                case .priority, .key: d ? String(localized: "Highest first") : String(localized: "Lowest first")
+                case .priority: d ? String(localized: "Highest first") : String(localized: "Lowest first")
+                // Keys are Latin in every language, so these keep A and Z where a type's "A to Z" is translated.
+                case .key:
+                    d
+                        ? String(localized: "Sort.KeyZtoA", defaultValue: "Z to A")
+                        : String(localized: "Sort.KeyAtoZ", defaultValue: "A to Z")
                 case .type: d ? String(localized: "Z to A") : String(localized: "A to Z")
                 case .status: d ? String(localized: "Completed first") : String(localized: "Yet To Do first")
                 }
