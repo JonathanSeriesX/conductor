@@ -1,0 +1,89 @@
+{
+  "fill": { "automatic-gradient": "srgb:0.99608,0.80000,0.00000,1.00000" },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "Front.png",
+          "name": "Front",
+          "glass": true,
+          "position": { "scale": 0.43, "translation-in-points": [0, 27] }
+        }
+      ],
+      "name": "Front",
+      "shadow": { "kind": "neutral", "opacity": 0.48 },
+      "translucency": { "enabled": false, "value": 0.5 }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Middle.png",
+          "name": "Middle",
+          "glass": true,
+          "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
+          "opacity-specializations": [
+            { "value": 1 },
+            { "appearance": "dark", "value": 0.76 },
+            { "appearance": "tinted", "value": 0.73 }
+          ]
+        },
+        {
+          "image-name": "Middle.png",
+          "name": "Stock",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [-5, 0] },
+          "fill-specializations": [
+            { "value": { "solid": "srgb:0.83529,0.67059,0.29020,1.00000" } },
+            {
+              "appearance": "dark",
+              "value": { "solid": "srgb:1.00000,0.79216,0.19608,1.00000" }
+            },
+            {
+              "appearance": "tinted",
+              "value": { "solid": "srgb:0.21961,0.21961,0.21961,1.00000" }
+            }
+          ]
+        }
+      ],
+      "name": "Middle",
+      "shadow": { "kind": "neutral", "opacity": 0.48 },
+      "translucency": { "enabled": false, "value": 0.5 }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Back.png",
+          "name": "Back",
+          "glass": true,
+          "position": { "scale": 0.43, "translation-in-points": [2, -22] },
+          "opacity-specializations": [
+            { "value": 1 },
+            { "appearance": "dark", "value": 0.44 },
+            { "appearance": "tinted", "value": 0.47 }
+          ]
+        },
+        {
+          "image-name": "Back.png",
+          "name": "Stock",
+          "glass": false,
+          "position": { "scale": 0.43, "translation-in-points": [2, -22] },
+          "fill-specializations": [
+            { "value": { "solid": "srgb:0.83529,0.67059,0.29020,1.00000" } },
+            {
+              "appearance": "dark",
+              "value": { "solid": "srgb:1.00000,0.79216,0.19608,1.00000" }
+            },
+            {
+              "appearance": "tinted",
+              "value": { "solid": "srgb:0.21961,0.21961,0.21961,1.00000" }
+            }
+          ]
+        }
+      ],
+      "name": "Back",
+      "shadow": { "kind": "neutral", "opacity": 0.48 },
+      "translucency": { "enabled": false, "value": 0.5 }
+    }
+  ],
+  "supported-platforms": { "squares": ["macOS"] }
+}
