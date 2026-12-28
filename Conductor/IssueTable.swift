@@ -448,6 +448,17 @@ final class IssueOutline: NSOutlineView {
         super.keyDown(with: e)
     }
 
+    /// ↓ and ↑ with the list in front are the list's at once. Passed on, AppKit asks the menu bar for a key equivalent
+    /// before it sends the key down, and the menus fill again for the question: 2 to 3 ms of each step, and nothing in
+    /// the app is bound to a bare arrow.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard e.type == .keyDown, e.keyCode == 125 || e.keyCode == 126, window?.firstResponder === self,
+            e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        else { return super.performKeyEquivalent(with: e) }
+        keyDown(with: e)
+        return true
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
         guard row >= 0, let m = coordinator?.menu(at: row) else { return nil }
