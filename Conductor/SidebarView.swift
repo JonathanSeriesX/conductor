@@ -246,6 +246,14 @@ struct ListFilters: Hashable, Codable {
 
     var isActive: Bool { self != ListFilters() }
     func includes(_ id: UUID) -> Bool { account.map { $0 == id } ?? accounts?.contains(id) ?? true }
+    /// The list's project when no account of the list has it any more: deleted on the site, or access taken away.
+    /// An account whose projects are not known yet says nothing.
+    @MainActor func goneProject(in states: [AccountState]) -> String? {
+        guard let key = project else { return nil }
+        let mine = states.filter { includes($0.id) }
+        let known = mine.contains { $0.projects.isEmpty || $0.projects.contains { $0.key == key } }
+        return mine.isEmpty || known ? nil : key
+    }
     var isRawJQL: Bool { Self.looksLikeJQL(text) }
 
     /// JQL only when it has JQL's shape: a field and an operator, "in (…)" or "in" a function, "is [not] empty|null",

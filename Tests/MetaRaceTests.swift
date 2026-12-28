@@ -124,6 +124,24 @@ final class MetaRaceTests: XCTestCase {
         XCTAssertFalse(m.canSubmit)
     }
 
+    /// A list of a project its account no longer has says so, rather than "No issues"; a project still there, a
+    /// list of no project and an account whose projects are not known yet say nothing.
+    @MainActor func testAListNamesAProjectItsAccountNoLongerHas() {
+        let st = AccountState(
+            account: Account(site: URL(string: "https://gone.atlassian.net")!, email: "e", token: "t"))
+        var filters = ListFilters()
+        (filters.account, filters.project) = (st.id, "GONE")
+        XCTAssertNil(filters.goneProject(in: [st]))
+        st.projects = [
+            Project(id: "1", key: "KEPT", name: "Kept", projectTypeKey: nil, avatarUrls: nil, favourite: nil)
+        ]
+        XCTAssertEqual(filters.goneProject(in: [st]), "GONE")
+        filters.project = "KEPT"
+        XCTAssertNil(filters.goneProject(in: [st]))
+        filters.project = nil
+        XCTAssertNil(filters.goneProject(in: [st]))
+    }
+
     @MainActor func testRetryAfterAccountRemovalCannotSignItInOrRestoreItsError() async {
         let session = Session()
         let removed = client.account

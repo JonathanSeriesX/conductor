@@ -2289,6 +2289,10 @@ private struct ListOverlay: View {
                     Button("Retry") { Task { await session.reconnect() } }
                 }
             }
+        } else if store.rows.isEmpty, !store.isLoading, let key = filters.goneProject(in: session.states) {
+            ContentUnavailableView(
+                "Can't find \(key) in Jira", systemImage: "folder.badge.questionmark",
+                description: Text("The project may have been deleted, or you may no longer have access to it."))
         } else if store.rows.isEmpty, !store.isLoading {
             ContentUnavailableView {
                 Label(filters.isActive ? "No matches" : "No issues", systemImage: "tray")
@@ -2299,6 +2303,15 @@ private struct ListOverlay: View {
                     Button("Clear Search", action: clearSearch)
                 } else if filters != cleared {
                     Button("Clear Filters") { filters = cleared }
+                }
+            }
+            // Jira lists nothing for a project that is gone, with no error, but refuses its create screen: one
+            // request per empty project list, and the catalog then says whether the project is still there.
+            .task(id: filters.project) {
+                guard let key = filters.project, filters.text.isEmpty, let st = filters.account.flatMap(session.state)
+                else { return }
+                do { _ = try await st.client.createIssueTypes(project: key) } catch {
+                    if error is JiraError { await st.refreshCatalog() }
                 }
             }
         }

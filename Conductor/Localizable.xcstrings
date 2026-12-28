@@ -37201,7 +37201,6 @@
     },
     "Sort.KeyAtoZ" : {
       "comment" : "Sort menu, by issue key: keep the Latin letters A and Z, as keys are Latin in every language.",
-      "extractionState" : "extracted_with_value",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -37303,7 +37302,6 @@
     },
     "Sort.KeyZtoA" : {
       "comment" : "Sort menu, by issue key: keep the Latin letters A and Z, as keys are Latin in every language.",
-      "extractionState" : "extracted_with_value",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -39194,6 +39192,100 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 的描述包含影像、面板或編輯器無法保留的其他內容；新問題將使用此處顯示的文字。"
+          }
+        }
+      }
+    },
+    "The project may have been deleted, or you may no longer have access to it." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ربما حُذف المشروع، أو لم تعد لديك صلاحية الوصول إليه."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Möglicherweise wurde das Projekt gelöscht, oder Sie haben keinen Zugriff mehr darauf."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puede que el proyecto se haya eliminado o que ya no tengas acceso a él."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le projet a peut-être été supprimé, ou vous n’y avez plus accès."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हो सकता है प्रोजेक्ट डिलीट कर दिया गया हो, या अब आपके पास इसका एक्सेस न हो।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il progetto potrebbe essere stato eliminato, oppure non hai più accesso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロジェクトが削除されたか、アクセス権がなくなった可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "프로젝트가 삭제되었거나 더 이상 액세스 권한이 없을 수 있습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Projekt mógł zostać usunięty albo nie masz już do niego dostępu."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O projeto pode ter sido excluído ou você pode não ter mais acesso a ele."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Возможно, проект удалён или у вас больше нет к нему доступа."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proje silinmiş olabilir ya da artık erişiminiz olmayabilir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Можливо, проєкт видалено або у вас більше немає до нього доступу."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该项目可能已被删除，或者你不再有访问权限。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該專案可能已被刪除，或者你不再有存取權限。"
           }
         }
       }
