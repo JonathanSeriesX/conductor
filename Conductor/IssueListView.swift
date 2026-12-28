@@ -1559,18 +1559,16 @@ struct IssueListView: View {
         let target = shown[max(0, min(shown.count - 1, i + delta))].row.target
         let from = shown[i].row.target
         cursor = target
-        // Under a held key only the rows follow, as in Mail: the page of every issue on the way, thirty a second, was
-        // more than the frames could hold. It comes when the key is let go, or as the repeats pause.
+        // The rows first, the page in the pass after: laid out in one pass with the page, the highlight reached the
+        // screen 100 ms after the key, where the rows alone take 45. A millisecond is that pass: the run loop makes it
+        // before it comes back to the task. Under a held key only the rows follow, as in Mail: the page of every
+        // issue on the way, thirty a second, was more than the frames could hold. It comes when the key is let go,
+        // or as the repeats pause.
         settling?.cancel()
-        if repeating {
-            store.travelling = target
-            settling = Task {
-                try? await Task.sleep(for: .milliseconds(150))
-                if !Task.isCancelled { settle() }
-            }
-        } else {
-            store.travelling = nil
-            selection = [target]
+        store.travelling = target
+        settling = Task {
+            try? await Task.sleep(for: .milliseconds(repeating ? 150 : 1))
+            if !Task.isCancelled { settle() }
         }
         opened = nil
         // The list glides after the row with room to spare, for as long as the arrows stay on it, finding it again
