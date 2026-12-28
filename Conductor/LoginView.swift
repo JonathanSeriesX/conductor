@@ -64,6 +64,8 @@ struct LoginView: View {
                     server ? "Personal access token" : "API token", text: $token,
                     prompt: Text(server ? "Personal access token" : "API token")
                 )
+                // With a nil content type, macOS still offers saved passwords for this form.
+                .textContentType(.oneTimeCode)
                 .focused($editingToken)
             }
             .textFieldStyle(.roundedBorder)
