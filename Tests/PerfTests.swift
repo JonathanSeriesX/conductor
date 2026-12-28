@@ -227,4 +227,31 @@ final class PerfTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(kept.turn, 1)
     }
+
+    /// An arrow the list has no use for (no rows) ends at the window, as before the list took the arrows as key
+    /// equivalents: answered as one again from inside its own key down, it went round until AppKit crashed.
+    @MainActor func testAnArrowTheListCannotUseEndsAtTheWindow() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 300, height: 200), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let outline = IssueOutline(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        outline.addTableColumn(NSTableColumn(identifier: .init("c")))
+        window.contentView = outline
+        window.makeFirstResponder(outline)
+        XCTAssertTrue(window.firstResponder === outline)
+        let down = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{F701}",
+                charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
+        XCTAssertTrue(outline.performKeyEquivalent(with: down))
+        let shifted = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.shift, .function, .numericPad], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{F701}",
+                charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
+        XCTAssertFalse(outline.performKeyEquivalent(with: shifted), "Shift and an arrow stay a plain key down")
+    }
 }

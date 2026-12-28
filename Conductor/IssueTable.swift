@@ -452,12 +452,17 @@ final class IssueOutline: NSOutlineView {
     /// before it sends the key down, and the menus fill again for the question: 2 to 3 ms of each step, and nothing in
     /// the app is bound to a bare arrow.
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard e.type == .keyDown, e.keyCode == 125 || e.keyCode == 126, window?.firstResponder === self,
+        // Not from inside its own key down: an arrow the table has no use for (no rows) goes up to the window, which
+        // asks for a key equivalent once more, and answered here again that went round until AppKit gave up (a crash).
+        guard !stepping, e.type == .keyDown, e.keyCode == 125 || e.keyCode == 126, window?.firstResponder === self,
             e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         else { return super.performKeyEquivalent(with: e) }
+        stepping = true
+        defer { stepping = false }
         keyDown(with: e)
         return true
     }
+    private var stepping = false
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
