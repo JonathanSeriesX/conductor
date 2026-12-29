@@ -1,6 +1,6 @@
 "use client";
 
-/* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
+/* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly */
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTheme } from "next-themes";
@@ -11,7 +11,7 @@ const views = [
   { label: "All accounts", windows: ["hero"] },
   { label: "Board", windows: ["board"] },
   { label: "Tickets", windows: ["table", "code"] },
-  { label: "History", windows: ["tasks", "changes"] },
+  { label: "Compose", windows: ["compose"] },
 ] as const;
 
 // Both appearances are ready before hydration. CSS chooses the image and its matching full-size link together.
@@ -56,6 +56,31 @@ export function Screenshot({
       </a>
     );
   });
+}
+
+function Compose() {
+  const [preview, setPreview] = useState(false);
+  return (
+    <div className="compose">
+      <div role="group" aria-label="Ticket description">
+        <button
+          type="button"
+          aria-pressed={!preview}
+          onClick={() => setPreview(false)}
+        >
+          Markdown
+        </button>
+        <button
+          type="button"
+          aria-pressed={preview}
+          onClick={() => setPreview(true)}
+        >
+          Preview
+        </button>
+      </div>
+      <Screenshot name={preview ? "preview" : "compose"} />
+    </div>
+  );
 }
 
 export function Showcase() {
@@ -109,9 +134,13 @@ export function Showcase() {
         {views.map(({ label, windows }, i) => (
           <div className="slide" key={label} inert={i !== index}>
             <div className="window">
-              {windows.map((name) => (
-                <Screenshot key={name} name={name} />
-              ))}
+              {windows.map((name) =>
+                name === "compose" ? (
+                  <Compose key={name} />
+                ) : (
+                  <Screenshot key={name} name={name} />
+                ),
+              )}
             </div>
           </div>
         ))}

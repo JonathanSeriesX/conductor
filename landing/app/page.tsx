@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
+import { Accounts } from "./accounts";
 import { AppStoreButton } from "./app-store";
 import { Footer } from "./chrome";
 import { appStoreUrl, assets, languages } from "./copy";
@@ -51,14 +52,9 @@ export default function Home() {
           <article className="tile lg t-accounts" data-glint>
             <h2>Multiple accounts</h2>
             <p>
-              Stay signed in to every Jira site. See your tickets together or
-              pick one account in the sidebar.
+              Choose which Jira accounts share a list. Try the filters below.
             </p>
-            <Screenshot
-              name="hero"
-              crop
-              alt="Tickets labelled Summit and Personal in the same list"
-            />
+            <Accounts />
           </article>
 
           <article className="tile lg t-issue" data-glint>
@@ -132,10 +128,10 @@ export default function Home() {
           <article className="tile lg t-board" data-glint>
             <h2>Sprint boards</h2>
             <p>
-              Drag cards between columns. Group them by assignee or parent
-              ticket.
+              Group tickets by assignee or parent. Drag cards between columns to
+              update their status.
             </p>
-            <Screenshot name="board" crop />
+            <Screenshot name="lanes" crop />
           </article>
 
           <article className="tile lg t-langs" data-glint>

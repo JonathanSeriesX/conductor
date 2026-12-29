@@ -10,6 +10,7 @@
 !/public/Mail.png
 !/public/Notes.png
 *.avif
+!/public/screenshots/*.avif
 *.ico
 .DS_Store
 next-env.d.ts

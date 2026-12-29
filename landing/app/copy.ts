@@ -4,10 +4,14 @@ export const issuesUrl = `${repoUrl}/issues`;
 export const assets = "https://r2.evgenii.org/conductor";
 
 export function screenshot(name: keyof typeof shots, theme: "light" | "dark") {
-  return `${assets}/yellow/${name}-${theme}.avif`;
+  const base =
+    name === "compose" || name === "preview" || name === "lanes"
+      ? "/screenshots"
+      : `${assets}/yellow`;
+  return `${base}/${name}-${theme}.avif`;
 }
 
-// Full Retina captures. Only the appearance changes between each pair.
+// Full window captures. Only the appearance changes between each pair.
 export const shots = {
   hero: {
     width: 2912,
@@ -18,6 +22,21 @@ export const shots = {
     width: 2960,
     height: 1536,
     alt: "Ridgeline sprint board with five columns from To Do to Done",
+  },
+  compose: {
+    width: 640,
+    height: 530,
+    alt: "Writing a new ticket in Markdown with a checklist, an assignee and two labels",
+  },
+  preview: {
+    width: 640,
+    height: 555,
+    alt: "Preview of the same ticket with a formatted heading, checklist and link",
+  },
+  lanes: {
+    width: 950,
+    height: 812,
+    alt: "Madeira sprint grouped by assignee, with a row of cards for each person",
   },
   table: {
     width: 1912,
