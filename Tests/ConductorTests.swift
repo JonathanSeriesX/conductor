@@ -1182,12 +1182,6 @@ final class FilterAndDurationTests: XCTestCase {
         XCTAssertEqual(PeoplePicker.matching(crowd, "Person 299").map(\.id), ["299"])
     }
 
-    func testVersionCompare() {
-        XCTAssertTrue(UpdateChecker.isNewer("1.2.10", than: "1.2.9"))
-        XCTAssertTrue(UpdateChecker.isNewer("1.1", than: "1.0.5"))
-        XCTAssertFalse(UpdateChecker.isNewer("1.0", than: "1.0.0"))
-    }
-
     func testIssueKeyFromLinks() {
         XCTAssertEqual(Session.issueKey(in: URL(string: "https://x.atlassian.net/browse/es-12")!), "ES-12")
         XCTAssertEqual(

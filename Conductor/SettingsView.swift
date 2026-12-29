@@ -158,24 +158,14 @@ private struct NotificationSettings: View {
 }
 
 private struct AdvancedSettings: View {
-    @AppStorage("checkForUpdates") private var checkForUpdates = true
     @Environment(Session.self) private var session
     @State private var cacheSize: Int64 = 0
 
     var body: some View {
         Form {
-            Section("Updates") {
-                #if GITHUB_BUILD
-                    Toggle("Check for updates daily", isOn: $checkForUpdates)
-                #endif
-                HStack {
-                    Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    #if GITHUB_BUILD
-                        Button("Check Now") { UpdateChecker.shared.check(interactive: true) }
-                    #endif
-                }
+            Section {
+                Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
+                    .foregroundStyle(.secondary)
             }
             Section("Search") {
                 Button("Clear Recent Searches") { session.clearRecentSearches() }
