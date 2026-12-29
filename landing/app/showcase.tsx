@@ -1,7 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTheme } from "next-themes";
 
@@ -27,11 +27,12 @@ export function Screenshot({
   const { width, height } = shots[name];
   return (["light", "dark"] as const).map((theme) => {
     const src = screenshot(name, theme);
-    const image = (
+    return (
       <img
         key={theme}
-        className={crop ? `crop shot-${name}` : undefined}
-        data-appearance={crop ? theme : undefined}
+        className={`${crop ? "crop " : ""}shot-${name}`}
+        data-appearance={theme}
+        draggable={false}
         src={src}
         width={width}
         height={height}
@@ -39,21 +40,6 @@ export function Screenshot({
         loading="eager"
         fetchPriority={name === "hero" ? "high" : "auto"}
       />
-    );
-    return crop ? (
-      image
-    ) : (
-      <a
-        key={theme}
-        data-appearance={theme}
-        className={`shot-${name}`}
-        href={src}
-        target="_blank"
-        rel="noopener"
-        aria-label={`Open full-size screenshot in a new tab. ${alt}`}
-      >
-        {image}
-      </a>
     );
   });
 }
@@ -118,91 +104,52 @@ export function Swimlanes() {
 export function Showcase() {
   const [index, setIndex] = useState(0);
   const strip = useRef<HTMLDivElement>(null);
-  const frame = useRef(0);
-
-  const settle = useRef<number | undefined>(undefined);
-  const stopSlide = useCallback(() => {
-    clearTimeout(settle.current);
-    cancelAnimationFrame(frame.current);
-    strip.current!.style.removeProperty("scroll-snap-type");
-  }, []);
-
-  const show = useCallback(
-    (i: number) => {
-      clearTimeout(settle.current);
-      const row = strip.current!;
-      cancelAnimationFrame(frame.current);
-      const from = row.scrollLeft;
-      const to = i * row.clientWidth;
-      if (
-        from === to ||
-        matchMedia("(prefers-reduced-motion: reduce)").matches
-      ) {
-        row.scrollLeft = to;
-        stopSlide();
-        return;
-      }
-
-      // Touch swipes snap natively. Tabs and trackpad swipes settle in 250 ms.
-      row.style.scrollSnapType = "none";
-      let start: number | undefined;
-      function slide(now: number) {
-        if (!row.isConnected) return;
-        start ??= now;
-        const progress = Math.min(1, (now - start) / 250);
-        row.scrollLeft = to + (from - to) * (1 - progress) ** 3;
-        if (progress < 1) frame.current = requestAnimationFrame(slide);
-        else stopSlide();
-      }
-      frame.current = requestAnimationFrame(slide);
-    },
-    [stopSlide],
-  );
 
   useEffect(() => {
-    const row = strip.current!;
-    function wheel(event: WheelEvent) {
+    function navigate(event: KeyboardEvent) {
       if (
+        (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
+        event.defaultPrevented ||
+        event.metaKey ||
         event.ctrlKey ||
+        event.altKey ||
         event.shiftKey ||
-        !event.deltaX ||
-        !event.cancelable ||
-        event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL
+        (event.target instanceof HTMLElement &&
+          (event.target.isContentEditable ||
+            event.target.matches("input, textarea, select")))
       )
         return;
 
-      // Take the first horizontal event before Chrome locks the entire gesture
-      // to this strip. Apply both axes, including diagonal movement.
+      const images = strip.current!.querySelectorAll(".slide:not([inert]) img");
+      if (
+        !Array.from(images).some((image) => {
+          const { top, bottom } = image.getBoundingClientRect();
+          return bottom > 0 && top < window.innerHeight;
+        })
+      )
+        return;
+
       event.preventDefault();
-      cancelAnimationFrame(frame.current);
-      row.style.scrollSnapType = "none";
-      row.scrollLeft += event.deltaX;
-      if (event.deltaY)
-        window.scrollBy({ top: event.deltaY, behavior: "instant" });
-      clearTimeout(settle.current);
-      settle.current = window.setTimeout(() => {
-        show(Math.round(row.scrollLeft / row.clientWidth));
-      }, 100);
+      const step = event.key === "ArrowRight" ? 1 : -1;
+      const next = (index + step + views.length) % views.length;
+      setIndex(next);
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest(".tabs")
+      ) {
+        event.target
+          .closest(".tabs")!
+          .querySelectorAll("button")
+          [next].focus({ preventScroll: true });
+      }
     }
-    row.addEventListener("wheel", wheel, { passive: false });
-    return () => {
-      clearTimeout(settle.current);
-      row.removeEventListener("wheel", wheel);
-    };
-  }, [show]);
+    window.addEventListener("keydown", navigate);
+    return () => window.removeEventListener("keydown", navigate);
+  }, [index]);
 
   return (
     <section className="stage" aria-label="Conductor screenshots">
-      <div
-        ref={strip}
-        className="strip"
-        onPointerDown={stopSlide}
-        onScroll={({ currentTarget: row }) => {
-          // Rubber-band scrolling can take Safari beyond either end.
-          const visible = Math.round(row.scrollLeft / row.clientWidth);
-          setIndex(Math.max(0, Math.min(visible, views.length - 1)));
-        }}
-      >
+      <div ref={strip} className="strip">
         {views.map(({ label, windows }, i) => (
           <div className="slide" key={label} inert={i !== index}>
             <div className="window">
@@ -218,24 +165,18 @@ export function Showcase() {
         ))}
       </div>
       <div className="controls">
-        <div className="tabs" role="group" aria-label="View">
+        <div
+          className="tabs"
+          style={{ "--selected": index } as CSSProperties}
+          role="group"
+          aria-label="View"
+        >
           {views.map(({ label }, i) => (
             <button
               type="button"
               key={label}
               aria-pressed={i === index}
-              onClick={() => show(i)}
-              onKeyDown={(event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
-                  return;
-                event.preventDefault();
-                const step = event.key === "ArrowRight" ? 1 : -1;
-                const next = (i + step + views.length) % views.length;
-                event.currentTarget
-                  .parentElement!.querySelectorAll("button")
-                  [next].focus({ preventScroll: true });
-                show(next);
-              }}
+              onClick={() => setIndex(i)}
             >
               {label}
             </button>
