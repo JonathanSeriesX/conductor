@@ -2,8 +2,7 @@ import AuthenticationServices
 import SwiftUI
 
 struct LoginView: View {
-    /// Adds an account to those signed in: the sidebar's sheet, or the window Settings opens. `dismiss` closes
-    /// either on Cancel and Add, never the main window.
+    /// Cancel and success dismiss the account window or update sheet, never the main window.
     var isSheet = false
     /// Reconnect or change methods in place. A replacement must identify the same user.
     var updating: Account?
@@ -14,10 +13,10 @@ struct LoginView: View {
     @State private var choices: (tokens: OAuth.Tokens, sites: [OAuth.Site])?
     @State private var selectedSite: UUID?
 
-    init(isSheet: Bool = false, updating: Account? = nil, preferOAuth: Bool = false) {
+    init(isSheet: Bool = false, updating: Account? = nil) {
         self.isSheet = isSheet
         self.updating = updating
-        _useToken = State(initialValue: updating.map { $0.isServer || ($0.oauth == nil && !preferOAuth) } ?? false)
+        _useToken = State(initialValue: updating.map { $0.oauth == nil } ?? false)
     }
 
     @Environment(Session.self) private var session
@@ -67,28 +66,27 @@ struct LoginView: View {
             if useToken {
                 tokenActions
                 if updating?.isServer != true {
-                    Button("Sign in with Atlassian") { changeMethod() }.buttonStyle(.link).disabled(busy)
+                    Button("Sign in with Atlassian instead") { changeMethod() }
+                        .buttonStyle(.link).font(.footnote).disabled(busy)
                 }
             } else {
                 cloudActions
             }
 
             #if !APP_STORE
-                if !isSheet {
-                    VStack(spacing: 4) {
-                        Text("Non-commercial use only").fontWeight(.semibold)
-                        Link(
-                            "For commercial use, get the Mac App Store version.",
-                            destination: URL(string: "https://conductor.evgenii.org")!
-                        )
-                        .font(.footnote)
-                    }
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
-                    .frame(maxWidth: .infinity)
-                    .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                VStack(spacing: 4) {
+                    Text("Non-commercial use only").fontWeight(.semibold)
+                    Link(
+                        "For commercial use, get the Mac App Store version.",
+                        destination: URL(string: "https://conductor.evgenii.org")!
+                    )
+                    .font(.footnote)
                 }
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity)
+                .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             #endif
         }
         .padding(32)
@@ -152,12 +150,13 @@ struct LoginView: View {
             .keyboardShortcut(.defaultAction)
             .disabled(busy)
 
-            Button("Use an API token instead") { changeMethod() }
-                .buttonStyle(.link).disabled(busy)
-            if updating == nil {
-                Button("Jira Server or Data Center") { changeMethod(forServer: true) }
-                    .buttonStyle(.link).font(.callout).disabled(busy)
+            Group {
+                Button("Use an API token instead") { changeMethod() }
+                if updating == nil {
+                    Button("Jira Server or Data Center") { changeMethod(forServer: true) }
+                }
             }
+            .buttonStyle(.link).font(.body).disabled(busy)
             if isSheet {
                 Button("Cancel") { dismiss() }.glassButton().keyboardShortcut(.cancelAction)
             }
@@ -297,7 +296,7 @@ struct LoginView: View {
     }
 
     private var title: LocalizedStringKey {
-        if !useToken, updating != nil { return updating?.oauth == nil ? "Change Sign-In" : "Reconnect" }
+        if !useToken, updating != nil { return updating?.oauth == nil ? "Update Sign-In" : "Reconnect" }
         guard updating == nil else { return server ? "Update Personal Access Token" : "Update API Token" }
         return isSheet ? "Add Account" : "Conductor"
     }

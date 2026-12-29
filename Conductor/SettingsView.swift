@@ -82,50 +82,107 @@ private struct GeneralSettings: View {
     }
 }
 
-/// Who is signed in, with the sidebar's Sign Out and Add Account in one place.
+/// Keep the saved order, including accounts that couldn't connect at launch.
 private struct AccountSettings: View {
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
     @State private var signingOut: AccountState?
     @State private var changing: Account?
+    @State private var expanded: UUID?
+    @State private var editing = false
+    @State private var name = ""
+    @State private var color = ""
 
     var body: some View {
         Form {
-            Section("Accounts") {
+            Section {
                 ForEach(session.accounts) { account in
                     let st = session.state(account.id)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
+                    let host = account.site.host() ?? ""
+                    let email = st?.me?.emailAddress.flatMap { $0.isEmpty ? nil : $0 } ?? account.email
+                    let open = expanded == account.id
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
                             Image(systemName: "circle.fill").foregroundStyle(st?.color ?? .secondary).imageScale(.small)
-                            Text(st?.title ?? account.site.host() ?? "").lineLimit(1)
-                            Spacer()
-                            if !account.isServer {
-                                Button(account.oauth == nil ? "Change Sign-In" : "Reconnect") { changing = account }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(st?.title ?? host).fontWeight(.medium).lineLimit(1)
+                                Text(verbatim: "\(host)\n\(email)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            if let st { Button("Sign Out…") { signingOut = st } }
-                        }
-                        HStack {
+                            Spacer(minLength: 0)
                             Group {
                                 if account.oauth != nil {
                                     Text(verbatim: "OAuth")
                                 } else {
                                     Text(account.isServer ? "Personal access token" : "API token")
                                 }
-                            }.fontWeight(.medium).fixedSize()
-                            Text(verbatim: "·")
-                            Text(verbatim: account.label)
+                            }.font(.caption).foregroundStyle(.secondary).fixedSize()
+                            Button(open ? "Close" : "Details") {
+                                editing = false
+                                expanded = open ? nil : account.id
+                            }
+                            .accessibilityHint(st?.title ?? host)
                         }
-                        .font(.caption).foregroundStyle(.secondary)
+                        if open {
+                            if editing, let st {
+                                editor(st)
+                            } else {
+                                HStack {
+                                    if let st {
+                                        Button("Edit") {
+                                            name = st.title
+                                            color = st.colorName
+                                            editing = true
+                                        }
+                                    }
+                                    Button(account.oauth == nil ? "Update Sign-In" : "Reconnect") { changing = account }
+                                    Spacer(minLength: 8)
+                                    if let st { Button("Sign Out…") { signingOut = st } }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
                     }
+                    .padding(.vertical, 3)
                 }
-                // A window of its own in front of Settings: a sheet on the main window opened behind it (CON-272).
-                // Signed out, the sign-in card is that window, and signing in there brings the main window.
-                Button("Add Account…") { openWindow(id: session.isSignedIn ? "addAccount" : "login") }
+            } header: {
+                HStack {
+                    Text("Accounts")
+                    Spacer()
+                    Button("Add Account…", systemImage: "plus") {
+                        openWindow(id: session.isSignedIn ? "addAccount" : "login")
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
         }
         .formStyle(.grouped)
-        .sheet(item: $changing) { LoginView(isSheet: true, updating: $0, preferOAuth: true) }
+        .sheet(item: $changing) { LoginView(isSheet: true, updating: $0) }
         .signOutDialog($signingOut, session: session)
+    }
+
+    private func editor(_ st: AccountState) -> some View {
+        HStack {
+            TextField("Name", text: $name).labelsHidden().textFieldStyle(.roundedBorder)
+            Picker("Colour", selection: $color) {
+                ForEach(Palette.names, id: \.self) { value in
+                    Label {
+                        Text(Palette.title(value))
+                    } icon: {
+                        Image(nsImage: Palette.swatch(value))
+                    }.tag(value)
+                }
+            }
+            .labelsHidden().fixedSize()
+            Button("Cancel") { editing = false }.keyboardShortcut(.cancelAction)
+            Button("Save") {
+                if name != st.title { st.rename(name) }
+                if color != st.colorName { st.setColor(color) }
+                editing = false
+            }
+            .keyboardShortcut(.defaultAction)
+        }
     }
 }
 

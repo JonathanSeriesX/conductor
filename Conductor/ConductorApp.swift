@@ -136,8 +136,8 @@ struct ConductorApp: App {
         // Not in the Window menu: SwiftUI listed the sign-in card there as "Conductor", a second main window.
         .commandsRemoved()
 
-        // Settings › Add Account…: the sidebar's add-account card as a window of its own, which closes itself on Add
-        // or Cancel and leaves the main window as it is (CON-272). A half-typed card is not worth bringing back.
+        // Settings › Add Account… opens a separate window so it stays in front of Settings (CON-272).
+        // Add or Cancel closes it without touching the main window.
         Window("Add Account", id: "addAccount") {
             LoginView(isSheet: true).environment(session)
         }

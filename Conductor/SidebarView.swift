@@ -397,7 +397,6 @@ struct SidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
     @Binding var filters: ListFilters
-    @State private var showAddAccount = false
     @State private var collapsed: Set<UUID> = []
     /// Each account's All Projects group, open or shut, kept across launches as Mail's sidebar keeps its folders.
     /// An account not toggled this launch reads its saved state; the dictionary is there so a toggle redraws.
@@ -570,47 +569,44 @@ struct SidebarView: View {
         .navigationTitle("Conductor")
         .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         .bottomBar {
-            VStack(alignment: .leading, spacing: 10) {
-                if downCount > 1 || (downCount == 0 && Connectivity.shared.isOffline) {
-                    HStack {
-                        Label("Working Offline", systemImage: "wifi.slash").foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            Task { await session.reconnect() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
+            let offline = downCount > 1 || (downCount == 0 && Connectivity.shared.isOffline)
+            // Read progress only on the first download, never on every tick of a catch-up pass.
+            let warming = session.states.filter { $0.warmIsFirst && $0.warmProgress != nil }
+            if offline || !warming.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    if offline {
+                        HStack {
+                            Label("Working Offline", systemImage: "wifi.slash").foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                Task { await session.reconnect() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help("Try to reconnect now. Conductor also retries on its own every 20 seconds.")
                         }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .help("Try to reconnect now. Conductor also retries on its own every 20 seconds.")
                     }
-                }
-                // `warmIsFirst` first: reading `warmProgress` of a catch-up pass would redraw the sidebar on every tick.
-                let warming = session.states.filter { $0.warmIsFirst && $0.warmProgress != nil }
-                if !warming.isEmpty {
-                    // One bar for every account: the first download of an account, or a catch-up after launch.
-                    VStack(alignment: .leading, spacing: 4) {
-                        ProgressView(value: warming.map { $0.warmProgress ?? 0 }.reduce(0, +) / Double(warming.count))
+                    if !warming.isEmpty {
+                        // One bar for every account: the first download of an account, or a catch-up after launch.
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(
+                                value: warming.map { $0.warmProgress ?? 0 }.reduce(0, +) / Double(warming.count)
+                            )
                             .progressViewStyle(.linear).controlSize(.small)
-                        Text(
-                            warming.count == 1
-                                ? warming[0].warmLabel
-                                : String(localized: "Downloading issues for \(warming.count) accounts…")
-                        )
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                            Text(
+                                warming.count == 1
+                                    ? warming[0].warmLabel
+                                    : String(localized: "Downloading issues for \(warming.count) accounts…")
+                            )
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
-                Button {
-                    showAddAccount = true
-                } label: {
-                    Label("Add Account", systemImage: "plus")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Sign in to another Jira site")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.vertical, 8)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 8)
         }
         // Double-click (or ↩) on a project row opens its board. Read here, not with a double-tap recogniser on the
         // row: that made every single click wait out the double-click interval before the list switched.
@@ -621,7 +617,6 @@ struct SidebarView: View {
             (bare.account, bare.project) = (id, key)
             if f == bare { openWindow(id: "board", value: BoardTarget(accountID: id, projectKey: key)) }
         }
-        .sheet(isPresented: $showAddAccount) { LoginView(isSheet: true) }
         .sheet(item: $updatingToken) { LoginView(isSheet: true, updating: $0) }
         .alert("Rename Account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newTitle)
@@ -645,13 +640,6 @@ struct SidebarView: View {
             }
             Button("Cancel", role: .cancel) { renamingPreset = nil }
         }
-        #if DEBUG
-            .task {
-                guard ProcessInfo.processInfo.environment["CONDUCTOR_SHOW"] == "addAccount" else { return }
-                try? await Task.sleep(for: .seconds(1))
-                showAddAccount = true
-            }
-        #endif
     }
 
     /// Showing cached data because its site isn't answering: its check failed, or a later read did.
