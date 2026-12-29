@@ -35,10 +35,8 @@ struct LoginView: View {
 
     private var card: some View {
         VStack(spacing: 18) {
-            Image(systemName: "ticket.fill")
-                .font(.system(size: 44, weight: .medium))
-                .foregroundStyle(
-                    .linearGradient(colors: [.indigo, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Image(decorative: "Tickets")
+                .frame(height: 47)
             Text(title).font(.largeTitle.weight(.semibold))
             Text(
                 server
