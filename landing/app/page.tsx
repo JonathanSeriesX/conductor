@@ -1,12 +1,11 @@
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
-import { Accounts } from "./accounts";
 import { AppStoreButton } from "./app-store";
 import { Footer } from "./chrome";
 import { appStoreUrl, assets, languages } from "./copy";
 import { Dock } from "./dock";
 import { LiquidGlass } from "./liquid-glass";
 import { LiquidPointer } from "./liquid-pointer";
-import { Screenshot, Showcase } from "./showcase";
+import { Screenshot, Showcase, Swimlanes } from "./showcase";
 
 function Marquee({ items, reverse }: { items: string[]; reverse?: boolean }) {
   return (
@@ -51,10 +50,8 @@ export default function Home() {
         <section className="bento" aria-label="Features">
           <article className="tile lg t-accounts" data-glint>
             <h2>Multiple accounts</h2>
-            <p>
-              Choose which Jira accounts share a list. Try the filters below.
-            </p>
-            <Accounts />
+            <p>Pick the accounts you want to see together in one list.</p>
+            <Screenshot name="accounts" crop />
           </article>
 
           <article className="tile lg t-issue" data-glint>
@@ -126,12 +123,12 @@ export default function Home() {
           </article>
 
           <article className="tile lg t-board" data-glint>
-            <h2>Sprint boards</h2>
+            <h2>Sprint swimlanes</h2>
             <p>
-              Group tickets by assignee or parent. Drag cards between columns to
-              update their status.
+              Each row shows one teammate’s tickets or the work under one
+              parent. Columns show status.
             </p>
-            <Screenshot name="lanes" crop />
+            <Swimlanes />
           </article>
 
           <article className="tile lg t-langs" data-glint>

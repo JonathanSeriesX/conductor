@@ -4,10 +4,7 @@ export const issuesUrl = `${repoUrl}/issues`;
 export const assets = "https://r2.evgenii.org/conductor";
 
 export function screenshot(name: keyof typeof shots, theme: "light" | "dark") {
-  const base =
-    name === "compose" || name === "preview" || name === "lanes"
-      ? "/screenshots"
-      : `${assets}/yellow`;
+  const base = "local" in shots[name] ? "/screenshots" : `${assets}/yellow`;
   return `${base}/${name}-${theme}.avif`;
 }
 
@@ -24,19 +21,34 @@ export const shots = {
     alt: "Ridgeline sprint board with five columns from To Do to Done",
   },
   compose: {
-    width: 640,
-    height: 530,
+    local: true,
+    width: 1280,
+    height: 1060,
     alt: "Writing a new ticket in Markdown with a checklist, an assignee and two labels",
   },
   preview: {
-    width: 640,
-    height: 555,
+    local: true,
+    width: 1280,
+    height: 1110,
     alt: "Preview of the same ticket with a formatted heading, checklist and link",
   },
   lanes: {
-    width: 950,
-    height: 812,
+    local: true,
+    width: 1900,
+    height: 1624,
     alt: "Madeira sprint grouped by assignee, with a row of cards for each person",
+  },
+  parents: {
+    local: true,
+    width: 1900,
+    height: 1624,
+    alt: "The same sprint grouped by parent ticket, with rows for Coastal routes and Trail safety",
+  },
+  accounts: {
+    local: true,
+    width: 1196,
+    height: 1024,
+    alt: "Summit and Personal checked in the account filter, with tickets from both in one list",
   },
   table: {
     width: 1912,

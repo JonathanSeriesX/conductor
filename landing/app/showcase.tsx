@@ -58,28 +58,60 @@ export function Screenshot({
   });
 }
 
+function Switch({
+  label,
+  options,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  options: [string, string];
+  selected: number;
+  onSelect: (index: number) => void;
+}) {
+  return (
+    <div className="shot-switch" role="group" aria-label={label}>
+      {options.map((option, i) => (
+        <button
+          type="button"
+          key={option}
+          aria-pressed={i === selected}
+          onClick={() => onSelect(i)}
+        >
+          {option}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Compose() {
-  const [preview, setPreview] = useState(false);
+  const [index, setIndex] = useState(0);
   return (
     <div className="compose">
-      <div role="group" aria-label="Ticket description">
-        <button
-          type="button"
-          aria-pressed={!preview}
-          onClick={() => setPreview(false)}
-        >
-          Markdown
-        </button>
-        <button
-          type="button"
-          aria-pressed={preview}
-          onClick={() => setPreview(true)}
-        >
-          Preview
-        </button>
-      </div>
-      <Screenshot name={preview ? "preview" : "compose"} />
+      <Switch
+        label="Ticket description"
+        options={["Preview", "Markdown"]}
+        selected={index}
+        onSelect={setIndex}
+      />
+      <Screenshot name={index === 0 ? "preview" : "compose"} />
     </div>
+  );
+}
+
+export function Swimlanes() {
+  const [index, setIndex] = useState(0);
+  return (
+    <>
+      <Switch
+        label="Group swimlanes"
+        options={["By assignee", "By parent"]}
+        selected={index}
+        onSelect={setIndex}
+      />
+      <Screenshot name={index === 0 ? "lanes" : "parents"} crop />
+    </>
   );
 }
 

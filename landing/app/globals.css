@@ -461,7 +461,7 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   gap: clamp(8px, 1.3vw, 16px);
   container-type: size;
 }
-.compose [role="group"] {
+.shot-switch {
   display: flex;
   border-radius: 12px;
   background: var(--rule);
@@ -469,11 +469,11 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   font-size: clamp(12px, 1.3vw, 14px);
   font-weight: 550;
 }
-.compose button {
+.shot-switch button {
   padding: 5px 14px;
   border-radius: 9px;
 }
-.compose button[aria-pressed="true"] {
+.shot-switch button[aria-pressed="true"] {
   background: var(--sheet);
   box-shadow: 0 1px 3px #0002;
 }
@@ -625,6 +625,7 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   height: auto;
 }
 
+.t-accounts .crop,
 .t-issue .crop,
 .t-board .crop {
   /* Keep the shadowed windows on their own layer when the glass repaints. */
@@ -637,102 +638,26 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   grid-row: span 2;
 }
 
-.account-demo {
-  margin-top: 20px;
-  padding: 14px 14px 9px;
-  background: #fff;
-  color: #202024;
-  border-radius: 16px;
-  box-shadow:
-    0 12px 32px rgb(40 30 90 / 0.15),
-    inset 0 0 0 1px var(--rim);
-  font:
-    13px/1.35 -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
-  letter-spacing: -0.01em;
-}
-html[data-theme="dark"] .account-demo {
-  background: #242426;
-  color: #fafafa;
-}
-.account-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 15px;
-  font-weight: 650;
-}
-.account-heading span {
-  font-size: 12px;
-  font-weight: 400;
-  opacity: 0.72;
-}
-.account-demo fieldset {
-  display: flex;
-  justify-content: space-between;
-  gap: 4px;
-  flex-wrap: wrap;
-  margin-block: 4px 6px;
-}
-.account-demo label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 32px;
-  cursor: pointer;
-  font-weight: 500;
-}
-.account-demo input {
-  cursor: inherit;
-  accent-color: var(--account);
-  width: 15px;
-  height: 15px;
-}
-.account-demo label:has(:disabled) {
-  cursor: default;
-}
-[data-account="Summit"] {
-  --account: #3184f6;
-}
-[data-account="Personal"] {
-  --account: #b453dc;
-}
-[data-account="Atlas"] {
-  --account: #13a779;
-}
-.account-demo ul {
-  height: 180px;
-  overflow: auto;
-  scrollbar-width: thin;
-}
-.account-demo li {
-  border-top: 1px solid var(--rule);
-  padding-block: 10px;
-  font-size: 11px;
-}
-.account-demo strong {
+.t-accounts .crop {
+  position: relative;
   display: block;
-  font-size: 13px;
-  font-weight: 550;
-  margin-bottom: 5px;
-}
-.account-demo li span {
-  opacity: 0.76;
-}
-.account-demo b {
-  margin-inline: 7px;
-  padding: 1px 5px;
-  color: color-mix(in srgb, var(--account) 60%, currentColor);
-  background: color-mix(in srgb, var(--account) 15%, transparent);
-  border-radius: 4px;
-  font-weight: 600;
+  width: max(100%, 550px);
+  margin-top: 22px;
+  border-radius: 14px;
 }
 
+.t-board .shot-switch {
+  width: fit-content;
+  margin-top: 14px;
+  font-size: 13px;
+}
+.t-board .shot-switch button {
+  padding-inline: 10px;
+}
 .t-board .crop {
   position: relative;
   display: block;
-  margin-top: 22px;
+  margin-top: 14px;
 }
 
 .t-issue {
@@ -1107,6 +1032,9 @@ html[data-theme="dark"] .account-demo {
     padding: clamp(20px, 6vw, 28px);
   }
 
+  .t-accounts {
+    height: 420px;
+  }
   .t-issue {
     height: 460px;
   }
