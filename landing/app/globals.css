@@ -232,11 +232,11 @@ html.liquid {
   box-shadow: none;
   background: linear-gradient(
       115deg,
-      #d3f6ece6,
-      #e9e0ffe6 28%,
-      #fff3bde6 52%,
-      #d2eeffe6 76%,
-      #ecdcffe6
+      #ffc821e6,
+      #ff9e39e6 28%,
+      #ffcb41e6 52%,
+      #ffa04ce6 76%,
+      #ffcb36e6
     )
     0 0 / 230% 100%;
   mask:

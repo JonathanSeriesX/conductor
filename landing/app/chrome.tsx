@@ -20,7 +20,7 @@ export function Footer({ showSource = false }: { showSource?: boolean }) {
         {showSource && (
           <small>
             Don’t have $10? <a href={repoUrl}>Build it from source</a> for
-            personal use, or ask your AI agent to.
+            personal use, or ask your AI agent to!
           </small>
         )}
       </div>
