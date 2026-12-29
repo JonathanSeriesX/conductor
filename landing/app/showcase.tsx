@@ -49,14 +49,23 @@ function Switch({
   options,
   selected,
   onSelect,
+  compact = false,
 }: {
   label: string;
-  options: [string, string];
+  options: string[];
+  compact?: boolean;
   selected: number;
   onSelect: (index: number) => void;
 }) {
   return (
-    <div className="shot-switch" role="group" aria-label={label}>
+    <div
+      className={compact ? "tabs compact" : "tabs"}
+      style={
+        { "--selected": selected, "--count": options.length } as CSSProperties
+      }
+      role="group"
+      aria-label={label}
+    >
       {options.map((option, i) => (
         <button
           type="button"
@@ -75,13 +84,14 @@ function Compose() {
   const [index, setIndex] = useState(0);
   return (
     <div className="compose">
+      <Screenshot name={index === 0 ? "preview" : "compose"} />
       <Switch
+        compact
         label="Ticket description"
         options={["Preview", "Markdown"]}
         selected={index}
         onSelect={setIndex}
       />
-      <Screenshot name={index === 0 ? "preview" : "compose"} />
     </div>
   );
 }
@@ -91,6 +101,7 @@ export function Swimlanes() {
   return (
     <>
       <Switch
+        compact
         label="Group swimlanes"
         options={["By assignee", "By parent"]}
         selected={index}
@@ -135,10 +146,10 @@ export function Showcase() {
       setIndex(next);
       if (
         event.target instanceof HTMLElement &&
-        event.target.closest(".tabs")
+        event.target.closest(".controls .tabs")
       ) {
         event.target
-          .closest(".tabs")!
+          .closest(".controls .tabs")!
           .querySelectorAll("button")
           [next].focus({ preventScroll: true });
       }
@@ -165,23 +176,12 @@ export function Showcase() {
         ))}
       </div>
       <div className="controls">
-        <div
-          className="tabs"
-          style={{ "--selected": index } as CSSProperties}
-          role="group"
-          aria-label="View"
-        >
-          {views.map(({ label }, i) => (
-            <button
-              type="button"
-              key={label}
-              aria-pressed={i === index}
-              onClick={() => setIndex(i)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Switch
+          label="View"
+          options={views.map(({ label }) => label)}
+          selected={index}
+          onSelect={setIndex}
+        />
         <Appearance />
       </div>
     </section>

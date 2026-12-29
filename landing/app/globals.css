@@ -463,22 +463,6 @@ html:has(.strip:hover) {
   gap: clamp(8px, 1.3vw, 16px);
   container-type: size;
 }
-.shot-switch {
-  display: flex;
-  border-radius: 12px;
-  background: var(--rule);
-  padding: 3px;
-  font-size: clamp(12px, 1.3vw, 14px);
-  font-weight: 550;
-}
-.shot-switch button {
-  padding: 5px 14px;
-  border-radius: 9px;
-}
-.shot-switch button[aria-pressed="true"] {
-  background: var(--sheet);
-  box-shadow: 0 1px 3px #0002;
-}
 .window .compose img {
   width: min(
     640px,
@@ -548,7 +532,7 @@ html:has(.strip:hover) {
   content: "";
   position: absolute;
   inset: 4px auto 4px 4px;
-  width: calc((100% - 8px) / 4);
+  width: calc((100% - 8px) / var(--count));
   border-radius: inherit;
   transform: translateX(calc(var(--selected) * 100%));
 }
@@ -558,6 +542,12 @@ html:has(.strip:hover) {
   box-shadow:
     inset 0 0 0 1px var(--rim),
     0 1px 4px #12142b24;
+}
+.tabs.compact button {
+  width: 100px;
+  height: 30px;
+  padding: 0;
+  font-size: 0.8125rem;
 }
 @media (min-width: 541px) {
   .tabs button {
@@ -701,13 +691,9 @@ html:has(.strip:hover) {
   border-radius: 14px;
 }
 
-.t-board .shot-switch {
+.t-board .compact {
   width: fit-content;
   margin-top: 14px;
-  font-size: 13px;
-}
-.t-board .shot-switch button {
-  padding-inline: 10px;
 }
 .t-board .crop {
   position: relative;
