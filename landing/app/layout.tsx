@@ -19,7 +19,7 @@ const mono = Geist_Mono({
 const url = "https://conductor.evgenii.org";
 const title = "Conductor — A native Jira client for macOS";
 const description =
-  "See issues assigned to you across all your Jira accounts in one window. Conductor is a native Mac app for Jira Cloud, Server and Data Center.";
+  "See tickets assigned to you across all your Jira accounts in one window. Conductor is a native Mac app for Jira Cloud, Server and Data Center.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(url),

@@ -7,6 +7,8 @@
 /.assets
 /AGENTS.md
 *.png
+!/public/Mail.png
+!/public/Notes.png
 *.avif
 *.ico
 .DS_Store

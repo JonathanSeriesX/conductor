@@ -12,7 +12,7 @@ export const shots = {
   hero: {
     width: 2912,
     height: 1836,
-    alt: "Assigned to Me combines issues from Summit and Personal, with the selected issue and its four trail illustrations open on the right",
+    alt: "Assigned to Me combines tickets from Summit and Personal, with the selected ticket and its four trail illustrations open on the right",
   },
   board: {
     width: 2960,
@@ -22,7 +22,7 @@ export const shots = {
   table: {
     width: 1912,
     height: 1890,
-    alt: "An issue comparing trail distances and elevation in a table",
+    alt: "A ticket comparing trail distances and elevation in a table",
   },
   code: {
     width: 1912,
@@ -32,12 +32,12 @@ export const shots = {
   tasks: {
     width: 1980,
     height: 2304,
-    alt: "An issue about offline maps with subtasks, linked issues and a work log",
+    alt: "A ticket about offline maps with subtasks, linked tickets and a work log",
   },
   changes: {
     width: 1140,
     height: 976,
-    alt: "Activity history for the same issue in a separate window",
+    alt: "Activity history for the same ticket in a separate window",
   },
 };
 

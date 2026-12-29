@@ -11,15 +11,17 @@ export default function Support() {
       <h1>Support</h1>
 
       <p>
-        To report a bug or ask a question,{" "}
-        <a href={issuesUrl}>open an issue on GitHub</a>. A bug report helps most
-        when it lists the steps that trigger the bug.
+        Have a question or found a bug?{" "}
+        <a href={issuesUrl}>Open an issue on GitHub</a>.
+        <br />
+        For bugs, include screenshots and describe what you did and what
+        happened.
       </p>
 
-      <h2>Requirements</h2>
+      <h2>System requirements</h2>
       <p>
-        Conductor runs well on any Intel or Apple silicon Mac with macOS 15
-        Sequoia, macOS 26 Tahoe or macOS 27 Golden Gate.
+        Conductor hums along on Intel and Apple silicon Macs. You’ll need macOS
+        15 Sequoia or later.
       </p>
     </Doc>
   );

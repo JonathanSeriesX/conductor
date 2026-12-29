@@ -2,6 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTheme } from "next-themes";
 
 import { screenshot, shots } from "./copy";
@@ -9,7 +10,7 @@ import { screenshot, shots } from "./copy";
 const views = [
   { label: "All accounts", windows: ["hero"] },
   { label: "Board", windows: ["board"] },
-  { label: "Issues", windows: ["table", "code"] },
+  { label: "Tickets", windows: ["table", "code"] },
   { label: "History", windows: ["tasks", "changes"] },
 ] as const;
 
@@ -59,7 +60,6 @@ export function Screenshot({
 
 export function Showcase() {
   const [index, setIndex] = useState(0);
-  const { resolvedTheme, setTheme } = useTheme();
   const strip = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
 
@@ -140,39 +140,56 @@ export function Showcase() {
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          className="appearance"
-          onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-        >
-          <span className="sr-only" data-appearance="light">
-            Switch to dark mode
-          </span>
-          <span className="sr-only" data-appearance="dark">
-            Switch to light mode
-          </span>
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden
-          >
-            <g data-appearance="dark">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
-            </g>
-            <path
-              data-appearance="light"
-              d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"
-            />
-          </svg>
-        </button>
+        <Appearance />
       </div>
     </section>
+  );
+}
+
+export function Appearance() {
+  const { resolvedTheme, setTheme } = useTheme();
+
+  function toggle() {
+    const next = resolvedTheme === "dark" ? "light" : "dark";
+    if (
+      !document.startViewTransition ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setTheme(next);
+      return;
+    }
+    // Apply the theme before the browser captures the second frame.
+    document.startViewTransition(() => flushSync(() => setTheme(next)));
+  }
+
+  return (
+    <button type="button" className="appearance" onClick={toggle}>
+      <span className="sr-only" data-appearance="light">
+        Switch to dark mode
+      </span>
+      <span className="sr-only" data-appearance="dark">
+        Switch to light mode
+      </span>
+      <svg
+        width="20"
+        height="20"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <g data-appearance="dark">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+        </g>
+        <path
+          data-appearance="light"
+          d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"
+        />
+      </svg>
+    </button>
   );
 }

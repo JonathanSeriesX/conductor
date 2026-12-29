@@ -2,6 +2,7 @@
 import { AppStoreButton } from "./app-store";
 import { Footer } from "./chrome";
 import { assets, languages } from "./copy";
+import { Dock } from "./dock";
 import { LiquidGlass } from "./liquid-glass";
 import { LiquidPointer } from "./liquid-pointer";
 import { Screenshot, Showcase } from "./showcase";
@@ -56,7 +57,7 @@ export default function Home() {
             <Screenshot
               name="hero"
               crop
-              alt="Issues labelled Summit and Personal in the same list"
+              alt="Tickets labelled Summit and Personal in the same list"
             />
           </article>
 
@@ -75,32 +76,15 @@ export default function Home() {
           </article>
 
           <article className="tile lg t-speed" data-glint>
-            <svg
-              width="36"
-              height="36"
-              viewBox="0 0 36 36"
-              aria-hidden="true"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5 29a15 15 0 1 1 26 0H5ZM7 21h2m1-8 1.5 1.5M18 10v2m11 9h-2" />
-              <path className="needle" d="M18 21l7-8" />
-              <circle cx="18" cy="21" r="2" fill="currentColor" />
-            </svg>
-            <h2>Ready before you click</h2>
-            <p>
-              Conductor opens cached lists at launch. While you scan the titles,
-              it loads descriptions and comments.
-            </p>
+            <h2>One bounce</h2>
+            <p>Sub-second launches. Blisteringly fast navigation.</p>
+            <Dock />
           </article>
 
           <article className="tile lg t-search" data-glint>
             <h2>Jira in Spotlight</h2>
             <p>
-              Any issue Conductor has seen is in Spotlight. Type{" "}
+              Find a ticket in Spotlight. Type{" "}
               <span className="whitespace-nowrap">QA-14</span> or a few words of
               its title and it opens in the app.
             </p>
@@ -149,7 +133,7 @@ export default function Home() {
             <h2>Sprint boards</h2>
             <p>
               Drag cards between columns. Group them by assignee or parent
-              issue.
+              ticket.
             </p>
             <Screenshot name="board" crop />
           </article>
