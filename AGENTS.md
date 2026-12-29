@@ -1,7 +1,7 @@
 # AGENTS.md
 
 - Commit straight to `main` and push: no branches, PRs or MRs.
-- Before pushing changes that affect the macOS app, run the full app unit suite locally. For website-only changes, validate only the website. Skip unrelated tests. Keep tests local, including for version tags.
+- Run all unit tests on Codex Studio (`codex-studio`) only, including individual tests, full suites and version tags. Before pushing macOS app changes, run the full app unit suite there against the exact source you intend to push. Use `qa/gui.sh` over SSH. If Studio is unavailable, report the blocker. Never fall back to another Mac or CI. For website-only changes, validate only the website.
 - During testing, pls never trigger Keychain or admin-password prompts.
 - Test only on the Personal account, in Jira project QA (QA Scratch). CON tracks Conductor's real work (open and close this repo's issues there) and ST (Sample Tasks) holds showcase data: don't test there. The Work account stays read-only.
 - Never modify anything in corporate work Jira accounts: no edits, comments, transitions or assignments, from the API or the app. Reading is fine. Keys sent to the app land in whatever it shows, and a relaunch can restore a work list: drive only windows of QA issues opened by link (`open -g -a "$PWD/build/Build/Products/Debug/Conductor.app" conductor://issue/QA-14`, then `drive.swift raise QA-14`). Specify the build under test with `-a` because macOS can send a plain link to another registered copy.
