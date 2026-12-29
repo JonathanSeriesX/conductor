@@ -3,8 +3,8 @@ export const repoUrl = "https://github.com/JonathanSeriesX/conductor";
 export const issuesUrl = `${repoUrl}/issues`;
 export const assets = "https://r2.evgenii.org/conductor";
 
-export function screenshot(name: keyof typeof shots, dark: boolean) {
-  return `${assets}/yellow/${name}-${dark ? "dark" : "light"}.avif`;
+export function screenshot(name: keyof typeof shots, theme: "light" | "dark") {
+  return `${assets}/yellow/${name}-${theme}.avif`;
 }
 
 // Full Retina captures. Only the appearance changes between each pair.

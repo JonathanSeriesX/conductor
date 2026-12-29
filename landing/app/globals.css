@@ -24,13 +24,41 @@
   --radius: 28px;
   --ticket-gap: calc(clamp(40px, 5svh, 72px) + 10px);
 
-  color-scheme: light;
+  --headline: #2b477a;
+  --sheet: rgb(255 255 255 / 0.7);
+  --glint: rgb(255 255 255 / 0.4);
 }
 
 /* Refractive glass (liquid-glass.tsx) is on: the tint thins out so the bent
    sky shows through the rim. */
 html.liquid {
   --glass: rgb(255 255 255 / 0.3);
+}
+
+html[data-theme="dark"] {
+  --paper: #191c2c;
+  --sky: #293d62;
+  --periwinkle: #4a4986;
+  --peach: #573d51;
+  --coral: #764946;
+  --ink: #faf9ff;
+  --headline: #bdd5ff;
+  --muted: #f0efffd1;
+  --rule: #ffffff30;
+  --hot: #ffb377;
+  --glass: rgb(18 21 40 / 0.48);
+  --sheet: rgb(18 21 40 / 0.76);
+  --rim: rgb(255 255 255 / 0.2);
+  --hi: rgb(255 255 255 / 0.22);
+  --chip: rgb(255 255 255 / 0.1);
+  --glint: rgb(255 255 255 / 0.09);
+  --shadow: 0 30px 70px -32px rgb(0 0 0 / 0.55);
+}
+
+/* next-themes sets the root attribute before first paint. */
+html[data-theme="dark"] [data-appearance="light"],
+html:not([data-theme="dark"]) [data-appearance="dark"] {
+  display: none;
 }
 
 @theme inline {
@@ -198,7 +226,7 @@ html.liquid {
 
 .hero h1 span {
   display: block;
-  color: #2b477a;
+  color: var(--headline);
 }
 
 .ticket-wrap {
@@ -219,6 +247,7 @@ html.liquid {
 }
 
 .ticket {
+  color: #17140d;
   --tilt: 1.6deg;
   rotate: calc(-1 * var(--tilt));
   --notch: clamp(10px, 3vw, 13px);
@@ -412,11 +441,11 @@ html.liquid {
   background: var(--rule);
 }
 .appearance:hover {
-  background: white;
+  background: var(--rim);
 }
 .controls button[aria-pressed="true"] {
   background: var(--ink);
-  color: white;
+  color: var(--paper);
 }
 
 /* ---- features ---- */
@@ -470,7 +499,7 @@ html.liquid {
   border-radius: inherit;
   background: radial-gradient(
     480px circle at var(--gx, 50%) var(--gy, 50%),
-    rgb(255 255 255 / 0.4),
+    var(--glint),
     transparent 60%
   );
   opacity: 0;
@@ -550,13 +579,13 @@ html.liquid {
   inset: 28px 0 0 40%;
 }
 
-.issue-windows .crop:first-child {
+.issue-windows .shot-tasks {
   width: 122%;
   left: 0;
   top: 0;
 }
 
-.issue-windows .crop:last-child {
+.issue-windows .shot-changes {
   width: 91%;
   right: 22%;
   top: 33%;
@@ -747,7 +776,7 @@ html.liquid {
   margin: 22px auto 40px;
   padding: clamp(28px, 6vw, 88px) clamp(22px, 5vw, 64px);
   border-radius: var(--radius);
-  background: rgb(255 255 255 / 0.7);
+  background: var(--sheet);
   font-size: 17px;
   line-height: 1.6;
 }
@@ -862,10 +891,10 @@ html.liquid {
     margin: 20px 0 0 12%;
     height: 100%;
   }
-  .issue-windows .crop:first-child {
+  .issue-windows .shot-tasks {
     width: clamp(390px, 140%, 640px);
   }
-  .issue-windows .crop:last-child {
+  .issue-windows .shot-changes {
     width: clamp(308px, 115%, 480px);
     left: -13%;
     top: 92px;

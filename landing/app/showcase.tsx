@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
 import { useRef, useState } from "react";
-import { preload } from "react-dom";
+import { useTheme } from "next-themes";
 
 import { screenshot, shots } from "./copy";
 
@@ -13,21 +13,55 @@ const views = [
   { label: "History", windows: ["tasks", "changes"] },
 ] as const;
 
+// Both appearances are ready before hydration. CSS chooses the image and its matching full-size link together.
+export function Screenshot({
+  name,
+  crop,
+  alt = shots[name].alt,
+}: {
+  name: keyof typeof shots;
+  crop?: boolean;
+  alt?: string;
+}) {
+  const { width, height } = shots[name];
+  return (["light", "dark"] as const).map((theme) => {
+    const src = screenshot(name, theme);
+    const image = (
+      <img
+        key={theme}
+        className={crop ? `crop shot-${name}` : undefined}
+        data-appearance={crop ? theme : undefined}
+        src={src}
+        width={width}
+        height={height}
+        alt={alt}
+        loading="eager"
+        fetchPriority={name === "hero" ? "high" : "auto"}
+      />
+    );
+    return crop ? (
+      image
+    ) : (
+      <a
+        key={theme}
+        data-appearance={theme}
+        className={`shot-${name}`}
+        href={src}
+        target="_blank"
+        rel="noopener"
+        aria-label={`Open full-size screenshot in a new tab. ${alt}`}
+      >
+        {image}
+      </a>
+    );
+  });
+}
+
 export function Showcase() {
   const [index, setIndex] = useState(0);
-  const [dark, setDark] = useState(false);
+  const { resolvedTheme, setTheme } = useTheme();
   const strip = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
-
-  for (const { windows } of views) {
-    for (const name of windows) {
-      preload(screenshot(name, false), {
-        as: "image",
-        fetchPriority: name === "hero" ? "high" : "auto",
-      });
-      preload(screenshot(name, true), { as: "image", fetchPriority: "low" });
-    }
-  }
 
   function stopSlide() {
     cancelAnimationFrame(frame.current);
@@ -75,29 +109,9 @@ export function Showcase() {
         {views.map(({ label, windows }, i) => (
           <div className="slide" key={label} inert={i !== index}>
             <div className="window">
-              {windows.map((name) => {
-                const src = screenshot(name, dark);
-                const { width, height, alt } = shots[name];
-                return (
-                  <a
-                    key={name}
-                    className={`shot-${name}`}
-                    href={src}
-                    target="_blank"
-                    rel="noopener"
-                    aria-label={`Open full-size screenshot in a new tab. ${alt}`}
-                  >
-                    <img
-                      width={width}
-                      height={height}
-                      alt={alt}
-                      src={src}
-                      loading="eager"
-                      fetchPriority={i === 0 ? "high" : "auto"}
-                    />
-                  </a>
-                );
-              })}
+              {windows.map((name) => (
+                <Screenshot key={name} name={name} />
+              ))}
             </div>
           </div>
         ))}
@@ -129,10 +143,14 @@ export function Showcase() {
         <button
           type="button"
           className="appearance"
-          aria-pressed={dark}
-          aria-label="Dark screenshots"
-          onClick={() => setDark(!dark)}
+          onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
         >
+          <span className="sr-only" data-appearance="light">
+            Switch to dark mode
+          </span>
+          <span className="sr-only" data-appearance="dark">
+            Switch to light mode
+          </span>
           <svg
             width="20"
             height="20"
@@ -144,14 +162,14 @@ export function Showcase() {
             strokeLinejoin="round"
             aria-hidden
           >
-            {dark ? (
-              <>
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
-              </>
-            ) : (
-              <path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" />
-            )}
+            <g data-appearance="dark">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+            </g>
+            <path
+              data-appearance="light"
+              d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"
+            />
           </svg>
         </button>
       </div>

@@ -1,10 +1,10 @@
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
 import { AppStoreButton } from "./app-store";
 import { Footer } from "./chrome";
-import { assets, languages, screenshot, shots } from "./copy";
+import { assets, languages } from "./copy";
 import { LiquidGlass } from "./liquid-glass";
 import { LiquidPointer } from "./liquid-pointer";
-import { Showcase } from "./showcase";
+import { Screenshot, Showcase } from "./showcase";
 
 function Marquee({ items, reverse }: { items: string[]; reverse?: boolean }) {
   return (
@@ -53,13 +53,9 @@ export default function Home() {
               Stay signed in to every Jira site. See your tickets together or
               pick one account in the sidebar.
             </p>
-            <img
-              className="crop"
-              src={screenshot("hero", false)}
-              fetchPriority="high"
-              width={shots.hero.width}
-              height={shots.hero.height}
-              loading="eager"
+            <Screenshot
+              name="hero"
+              crop
               alt="Issues labelled Summit and Personal in the same list"
             />
           </article>
@@ -73,20 +69,8 @@ export default function Home() {
               </p>
             </div>
             <div className="issue-windows">
-              <img
-                className="crop"
-                src={screenshot("tasks", true)}
-                width={shots.tasks.width}
-                height={shots.tasks.height}
-                alt={shots.tasks.alt}
-              />
-              <img
-                className="crop"
-                src={screenshot("changes", true)}
-                width={shots.changes.width}
-                height={shots.changes.height}
-                alt={shots.changes.alt}
-              />
+              <Screenshot name="tasks" crop />
+              <Screenshot name="changes" crop />
             </div>
           </article>
 
@@ -167,13 +151,7 @@ export default function Home() {
               Drag cards between columns. Group them by assignee or parent
               issue.
             </p>
-            <img
-              className="crop"
-              src={screenshot("board", false)}
-              width={shots.board.width}
-              height={shots.board.height}
-              alt={shots.board.alt}
-            />
+            <Screenshot name="board" crop />
           </article>
 
           <article className="tile lg t-langs" data-glint>

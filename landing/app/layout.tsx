@@ -1,6 +1,7 @@
 import "./globals.css";
 
-import type { Metadata, Viewport } from "next";
+import { ThemeProvider } from "next-themes";
+import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { assets } from "./copy";
 
@@ -42,28 +43,29 @@ export const metadata: Metadata = {
   },
 };
 
-export const viewport: Viewport = {
-  /** browser chrome colour: keep in step with --paper in globals.css */
-  themeColor: "#f1f3fa",
-};
-
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
+    <html
+      suppressHydrationWarning
+      lang="en"
+      className={`${sans.variable} ${mono.variable}`}
+    >
       <body className="font-sans antialiased">
-        {/* the sky every page sits on */}
-        <div className="aurora" aria-hidden>
-          <span />
-          <span />
-          <span />
-          <span />
-        </div>
-        <div className="grain" aria-hidden />
-        {children}
+        <ThemeProvider defaultTheme="system">
+          {/* the sky every page sits on */}
+          <div className="aurora" aria-hidden>
+            <span />
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="grain" aria-hidden />
+          {children}
+        </ThemeProvider>
       </body>
     </html>
   );
