@@ -40,7 +40,7 @@ export default function Home() {
             <span>— someone whose job is to check tickets.</span>
           </p>
           <h1>
-            All your Jira accounts <span>in one window</span>
+            The most elegant way to use Jira. <span>Built for your Mac.</span>
           </h1>
           <AppStoreButton href={appStoreUrl} />
         </section>
