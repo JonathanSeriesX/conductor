@@ -131,8 +131,9 @@ final class BoardStore {
 
     /// Keep disk reads and SVG rasterization out of the first scroll into a lane.
     private func warmImages(_ cards: [Issue]) {
+        guard let account = state?.account else { return }
         Task.detached(priority: .userInitiated) {
-            ImageCache.warm(AccountState.imageURLs(cards, projects: [], me: nil))
+            ImageCache.warm(AccountState.imageURLs(cards, projects: [], me: nil), account: account)
         }
     }
 

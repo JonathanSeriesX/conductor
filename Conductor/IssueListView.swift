@@ -277,7 +277,7 @@ final class IssueListStore {
         // The rows' icons and avatars from disk into memory on other threads, before any row is made: a row's first
         // layout read and decoded each on the main thread. One not on disk yet is still the row's to fetch.
         let urls = AccountState.imageURLs(page.issues, projects: [], me: nil)
-        await Task.detached(priority: .userInitiated) { ImageCache.warm(urls) }.value
+        await Task.detached(priority: .userInitiated) { ImageCache.warm(urls, account: client.account) }.value
         guard state.accepts(client) else { throw CancellationError() }
         // Any change Jira makes moves `updated`: a row seen at the same one is already in Spotlight as it is.
         let changed = page.issues.filter { state.peek[$0.key]?.fields.updated != $0.fields.updated }
@@ -1729,6 +1729,7 @@ struct IssueListView: View {
             filters.assignee = .any
             filters.assignedTo = .init(id: u.accountId, name: u.displayName)
         }
+        .environment(\.jira, filters.account.flatMap(session.state))
     }
 
     private var chipList: [Chip] {
@@ -2428,6 +2429,7 @@ struct ListRowView: View, Equatable {
             folded: d.children.count,
             expanded: expanded, toggle: toggle, pending: pending, tips: tips
         )
+        .environment(\.jira, row.state)
         .opacity(stale ? 0.45 : 1)
         // The table's own highlight, grey without focus, is off: the rows paint theirs.
         .foregroundStyle(emphasized ? AnyShapeStyle(Color.selectionText) : AnyShapeStyle(.foreground))

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -92,6 +93,12 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
             (status, body) = (200, #"{"values":[{"id":1,"name":"Old board","type":"kanban"}]}"#)
         case "search" where route.token == "list-request":
             (status, body) = (200, #"{"issues":[],"total":0}"#)
+        case "preview":
+            (status, body) = (200, route.token)
+        case "icon":
+            (status, body) = (
+                200, #"<svg xmlns="http://www.w3.org/2000/svg" width="\#(route.token)" height="\#(route.token)"/>"#
+            )
         default:
             (status, body) = (403, "{}")
         }
@@ -281,6 +288,150 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(session.accounts, [other])
     }
 
+    private func attachment(_ user: Account) -> Attachment {
+        Attachment(
+            id: "123", filename: "preview.txt", mimeType: "text/plain", size: 10,
+            content: user.site.appending(path: "preview"), created: .now, author: nil)
+    }
+
+    func testSameURLAndAttachmentBelongToTheirSignIn() async throws {
+        let first = account("first")
+        let other = Account(site: first.site, email: "other", token: "second")
+        fixtures.append(other)
+        let session = Session(accounts: [first, other])
+        defer { session.remove(other) }
+        let file = attachment(first)
+        let url = file.content
+        let target = IssueTarget(accountID: first.id, key: "QA-1")
+        Drafts.shared.keep(target) { $0.comment = "unsent" }
+        defer { Drafts.shared.keep(target) { $0 = IssueDraft() } }
+
+        func icon(_ size: Int) -> Data {
+            Data(
+                #"<svg xmlns="http://www.w3.org/2000/svg" width="\#(size)" height="\#(size)"><rect width="8" height="8"/></svg>"#
+                    .utf8)
+        }
+        DiskCache.saveImage(icon(16), for: url, account: first)
+        await DiskCache.drained()
+        XCTAssertFalse(DiskCache.hasImage(for: url, account: other))
+        XCTAssertNil(ImageCache.cached(url, account: other))
+        ImageCache.warm([url], account: first)
+        XCTAssertEqual(first.images.image(for: url)?.size.width, 16)
+        DiskCache.saveImage(icon(22), for: url, account: other)
+        await DiskCache.drained()
+        XCTAssertEqual(ImageCache.cached(url, account: other)?.size.width, 22)
+        let a = await AttachmentOpener.download(file, client: JiraClient(account: first))
+        let b = await AttachmentOpener.download(file, client: JiraClient(account: other))
+        let preview = try XCTUnwrap(a)
+        let remaining = try XCTUnwrap(b)
+        XCTAssertEqual(try Data(contentsOf: preview), icon(16))
+        let export = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.copyItem(at: preview, to: export)
+        defer { try? FileManager.default.removeItem(at: export) }
+
+        session.remove(first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preview.path))
+        XCTAssertNil(first.images.image(for: url))
+        let restored = Account(site: first.site, email: first.email, token: "new")
+        XCTAssertFalse(DiskCache.hasImage(for: url, account: restored))
+        XCTAssertEqual(other.images.image(for: url)?.size.width, 22)
+        XCTAssertEqual(DiskCache.imageDataNow(for: url, account: other), icon(22))
+        XCTAssertEqual(try Data(contentsOf: remaining), icon(22))
+        XCTAssertEqual(try Data(contentsOf: export), icon(16))
+        XCTAssertEqual(Drafts.shared[target].comment, "unsent")
+    }
+
+    func testLegacyMediaCleanupKeepsCurrentAccountsAndUnrelatedFiles() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: base) }
+        let images = base.appending(path: "images")
+        let previews = base.appending(path: "attachments")
+        let active = UUID()
+        let old = [
+            images.appending(path: DiskCache.hash("legacy")), previews.appending(path: "123/file"),
+            previews.appending(path: "\(UUID())/123/file"),
+        ]
+        let keep = [
+            images.appending(path: "\(active)/icon"), previews.appending(path: "\(active)/123/file"),
+            base.appending(path: "export"), previews.appending(path: "unrelated"),
+        ]
+        for file in old + keep {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        DiskCache.removeLegacyMedia(keeping: [active], images: images, previews: previews)
+        await DiskCache.drained()
+        for file in old { XCTAssertFalse(fm.fileExists(atPath: file.path)) }
+        for file in keep { XCTAssertTrue(fm.fileExists(atPath: file.path)) }
+    }
+
+    private func mediaSession(_ user: Account) -> URLSession {
+        let config = JiraClient(account: user).mediaSession.configuration
+        XCTAssertNil(config.urlCache)
+        config.protocolClasses = [AccountLifecycleStub.self]
+        return URLSession(configuration: config)
+    }
+
+    func testRemoteImageChangesOwnerEvenWhenURLStaysTheSame() async throws {
+        let first = account("16")
+        let second = Account(site: first.site, email: "other", token: "22")
+        let media = mediaSession(first)
+        defer { media.invalidateAndCancel() }
+        let session = Session(accounts: [first, second])
+        defer {
+            session.remove(first)
+            session.remove(second)
+        }
+        let url = first.site.appending(path: "icon")
+        func row(_ account: Account) -> some View {
+            let state = AccountState(account: account)
+            state.client.mediaSession = media
+            return RemoteImage(url: url).environment(\.jira, state).frame(width: 20, height: 20)
+        }
+        let host = NSHostingView(rootView: row(first))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 20, height: 20), styleMask: [.borderless], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        await waitFor { first.images.image(for: url)?.size.width == 16 }
+        host.rootView = row(second)
+        host.layoutSubtreeIfNeeded()
+        await waitFor { second.images.image(for: url)?.size.width == 22 }
+        XCTAssertEqual(first.images.image(for: url)?.size.width, 16)
+    }
+
+    func testLatePreviewCannotReplaceNewSignInsFile() async throws {
+        let user = account("old")
+        let session = Session(accounts: [user])
+        let file = attachment(user)
+        let route = AccountLifecycleStub.Route(user, "preview")
+        AccountLifecycleStub.hold(route)
+        let media = mediaSession(user)
+        defer { media.invalidateAndCancel() }
+        let old = JiraClient(account: user, mediaSession: media)
+        let pending = Task { await AttachmentOpener.download(file, client: old) }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        session.remove(user)
+        var next = user
+        next.token = "new"
+        let fresh = try await session.add(next)
+        defer { session.remove(fresh.account) }
+        fresh.client.mediaSession = media
+        let downloaded = await AttachmentOpener.download(file, client: fresh.client)
+        let url = try XCTUnwrap(downloaded)
+        AccountLifecycleStub.release(route)
+        let late = await pending.value
+        XCTAssertNil(late)
+        XCTAssertEqual(try Data(contentsOf: url), Data("new".utf8))
+        let stale = await AttachmentOpener.download(file, client: old)
+        XCTAssertNil(stale)
+        XCTAssertNil(AttachmentOpener.dragItem(file, client: old))
+    }
+
     func testLateWritesCannotRefillCacheAfterSigningBackIn() async throws {
         let user = account("valid")
         let session = Session(accounts: [])
@@ -291,6 +442,14 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         try await session.add(updated)
         session.remove(user)
         let fresh = try await session.add(user)
+        defer { session.remove(fresh.account) }
+        let url = user.site.appending(path: "avatar")
+        DiskCache.saveImage(Data("fresh".utf8), for: url, account: fresh.account)
+        DiskCache.saveImage(Data("stale".utf8), for: url, account: beforeUpdate)
+        let image = try XCTUnwrap(
+            ImageCache.svg(Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#.utf8)))
+        beforeUpdate.images.store(image, for: url)
+        XCTAssertNil(beforeUpdate.images.image(for: url))
         DiskCache.saveAsync("fresh", account: fresh.account, name: "issue-QA-1")
         DiskCache.saveAsync("old", account: old.account, name: "issue-QA-1")
         DiskCache.saveAsync("before update", account: beforeUpdate, name: "issue-QA-1")
@@ -298,6 +457,8 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
             account: old.account, name: "listfull-old", replacing: nil)
         await DiskCache.drained()
         XCTAssertEqual(DiskCache.load(String.self, account: fresh.account, name: "issue-QA-1"), "fresh")
+        XCTAssertEqual(DiskCache.imageDataNow(for: url, account: fresh.account), Data("fresh".utf8))
+        XCTAssertNil(DiskCache.imageDataNow(for: url, account: beforeUpdate))
         XCTAssertNil(DiskCache.modified(account: fresh.account, name: "listfull-old"))
     }
 

@@ -758,6 +758,7 @@ struct SidebarView: View {
             Text(p.name)
         } icon: {
             RemoteImage(url: p.avatar, placeholder: "folder")  // greys itself behind another window
+                .environment(\.jira, st)
                 .frame(width: 18, height: 18)
                 .clipShape(.rect(cornerRadius: 4))
         }

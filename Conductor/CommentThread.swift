@@ -325,7 +325,7 @@ private struct HostedEditor: View {
     private func image(for a: Attachment, in id: String) -> NSImage? {
         let url = a.content
         imageUsers[url, default: []].insert(id)
-        if let hit = ImageCache.shared.object(forKey: url as NSURL) { return hit }
+        if let hit = client?.account.images.image(for: url) { return hit }
         guard !loading.contains(url) else { return nil }
         loading.insert(url)
         let load = loadImage
@@ -795,22 +795,17 @@ private struct HostedEditor: View {
             return
         }
         avatarURL = url
-        if let hit = ImageCache.shared.object(forKey: url as NSURL) {
-            picture(hit)
-            return
-        }
-        // Disk on this thread, as `RemoteImage` reads it: the avatar is there in the row's first frame.
-        if let data = DiskCache.imageDataNow(for: url),
-            let img = ImageCache.svg(data) ?? NSImage(data: data)
-        {
-            ImageCache.shared.setObject(img, forKey: url as NSURL)
-            picture(img)
+        let account = thread.client?.account
+        if let account, let image = ImageCache.cached(url, account: account) {
+            picture(image)
             return
         }
         placeholder(Self.placeholder)
         let load = thread.loadImage
         Task { [weak self] in
-            guard let img = await load(url, 256), let self, self.avatarURL == url else { return }
+            guard let img = await load(url, 256), let self, self.avatarURL == url,
+                self.thread.client?.account.images === account?.images
+            else { return }
             self.picture(img)
         }
     }
@@ -1269,7 +1264,7 @@ struct DescriptionText: NSViewRepresentable {
     /// A cached inline image, or nil while it loads: the text is rebuilt once it has.
     private func image(for a: Attachment) -> NSImage? {
         let url = a.content
-        if let hit = ImageCache.shared.object(forKey: url as NSURL) { return hit }
+        if let hit = client?.account.images.image(for: url) { return hit }
         guard !loading.contains(url) else { return nil }
         loading.insert(url)
         let load = loadImage

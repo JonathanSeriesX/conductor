@@ -37,9 +37,14 @@ enum DiskCache {
     /// Retire the folder in write order before another sign-in can read it. Delete the files off the main thread.
     static func remove(_ account: Account) {
         account.cacheAccess.removed.withLock { $0 = true }
+        account.images.invalidate()
         account.cacheAccess.mentions.withLock { $0.names.removeAll() }
         let dir = folder(account)
-        queue.sync { discard(dir) }
+        queue.sync {
+            discard(dir)
+            discard(imageFolder(account))
+            discard(previewFolder(account))
+        }
     }
 
     private static func discard(_ dir: URL) {
@@ -172,13 +177,13 @@ enum DiskCache {
     static func drained() async { await withCheckedContinuation { done in queue.async { done.resume() } } }
 
     static func clear() async {
-        // Drain earlier saves first. imageRoot is a static URL and its initializer runs only once.
+        // Drain earlier saves first.
         await withCheckedContinuation { done in
             queue.async {
                 let fm = FileManager.default
                 try? fm.removeItem(at: root)
                 try? fm.removeItem(at: imageRoot)
-                try? fm.createDirectory(at: imageRoot, withIntermediateDirectories: true)
+                try? fm.removeItem(at: previewRoot)
                 done.resume()
             }
         }
@@ -190,31 +195,79 @@ enum DiskCache {
 
     // MARK: Images
 
-    private static let imageRoot: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let dir = base.appending(path: "Conductor/images", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
+    private static let imageRoot = URL.cachesDirectory.appending(path: "Conductor/images", directoryHint: .isDirectory)
+    private static let previewRoot = FileManager.default.temporaryDirectory.appending(
+        path: "attachments", directoryHint: .isDirectory)
 
-    static func imageData(for url: URL) async -> Data? {
-        let file = imageRoot.appending(path: hash(url.absoluteString))
-        return await Task.detached(priority: .userInitiated) { try? Data(contentsOf: file) }.value
+    /// Old URL hashes and numeric attachment folders have no owner. Keep the offline copies of signed-in users.
+    static func removeLegacyMedia(keeping accounts: Set<UUID>, images: URL = imageRoot, previews: URL = previewRoot) {
+        queue.async {
+            let fm = FileManager.default
+            for root in [images, previews] {
+                guard let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+                    continue
+                }
+                for file in files {
+                    let name = file.lastPathComponent
+                    if let id = UUID(uuidString: name) {
+                        if accounts.contains(id) { continue }
+                    } else if root == images {
+                        guard name.count == 20, name.allSatisfy(\.isHexDigit) else { continue }
+                    } else {
+                        guard name.allSatisfy(\.isNumber) else { continue }
+                    }
+                    try? fm.removeItem(at: file)
+                }
+            }
+        }
+    }
+
+    private static func imageFolder(_ account: Account) -> URL {
+        imageRoot.appending(path: account.id.uuidString, directoryHint: .isDirectory)
+    }
+
+    static func previewFolder(_ account: Account) -> URL {
+        previewRoot.appending(path: account.id.uuidString, directoryHint: .isDirectory)
+    }
+
+    /// A preview has to exist before Quick Look or a drag can use it. Serialize its write with sign-out.
+    static func storePreview(_ data: Data, at file: URL, account: Account) -> Bool {
+        queue.sync { writeMedia(data, at: file, account: account) }
+    }
+
+    private static func writeMedia(_ data: Data, at file: URL, account: Account) -> Bool {
+        guard !account.cacheAccess.isRemoved else { return false }
+        do {
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch { return false }
+    }
+
+    private static func imageFile(_ url: URL, account: Account) -> URL {
+        imageFolder(account).appending(path: hash(url.absoluteString))
+    }
+
+    static func imageData(for url: URL, account: Account) async -> Data? {
+        await Task.detached(priority: .userInitiated) { imageDataNow(for: url, account: account) }.value
     }
 
     /// Reads on the calling thread: a few kilobytes for an icon, so a view can draw it in its first frame.
-    static func imageDataNow(for url: URL) -> Data? {
-        try? Data(contentsOf: imageRoot.appending(path: hash(url.absoluteString)))
+    static func imageDataNow(for url: URL, account: Account) -> Data? {
+        guard !account.cacheAccess.isRemoved else { return nil }
+        let data = try? Data(contentsOf: imageFile(url, account: account))
+        return account.cacheAccess.isRemoved ? nil : data
     }
-    static func hasImage(for url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: imageRoot.appending(path: hash(url.absoluteString)).path)
+    static func hasImage(for url: URL, account: Account) -> Bool {
+        !account.cacheAccess.isRemoved && FileManager.default.fileExists(atPath: imageFile(url, account: account).path)
     }
 
     /// Bytes on disk for issues, lists and images together.
     static func size() async -> Int64 {
         await Task.detached(priority: .utility) { () -> Int64 in
             var total: Int64 = 0
-            for dir in [root, imageRoot] {
+            for dir in [root, imageRoot, previewRoot] {
                 guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
                     continue
                 }
@@ -226,12 +279,11 @@ enum DiskCache {
         }.value
     }
 
-    static func saveImage(_ data: Data, for url: URL) {
-        let file = imageRoot.appending(path: hash(url.absoluteString))
+    static func saveImage(_ data: Data, for url: URL, account: Account) {
         queue.async {
-            try? data.write(to: file, options: .atomic)
+            guard writeMedia(data, at: imageFile(url, account: account), account: account) else { return }
             // After the write: a view drawn before it found nothing on disk and marked the image missing again.
-            ImageCache.missing.withLock { _ = $0.remove(url) }
+            account.images.didSave(url)
         }
     }
 

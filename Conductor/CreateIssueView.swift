@@ -319,7 +319,6 @@ struct CreateIssueView: View {
                             showClone = false
                             if let picked { clone(picked) }
                         }
-                        .environment(\.jira, m.state)
                     }
             }
 
@@ -353,7 +352,6 @@ struct CreateIssueView: View {
                     text: $m.text, mentions: $m.mentions, placeholder: "Description", minHeight: 120,
                     keep: { Drafts.shared.keep(request.id, text: $0) }
                 )
-                .environment(\.jira, m.state)
                 if let web = m.lossyClone, !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let key = web.lastPathComponent
                     LossyNote(
@@ -381,7 +379,6 @@ struct CreateIssueView: View {
                                 m.assignee = $0
                                 showAssign = false
                             }
-                            .environment(\.jira, m.state)
                         }
                     }
                     // Room for a name, so the columns after it stay put when "Unassigned" becomes one.
@@ -415,7 +412,6 @@ struct CreateIssueView: View {
                                 showParent = false
                                 m.parentKey = new ?? ""
                             }
-                            .environment(\.jira, m.state)
                         }
                     }
                 }
@@ -487,6 +483,7 @@ struct CreateIssueView: View {
                 .disabled(!m.canSubmit)
             }
         }
+        .environment(\.jira, m.state)
         .padding(22)
         .frame(width: 640)
         .background(Backdrop())

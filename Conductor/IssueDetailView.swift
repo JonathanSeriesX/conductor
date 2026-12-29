@@ -305,7 +305,7 @@ final class IssueDetailStore {
             landed(target, page)
             icons.formUnion(AccountState.imageURLs([issue] + children + Array(related.values), projects: [], me: nil))
         }
-        ImageCache.warm(icons)
+        ImageCache.warm(icons, account: account)
     }
 
     /// Memory's copy when it is full, no less complete than the disk's and at least as new; else the disk's.
@@ -829,7 +829,8 @@ private struct IssuePage: View, @MainActor Equatable {
     var body: some View {
         Group {
             let _ = LaunchProbe.tick(store.hasIssue ? "detail.body" : "detail.body.empty")
-            if store.hasIssue {
+            // While another account loads, never give the previous page's media to the new client.
+            if store.hasIssue, store.displayed?.accountID == target.accountID {
                 content.id(store.content)
             } else if store.gone {
                 ContentUnavailableView(
@@ -2042,21 +2043,20 @@ private struct IssuePage: View, @MainActor Equatable {
         .environment(\.jira, jira)
     }
 
-    /// An image from memory, disk or the site for the thread's rows, as `RemoteImage` loads its.
     private func loadImage(_ url: URL, maxPixels: Int) async -> NSImage? {
-        if let hit = ImageCache.shared.object(forKey: url as NSURL) { return hit }
-        if let data = await DiskCache.imageData(for: url),
+        guard let jira else { return nil }
+        let client = jira.client
+        let account = client.account
+        if let hit = account.images.image(for: url) { return hit }
+        if let data = await DiskCache.imageData(for: url, account: account),
             let img = await DiskCache.decodeImage(data, maxPixels: maxPixels)
         {
-            ImageCache.shared.setObject(img, forKey: url as NSURL)
+            guard jira.accepts(client) else { return nil }
+            account.images.store(img, for: url)
             return img
         }
-        guard let client = session.client(for: url), let data = try? await client.data(for: session.reachable(url)),
-            let img = await DiskCache.decodeImage(data, maxPixels: maxPixels)
-        else { return nil }
-        DiskCache.saveImage(data, for: url)
-        ImageCache.shared.setObject(img, forKey: url as NSURL)
-        return img
+        guard jira.accepts(client) else { return nil }
+        return await jira.downloadImage(url, maxPixels: maxPixels)
     }
 
     private func postComment(_ doc: ADFNode, parent: String? = nil) -> Task<Bool, Never> {

@@ -1317,7 +1317,14 @@ private final class CookieProbe: URLProtocol, @unchecked Sendable {
 final class JiraRequestTests: XCTestCase {
     func testJiraRequestsIgnoreCookies() async throws {
         let url = URL(string: "https://cookies.atlassian.net")!
-        let jira = JiraClient(account: Account(site: url, email: "e", token: "t"))
+        var jira = JiraClient(account: Account(site: url, email: "e", token: "t"))
+        // The separate media session does not use URLProtocol's global registration.
+        let config = jira.mediaSession.configuration
+        XCTAssertNil(config.urlCache)
+        XCTAssertNil(config.httpCookieStorage)
+        config.protocolClasses = [CookieProbe.self]
+        jira.mediaSession = URLSession(configuration: config)
+        defer { jira.mediaSession.invalidateAndCancel() }
         CookieProbe.requests.withLock { $0 = [] }
         URLProtocol.registerClass(CookieProbe.self)
         defer { URLProtocol.unregisterClass(CookieProbe.self) }

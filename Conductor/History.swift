@@ -162,6 +162,7 @@ struct HistoryView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .environment(\.jira, session.state(target.accountID))
                 .scrollContentBackground(.hidden)
             } else if failed {
                 ContentUnavailableView("Couldn't load \(target.key)", systemImage: "exclamationmark.triangle")

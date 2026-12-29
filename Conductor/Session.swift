@@ -203,6 +203,12 @@ final class AccountState: Identifiable {
     var me: JiraUser?
     /// Server: the site's configured base URL, for links to it that come from elsewhere (`Session.state(host:)`).
     var baseURL: URL?
+    /// A Server's icons and avatars may name its configured base instead of the address signed in through.
+    func reachable(_ url: URL) -> URL {
+        guard let baseURL else { return url }
+        return Session.moved(url, from: baseURL, to: account.site)
+    }
+
     var projects: [Project] = []
     var filters: [Filter] = []
     var starred: Set<String> = []
@@ -414,13 +420,10 @@ final class AccountState: Identifiable {
 
         // Icons and avatars, into the disk and memory caches, so no row or page ever draws a placeholder first.
         warmLabel = String(localized: "Fetching icons…")
-        for url in Self.imageURLs(issues, projects: projects, me: me) where !DiskCache.hasImage(for: url) {
+        for url in Self.imageURLs(issues, projects: projects, me: me)
+        where !DiskCache.hasImage(for: url, account: account) {
             guard isCurrent(version) else { return }
-            guard let data = try? await client.data(for: url) else { continue }
-            DiskCache.saveImage(data, for: url)
-            if let img = await DiskCache.decodeImage(data, maxPixels: 256) {
-                ImageCache.shared.setObject(img, forKey: url as NSURL)
-            }
+            _ = await downloadImage(url, icon: true)
         }
         warmProgress = 1
     }
@@ -947,14 +950,6 @@ final class Session {
         func on(_ h: String?) -> Bool { h?.caseInsensitiveCompare(host) == .orderedSame }
         return states.first { on($0.host) } ?? states.first { on($0.baseURL?.host()) }
     }
-    /// The client that can fetch a given URL with the right credentials; any client for public hosts.
-    func client(for url: URL) -> JiraClient? { state(host: url.host() ?? "")?.client ?? states.first?.client }
-    /// Where to fetch a URL: a Server's own links (its type, priority and project icons, its avatars) carry its base
-    /// URL, which need not be the address signed in through, nor one this Mac reaches (CON-344). Any other as it is.
-    func reachable(_ url: URL) -> URL {
-        guard let st = state(host: url.host() ?? ""), let base = st.baseURL else { return url }
-        return Self.moved(url, from: base, to: st.client.account.site)
-    }
     /// `url` under `base`, as the same path under `site`.
     nonisolated static func moved(_ url: URL, from base: URL, to site: URL) -> URL {
         guard url.host() == base.host(), (base.scheme, base.host(), base.port) != (site.scheme, site.host(), site.port),
@@ -1046,6 +1041,9 @@ final class Session {
     static func prepare() {
         let accounts = Keychain.load()
         launchAccounts = accounts
+        if !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
+        }
         let preview = IssueDetailStore.lastPreviewed
         let targets = [preview].compactMap { $0 } + IssueWindows.lastTargets.filter { $0 != preview }
         IssueDetailStore.prepare(Set(targets.filter { t in accounts.contains { $0.id == t.accountID } }))
@@ -1083,7 +1081,8 @@ final class Session {
                     }
                 }
                 ImageCache.warm(
-                    AccountState.imageURLs(Array(c.lists.values.joined()), projects: c.projects, me: c.me))
+                    AccountState.imageURLs(Array(c.lists.values.joined()), projects: c.projects, me: c.me),
+                    account: account)
             }
         }
     }

@@ -6,9 +6,9 @@ import UniformTypeIdentifiers
 struct AttachmentTile: View {
     let attachment: Attachment
     var onPreview: (URL) -> Void
-    @Environment(Session.self) private var session
+    @Environment(\.jira) private var jira
     @State private var busy = false
-    private var client: JiraClient? { session.client(for: attachment.content) }
+    private var client: JiraClient? { jira?.client }
 
     var body: some View {
         Button(action: preview) {
@@ -65,19 +65,18 @@ enum AttachmentOpener {
         return "doc"
     }
 
-    private static func file(for attachment: Attachment, client: JiraClient) -> URL {
+    private static func file(for attachment: Attachment, client: JiraClient) -> URL? {
         // The name is Jira's: its last component alone, so it cannot reach outside the attachment's own folder.
         let name = (attachment.filename as NSString).lastPathComponent.replacingOccurrences(of: "/", with: "_")
+        guard !client.account.cacheAccess.isRemoved,
+            !["", ".", ".."].contains(attachment.id), !["", ".", ".."].contains(name)
+        else { return nil }
         // Per account: an attachment id is unique only within its site.
-        return FileManager.default.temporaryDirectory.appending(
-            path: "attachments/\(client.account.id)/\(attachment.id)/\(name)")
+        return DiskCache.previewFolder(client.account).appending(component: attachment.id).appending(component: name)
     }
 
-    private static func store(_ data: Data, for attachment: Attachment, client: JiraClient) -> URL {
-        let file = file(for: attachment, client: client)
-        try? FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file)
+    private static func store(_ data: Data, at file: URL, account: Account) -> URL? {
+        guard DiskCache.storePreview(data, at: file, account: account) else { return nil }
         quarantine(file)
         return file
     }
@@ -92,13 +91,13 @@ enum AttachmentOpener {
 
     /// Downloads with auth into the app's temp folder; the same file is reused on later calls.
     static func download(_ attachment: Attachment, client: JiraClient) async -> URL? {
-        let file = file(for: attachment, client: client)
+        guard let file = file(for: attachment, client: client) else { return nil }
         if FileManager.default.fileExists(atPath: file.path) { return file }
         // An inline image already has its bytes in the image cache; reuse them instead of fetching again.
-        var data = await DiskCache.imageData(for: attachment.content)
+        var data = await DiskCache.imageData(for: attachment.content, account: client.account)
         if data == nil { data = try? await client.data(for: attachment.content) }
         guard let data else { return nil }
-        return store(data, for: attachment, client: client)
+        return store(data, at: file, account: client.account)
     }
 
     static func open(_ attachment: Attachment, client: JiraClient) async {
@@ -129,10 +128,11 @@ enum AttachmentOpener {
     /// tile fetches on hover. Its URL alone: for a picture's file SwiftUI also promised one, named with the type's
     /// extension added to the suggested name (click-test.png.png), and the Finder took the promise.
     static func dragItem(_ attachment: Attachment, client: JiraClient) -> NSItemProvider? {
-        var file = file(for: attachment, client: client)
+        guard let file = file(for: attachment, client: client) else { return nil }
         if !FileManager.default.fileExists(atPath: file.path) {
-            guard let data = DiskCache.imageDataNow(for: attachment.content) else { return nil }
-            file = store(data, for: attachment, client: client)
+            guard let data = DiskCache.imageDataNow(for: attachment.content, account: client.account),
+                store(data, at: file, account: client.account) != nil
+            else { return nil }
         }
         return NSItemProvider(object: file as NSURL)
     }

@@ -13,9 +13,11 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
     final class CacheAccess: Sendable {
         let removed = Mutex(false)
         var isRemoved: Bool { removed.withLock { $0 } }
+        let images = ImageCache()
         let mentions = Mutex((loaded: false, names: [String: String]()))
     }
     var cacheAccess = CacheAccess()
+    var images: ImageCache { cacheAccess.images }
     private enum CodingKeys: String, CodingKey { case id, site, email, token }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.site == rhs.site && lhs.email == rhs.email && lhs.token == rhs.token
@@ -369,12 +371,24 @@ struct JiraClient: Sendable {
         return f
     }()
 
+    /// Only the account's own cache may reuse a response, even for a public CDN URL.
+    var mediaSession = sharedMediaSession
+    private static let sharedMediaSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config)
+    }()
+
     /// Raw bytes for images hosted on the site (avatars, thumbnails). Adds auth only for our own host.
     func data(for url: URL) async throws -> Data {
+        guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         var req = URLRequest(url: url)
         req.httpShouldHandleCookies = false
         if url.host == account.site.host { req.setValue(authHeader, forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await mediaSession.data(for: req)
+        guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw JiraError(status: status, data: data, server: server) }
         return data

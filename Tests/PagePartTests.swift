@@ -131,8 +131,10 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertNotNil(settle(false))
         try await select(target)
         XCTAssertEqual(second.page.summary, original.fields.summary)
+        XCTAssertFalse(views(w.contentView, CommentThreadView.self).isEmpty)
         try await select(IssueTarget(accountID: UUID(), key: other.key))
         XCTAssertEqual(second.displayed, target)
+        XCTAssertTrue(views(w.contentView, CommentThreadView.self).isEmpty)
     }
 
     // MARK: ⌘↩

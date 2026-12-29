@@ -102,12 +102,21 @@ struct Backdrop: View {
     var body: some View { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
 }
 
-enum ImageCache {
-    /// NSCache is thread-safe: launch fills it from other threads before the first layout.
-    nonisolated(unsafe) static let shared = NSCache<NSURL, NSImage>()
-    /// The URLs the disk had no image for, until one is saved: asked on every pass of every view that draws one, each
-    /// cost a hash and a failed open (15% of measuring a list row whose avatar was never fetched).
-    static let missing = Mutex<Set<URL>>([])
+/// One per sign-in. A decode that finishes after sign-out cannot refill a retired cache.
+final class ImageCache: Sendable {
+    private struct Entries {
+        let images = NSCache<NSURL, NSImage>()
+        // A failed open for every unfetched avatar on every pass cost 15% of measuring a list row.
+        var missing = Set<URL>()
+    }
+    private let entries = Mutex<Entries?>(Entries())
+
+    func invalidate() { entries.withLock { $0 = nil } }
+    func image(for url: URL) -> NSImage? { entries.withLock { $0?.images.object(forKey: url as NSURL) } }
+    func store(_ image: NSImage, for url: URL) {
+        entries.withLock { $0?.images.setObject(image, forKey: url as NSURL) }
+    }
+    func didSave(_ url: URL) { entries.withLock { _ = $0?.missing.remove(url) } }
 
     /// The colour space SwiftUI rasterizes a vector image in: the screen's (the main one's, as `NSScreen` has it).
     /// CoreGraphics answers on any thread; the first call pays for the window server connection.
@@ -148,40 +157,16 @@ enum ImageCache {
         return out
     }
 
-    /// Reads and decodes every image of `urls` that is on disk into memory, on the calling thread and its siblings,
-    /// so the first layout finds them all here rather than reading and decoding each on the main thread.
-    static func warm(_ urls: Set<URL>) {
-        let (urls, space) = (Array(urls), ImageCache.space)
-        DispatchQueue.concurrentPerform(iterations: urls.count) { i in
-            let key = urls[i] as NSURL
-            guard shared.object(forKey: key) == nil, let data = DiskCache.imageDataNow(for: urls[i]),
-                let img = svg(data, space: space) ?? NSImage(data: data)
-            else { return }
-            shared.setObject(img, forKey: key)
-        }
-    }
-}
-
-/// Image that goes through the Jira client so site-hosted avatars and thumbnails get auth.
-struct RemoteImage: View {
-    let url: URL?
-    var placeholder: String = "photo"
-    /// The whole image inside the frame (a thumbnail) rather than the frame filled with it (an avatar, an icon).
-    var fit = false
-    @Environment(Session.self) private var session
-    @State private var loaded: (url: URL, image: NSImage)?
-
-    // Memory and disk hits resolve in `body`, so a cached icon draws in the first frame instead of after a task hop.
-    private var image: NSImage? {
-        guard let url else { return nil }
-        if let loaded, loaded.url == url { return loaded.image }
-        if let hit = ImageCache.shared.object(forKey: url as NSURL) { return hit }
-        guard !ImageCache.missing.withLock({ $0.contains(url) }) else { return nil }
-        // A thumbnail (`fit`) is drawn far larger than any icon size: it keeps its vector.
-        guard let data = DiskCache.imageDataNow(for: url),
-            let img = (fit ? nil : ImageCache.svg(data)) ?? NSImage(data: data)
+    /// Memory and disk hits resolve in the first frame, including a comment row's avatar.
+    @MainActor static func cached(_ url: URL, account: Account, fit: Bool = false) -> NSImage? {
+        let cache = account.images
+        if let hit = cache.image(for: url) { return hit }
+        guard cache.entries.withLock({ $0?.missing.contains(url) == false }) else { return nil }
+        // A thumbnail is much larger than an icon and keeps its vector.
+        guard let data = DiskCache.imageDataNow(for: url, account: account),
+            let img = (fit ? nil : svg(data)) ?? NSImage(data: data)
         else {
-            ImageCache.missing.withLock { _ = $0.insert(url) }
+            cache.entries.withLock { _ = $0?.missing.insert(url) }
             return nil
         }
         if LaunchProbe.enabled {
@@ -189,26 +174,65 @@ struct RemoteImage: View {
                 "img \(url.lastPathComponent) \(data.prefix(4).map { String(format: "%02x", $0) }.joined()) \(data.count)B"
             )
         }
-        ImageCache.shared.setObject(img, forKey: url as NSURL)
+        cache.store(img, for: url)
         return img
     }
 
+    /// Decode the first layout's images in parallel, off the main thread.
+    static func warm(_ urls: Set<URL>, account: Account) {
+        let (urls, space) = (Array(urls), ImageCache.space)
+        DispatchQueue.concurrentPerform(iterations: urls.count) { i in
+            let url = urls[i]
+            guard account.images.image(for: url) == nil, let data = DiskCache.imageDataNow(for: url, account: account),
+                let img = svg(data, space: space) ?? NSImage(data: data)
+            else { return }
+            account.images.store(img, for: url)
+        }
+    }
+}
+
+extension AccountState {
+    /// Fetch with this sign-in after a cache miss. The client can change while an image downloads or decodes.
+    func downloadImage(_ url: URL, maxPixels: Int = 256, icon: Bool = false) async -> NSImage? {
+        let client = client
+        let account = client.account
+        guard accepts(client), let data = try? await client.data(for: reachable(url)) else { return nil }
+        var decoded: NSImage?
+        if icon { decoded = await Task.detached(priority: .userInitiated) { ImageCache.svg(data) }.value }
+        if decoded == nil { decoded = await DiskCache.decodeImage(data, maxPixels: maxPixels) }
+        guard let img = decoded, accepts(client) else { return nil }
+        DiskCache.saveImage(data, for: url, account: account)
+        account.images.store(img, for: url)
+        return img
+    }
+}
+
+/// The owner comes from the row or page. A site can have several signed-in users, and avatars can be on a CDN.
+struct RemoteImage: View {
+    let url: URL?
+    var placeholder: String = "photo"
+    /// The whole image inside the frame (a thumbnail) rather than the frame filled with it (an avatar, an icon).
+    var fit = false
+    @Environment(\.jira) private var jira
+    @State private var loaded: (url: URL, owner: ImageCache, image: NSImage)?
+
+    private func image(_ url: URL, account: Account) -> NSImage? {
+        if let loaded, loaded.url == url, loaded.owner === account.images { return loaded.image }
+        return ImageCache.cached(url, account: account, fit: fit)
+    }
+
     var body: some View {
-        if let image {
-            Image(nsImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill).inactiveDim()
-        } else if let url {
-            fallback.task(id: url) {
-                guard let client = session.client(for: url),
-                    let data = try? await client.data(for: session.reachable(url))
-                else { return }
-                var decoded: NSImage?
-                // Rasterized off the main thread: a new icon's dozen bitmaps cost a page's scroll a frame.
-                if !fit { decoded = await Task.detached(priority: .userInitiated) { ImageCache.svg(data) }.value }
-                if decoded == nil { decoded = await DiskCache.decodeImage(data, maxPixels: 256) }
-                guard let img = decoded else { return }
-                DiskCache.saveImage(data, for: url)
-                ImageCache.shared.setObject(img, forKey: url as NSURL)
-                if !Task.isCancelled { loaded = (url, img) }
+        if let url, let jira, !jira.account.cacheAccess.isRemoved {
+            let account = jira.account
+            if let image = image(url, account: account) {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill).inactiveDim()
+            } else {
+                fallback.task(id: url) {
+                    if let img = await jira.downloadImage(url, icon: !fit) {
+                        loaded = (url, account.images, img)
+                    }
+                }
+                .id(ObjectIdentifier(account.images))
             }
         } else {
             fallback
