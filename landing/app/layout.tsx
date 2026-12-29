@@ -44,7 +44,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   /** browser chrome colour: keep in step with --paper in globals.css */
-  themeColor: "#dcd8fb",
+  themeColor: "#f1f3fa",
 };
 
 export default function RootLayout({

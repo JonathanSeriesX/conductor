@@ -1,19 +1,17 @@
 @import "tailwindcss";
 
-/* Opal glass. The colours come from the app icon: the opal of its tickets,
-   their dark outlines, the yellow tile and a warm orange accent. */
 :root {
-  --paper: #dcd8fb;
+  /* Soft Space */
+  --paper: #f1f3fa;
+  --sky: #c3d4fa;
+  --periwinkle: #b6c2fa;
+  --peach: #fbd6d1;
+  --coral: #fac5b9;
+
   --ink: #17140d;
   --muted: #17140db8;
   --rule: #17140d24;
-
-  /* the lights in the sky */
-  --periwinkle: #9baaff;
-  --lilac: #ebcbff;
-  --mint: #93f3db;
   --orange: #f5821f;
-  --sun: #fecc00;
   --hot: #c44c06; /* the accent: orange, deep enough to read as text */
 
   --glass: rgb(255 255 255 / 0.46);
@@ -72,6 +70,13 @@ html.liquid {
   inset: -25vmax;
   z-index: -1;
   pointer-events: none;
+  background: linear-gradient(
+    185deg,
+    var(--sky) 37%,
+    var(--paper) 59% 62%,
+    var(--peach) 71%,
+    var(--coral) 78%
+  );
 }
 
 .aurora span {
@@ -79,38 +84,34 @@ html.liquid {
   width: 80vmax;
   height: 80vmax;
   border-radius: 50%;
+  opacity: 0.65;
   background: radial-gradient(closest-side, var(--c), transparent);
 }
 
 .aurora span:nth-child(1) {
-  --c: var(--periwinkle);
+  --c: var(--paper);
   left: 0;
-  top: 0;
+  top: 8vmax;
 }
 
 .aurora span:nth-child(2) {
-  --c: var(--lilac);
+  --c: var(--periwinkle);
   right: 0;
   top: 10vmax;
 }
 
 .aurora span:nth-child(3) {
-  --c: var(--mint);
+  --c: var(--paper);
   left: 24vmax;
   bottom: 0;
 }
 
 .aurora span:nth-child(4) {
+  --c: var(--sky);
   right: 8vmax;
-  bottom: 12vmax;
+  bottom: 26vmax;
   width: 55vmax;
   height: 55vmax;
-  background: radial-gradient(
-    closest-side,
-    var(--orange),
-    color-mix(in srgb, var(--sun) 70%, transparent) 55%,
-    transparent
-  );
 }
 
 /* film grain, so the gradients do not band */
@@ -119,7 +120,7 @@ html.liquid {
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  opacity: 0.34;
+  opacity: 0.5;
   mix-blend-mode: soft-light;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
@@ -197,7 +198,7 @@ html.liquid {
 
 .hero h1 span {
   display: block;
-  color: var(--hot);
+  color: #2b477a;
 }
 
 .ticket-wrap {
