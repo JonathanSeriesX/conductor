@@ -1,0 +1,13 @@
+/node_modules
+/.next
+/out
+*.tsbuildinfo
+.env*
+/.netlify
+/.assets
+/AGENTS.md
+*.png
+*.avif
+*.ico
+.DS_Store
+next-env.d.ts

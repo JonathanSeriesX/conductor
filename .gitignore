@@ -8,5 +8,5 @@ build-tests/
 .env
 qa/
 images/
-landing*
+landing[0-9]*/
 launch.json

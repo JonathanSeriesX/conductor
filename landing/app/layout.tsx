@@ -1,0 +1,67 @@
+import "./globals.css";
+
+import type { Metadata, Viewport } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
+import { assets } from "./copy";
+
+const sans = Geist({
+  subsets: ["latin"],
+  variable: "--font-geist",
+  display: "swap",
+});
+const mono = Geist_Mono({
+  subsets: ["latin"],
+  variable: "--font-geist-mono",
+  display: "swap",
+});
+
+const url = "https://conductor.evgenii.org";
+const title = "Conductor — A native Jira client for macOS";
+const description =
+  "See issues assigned to you across all your Jira accounts in one window. Conductor is a native Mac app for Jira Cloud, Server and Data Center.";
+
+export const metadata: Metadata = {
+  metadataBase: new URL(url),
+  icons: { icon: `${assets}/favicon.ico` },
+  title: {
+    default: title,
+    template: "%s · Conductor",
+  },
+  description,
+  robots: { index: true, follow: true },
+  openGraph: {
+    title,
+    description,
+    siteName: "Conductor",
+    locale: "en_GB",
+    type: "website",
+    url,
+  },
+};
+
+export const viewport: Viewport = {
+  /** browser chrome colour: keep in step with --paper in globals.css */
+  themeColor: "#dcd8fb",
+};
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
+      <body className="font-sans antialiased">
+        {/* the sky every page sits on */}
+        <div className="aurora" aria-hidden>
+          <span />
+          <span />
+          <span />
+          <span />
+        </div>
+        <div className="grain" aria-hidden />
+        {children}
+      </body>
+    </html>
+  );
+}
