@@ -35,13 +35,10 @@ export default function Home() {
             </div>
           </div>
           <p className="name-note">
-            <a href="https://ru.wikipedia.org/wiki/Кондуктор">
-              <dfn lang="ru">Конду́ктор</dfn>
-            </a>{" "}
-            <a href="https://en.wiktionary.org/wiki/кондуктор#Russian">
-              [kɐnˈduktər]
-            </a>{" "}
-            <span>— an urban transport worker who checks tickets</span>
+            <dfn lang="ru">Конду́ктор</dfn> [kɐnˈduktər]{" "}
+            <span>
+              — an urban transport worker who checks tickets (Russian)
+            </span>
           </p>
           <h1>
             All your Jira accounts <span>in one window</span>

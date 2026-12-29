@@ -24,7 +24,7 @@
 
   --spring: cubic-bezier(0.22, 1, 0.36, 1);
   --radius: 28px;
-  --ticket-gap: clamp(40px, 5svh, 72px);
+  --ticket-gap: calc(clamp(40px, 5svh, 72px) + 10px);
 
   color-scheme: light;
 }
@@ -178,22 +178,12 @@ html.liquid {
   font-size: 0.8125rem;
   color: var(--muted);
   line-height: 1.6;
+  text-wrap: balance;
 }
 
 .name-note dfn {
   font-weight: 600;
   font-style: normal;
-}
-
-.name-note a {
-  text-decoration: underline;
-  text-decoration-color: var(--rule);
-  text-underline-offset: 3px;
-}
-
-.name-note a:hover {
-  color: var(--ink);
-  text-decoration-color: currentColor;
 }
 
 .hero h1 {
@@ -228,7 +218,8 @@ html.liquid {
 }
 
 .ticket {
-  rotate: -1.6deg;
+  --tilt: 1.6deg;
+  rotate: calc(-1 * var(--tilt));
   --notch: clamp(10px, 3vw, 13px);
   display: grid;
   position: relative;
@@ -295,7 +286,7 @@ html.liquid {
       background-position 1.4s var(--spring);
   }
   .ticket-wrap:hover .ticket {
-    rotate: 0deg;
+    rotate: var(--tilt);
     background-position: 100% 0;
   }
 }
@@ -1022,10 +1013,6 @@ html.liquid {
     animation-duration: 22s;
     animation-delay: -4s;
     animation-direction: alternate-reverse;
-  }
-
-  .strip {
-    scroll-behavior: smooth;
   }
 
   .marquee > div {

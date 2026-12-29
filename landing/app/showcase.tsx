@@ -17,6 +17,7 @@ export function Showcase() {
   const [index, setIndex] = useState(0);
   const [dark, setDark] = useState(false);
   const strip = useRef<HTMLDivElement>(null);
+  const frame = useRef(0);
 
   for (const { windows } of views) {
     for (const name of windows) {
@@ -28,9 +29,34 @@ export function Showcase() {
     }
   }
 
+  function stopSlide() {
+    cancelAnimationFrame(frame.current);
+    strip.current!.style.removeProperty("scroll-snap-type");
+  }
+
   function show(i: number) {
     const row = strip.current!;
-    row.scrollTo({ left: i * row.clientWidth });
+    cancelAnimationFrame(frame.current);
+    const from = row.scrollLeft;
+    const to = i * row.clientWidth;
+    if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      row.scrollLeft = to;
+      stopSlide();
+      return;
+    }
+
+    // Let swipes snap natively, but give every tab change the same duration.
+    row.style.scrollSnapType = "none";
+    let start: number | undefined;
+    function slide(now: number) {
+      if (!row.isConnected) return;
+      start ??= now;
+      const progress = Math.min(1, (now - start) / 250);
+      row.scrollLeft = to + (from - to) * (1 - progress) ** 3;
+      if (progress < 1) frame.current = requestAnimationFrame(slide);
+      else stopSlide();
+    }
+    frame.current = requestAnimationFrame(slide);
   }
 
   return (
@@ -38,6 +64,8 @@ export function Showcase() {
       <div
         ref={strip}
         className="strip"
+        onPointerDown={stopSlide}
+        onWheel={stopSlide}
         onScroll={({ currentTarget: row }) => {
           // Rubber-band scrolling can take Safari beyond either end.
           const visible = Math.round(row.scrollLeft / row.clientWidth);
