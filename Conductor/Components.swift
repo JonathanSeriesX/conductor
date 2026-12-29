@@ -221,6 +221,33 @@ struct RemoteImage: View {
     }
 }
 
+extension Color {
+    static let selectionText = Color(nsColor: .alternateSelectedControlTextColor)
+    static let selectionBackground = Color(nsColor: .selectedContentBackgroundColor)
+}
+
+struct FilterChipStyle: ViewModifier {
+    let active: Bool
+    var enabled = true
+    @Environment(\.appearsActive) private var appearsActive
+
+    func body(content: Content) -> some View {
+        let lit = active && appearsActive && enabled
+        content
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .foregroundStyle(lit ? Color.selectionText : .primary)
+            .background(
+                lit
+                    ? Color.selectionBackground
+                    : active
+                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.primary.opacity(0.07),
+                in: .capsule
+            )
+            .contentShape(.capsule)
+    }
+}
+
 struct Avatar: View {
     let user: JiraUser?
     var size: CGFloat = 22
@@ -233,15 +260,19 @@ struct Avatar: View {
             if let user {
                 RemoteImage(url: user.avatar, placeholder: "person.crop.circle.fill")
             } else {
-                // White on a selected row, as its text goes: the tertiary grey all but vanished on the accent.
+                // Use the selected text colour: the tertiary grey all but vanished on the accent.
                 Image(systemName: "person.crop.circle.badge.questionmark").resizable().scaledToFit().foregroundStyle(
-                    prominence == .increased ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+                    prominence == .increased ? AnyShapeStyle(Color.selectionText) : AnyShapeStyle(.tertiary))
             }
         }
         .frame(width: size, height: size)
         .clipShape(.circle)
         // A ring on a selected row, so an orange avatar still reads on the orange selection. The symbol has its own.
-        .overlay { if prominence == .increased, user != nil { Circle().stroke(.white.opacity(0.9), lineWidth: 1.5) } }
+        .overlay {
+            if prominence == .increased, user != nil {
+                Circle().stroke(Color.selectionText.opacity(0.9), lineWidth: 1.5)
+            }
+        }
         .help(Text(user?.displayName ?? String(localized: "Unassigned")), tips: tips)
         .accessibilityLabel(user?.displayName ?? String(localized: "Unassigned"))
     }
@@ -323,11 +354,11 @@ extension StatusCategory {
 
 struct StatusPill: View {
     let status: Status
-    /// `.increased` inside a selected list row, where the accent colour is the background.
+    /// `.increased` inside a selected list row, where the system selection colour is the background.
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        let tint: Color = prominence == .increased ? .white : status.statusCategory.color
+        let tint: Color = prominence == .increased ? .selectionText : status.statusCategory.color
         Text(status.name)
             .font(.caption.weight(.semibold))
             .lineLimit(1)
@@ -350,7 +381,7 @@ struct PriorityIcon: View {
             .accessibilityLabel(priority.name)
             .frame(width: size, height: size)
             .padding(2)  // constant so the glyph does not shift when the disc appears
-            .background(prominence == .increased ? .white.opacity(0.9) : .clear, in: .circle)
+            .background(prominence == .increased ? Color.selectionText.opacity(0.9) : .clear, in: .circle)
             .help(Text(priority.name), tips: tips)
     }
 }

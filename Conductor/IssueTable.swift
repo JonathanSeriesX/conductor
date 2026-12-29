@@ -190,7 +190,7 @@ struct TableCell: View, Equatable {
                 if row.d.depth > 0 || opens {
                     IssueBranches(continues: row.d.continues, opens: opens)
                         .stroke(
-                            row.emphasized ? Color.white.opacity(0.7) : Color.primary.opacity(0.24),
+                            row.emphasized ? Color.selectionText.opacity(0.7) : Color.primary.opacity(0.24),
                             style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
                         )
                         .allowsHitTesting(false)

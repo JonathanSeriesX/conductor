@@ -2338,8 +2338,6 @@ private struct ListOverlay: View {
     }
 }
 
-/// The account tag on a row in a unified list: square, as opposed to the status capsule. Reads the
-/// prominence itself, like StatusPill: the row's own read did not flip to white on a focused selection.
 /// What the list takes from other windows, as they happen.
 private struct FollowsOtherWindows: ViewModifier {
     let store: IssueListStore
@@ -2374,13 +2372,14 @@ private struct FollowsOtherWindows: ViewModifier {
     }
 }
 
+/// Read prominence here, like StatusPill, so the badge follows the focused selection.
 struct SiteBadge: View {
     let name: String
     let color: Color
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        let tint: Color = prominence == .increased ? .white : color
+        let tint: Color = prominence == .increased ? .selectionText : color
         Text(name).font(.caption2.weight(.semibold)).foregroundStyle(tint).fixedSize()
             .padding(.horizontal, 5).padding(.vertical, 2)
             .background(tint.opacity(prominence == .increased ? 0.28 : 0.16), in: .rect(cornerRadius: 4))
@@ -2431,7 +2430,7 @@ struct ListRowView: View, Equatable {
         )
         .opacity(stale ? 0.45 : 1)
         // The table's own highlight, grey without focus, is off: the rows paint theirs.
-        .foregroundStyle(emphasized ? AnyShapeStyle(.white) : AnyShapeStyle(.foreground))
+        .foregroundStyle(emphasized ? AnyShapeStyle(Color.selectionText) : AnyShapeStyle(.foreground))
         .environment(\.backgroundProminence, emphasized ? .increased : .standard)
     }
 
@@ -2447,7 +2446,7 @@ struct ListRowView: View, Equatable {
         // drew its text over theirs, inset its corners showed round theirs.
         .fill(
             emphasized
-                ? Color.accentColor
+                ? Color.selectionBackground
                 : selected
                     ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
                     : Color(nsColor: .controlBackgroundColor)
@@ -2478,8 +2477,7 @@ struct IssueRow: View {
     var pending = false
     /// Tooltips on the icons, the date and the chevron: the list gives them to the row under the pointer alone.
     var tips = true
-    /// `.increased` on the selected row: the accent is the background, so the greys go white and the icons
-    /// get a light backing, like the priority icon.
+    /// An emphasized selection uses system text colours and a backing behind the icons.
     @Environment(\.backgroundProminence) private var prominence
 
     static func parentLabel(_ parent: IssueRef) -> some View {
@@ -2493,11 +2491,12 @@ struct IssueRow: View {
 
     var body: some View {
         let selected = prominence == .increased
-        let dim: Color = selected ? .white.opacity(0.85) : .secondary
+        let dim: Color = selected ? .selectionText.opacity(0.85) : .secondary
         HStack(alignment: .top, spacing: 10) {
             RemoteImage(url: issue.fields.issuetype.iconUrl, placeholder: "circle")
                 .frame(width: 16, height: 16)
-                .padding(2).background(selected ? .white.opacity(0.9) : .clear, in: .rect(cornerRadius: 5)).padding(-2)
+                .padding(2).background(selected ? Color.selectionText.opacity(0.9) : .clear, in: .rect(cornerRadius: 5))
+                .padding(-2)
                 .padding(.top, 2)
                 .inactiveDim()
                 .help(Text(issue.fields.issuetype.name), tips: tips)
@@ -2510,7 +2509,7 @@ struct IssueRow: View {
                     Text(issue.fields.summary).fontWeight(issue.isEpic ? .semibold : nil).lineLimit(2).strikethrough(
                         issue.isDone
                     ).foregroundStyle(
-                        issue.isDone ? dim : selected ? .white : .primary)
+                        issue.isDone ? dim : selected ? .selectionText : .primary)
                     Spacer(minLength: 0)
                     if let date {
                         Text(relativeDay(date)).font(.caption).foregroundStyle(dim).fixedSize()
@@ -2794,11 +2793,8 @@ struct FilterChip: View {
     var enabled = true
     let menus: ChipMenuController
     let items: () -> [ChipItem]
-    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
-        // Behind another window, or ignored by a key search, a set chip goes grey with dark text, as Mail's selection does.
-        let lit = active && appearsActive && enabled
         Button {
             menus.toggle(id)
         } label: {
@@ -2807,17 +2803,7 @@ struct FilterChip: View {
                 Text(title).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
             }
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .foregroundStyle(lit ? Color.white : .primary)
-            .background(
-                lit
-                    ? Color.accentColor
-                    : active
-                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.primary.opacity(0.07),
-                in: .capsule
-            )
-            .contentShape(.capsule)
+            .modifier(FilterChipStyle(active: active, enabled: enabled))
         }
         .buttonStyle(.plain)
         .background(ChipAnchor(id: id, menus: menus, items: items))

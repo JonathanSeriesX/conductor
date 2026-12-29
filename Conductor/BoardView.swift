@@ -732,10 +732,7 @@ struct BoardView: View {
                         Button {
                             if let c = state?.client { Task { await store.toggle(f, client: c) } }
                         } label: {
-                            Text(f.name).font(.caption.weight(.medium))
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .foregroundStyle(on ? Color.white : .primary)
-                                .background(on ? Color.accentColor : Color.primary.opacity(0.07), in: .capsule)
+                            Text(f.name).modifier(FilterChipStyle(active: on))
                         }
                         .buttonStyle(.plain)
                         .help(f.jql)
@@ -1038,14 +1035,14 @@ struct BoardCard: View {
     }
 
     var body: some View {
-        // Painted like a Finder icon: the accent colour behind white text while the window is active, grey behind
-        // another window; the greys go white and the icons get a light backing, as on a selected list row.
+        // Use the same active and inactive selection colours as the issue list.
         let staleDays = self.staleDays
         let emphasized = selected && active
-        let dim: Color = emphasized ? .white.opacity(0.85) : .secondary
+        let dim: Color = emphasized ? .selectionText.opacity(0.85) : .secondary
         VStack(alignment: .leading, spacing: 6) {
             Text(issue.fields.summary).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                .strikethrough(issue.isDone).foregroundStyle(issue.isDone ? dim : emphasized ? .white : .primary)
+                .strikethrough(issue.isDone).foregroundStyle(
+                    issue.isDone ? dim : emphasized ? .selectionText : .primary)
             // The one-line strip is as tall as the avatar. Keep the natural height
             // when a key, a progress count or larger type could wrap.
             if deferred, singleLine(staleDays) {
@@ -1061,7 +1058,7 @@ struct BoardCard: View {
         .environment(\.backgroundProminence, emphasized ? .increased : .standard)
         .background(
             emphasized
-                ? AnyShapeStyle(Color.accentColor)
+                ? AnyShapeStyle(Color.selectionBackground)
                 : selected
                     ? AnyShapeStyle(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
                     : AnyShapeStyle(.background.opacity(0.7)),
@@ -1079,7 +1076,9 @@ struct BoardCard: View {
     private func details(_ dim: Color, _ emphasized: Bool, _ staleDays: Int?) -> some View {
         HStack(spacing: 6) {
             RemoteImage(url: issue.fields.issuetype.iconUrl, placeholder: "circle").frame(width: 14, height: 14)
-                .padding(2).background(emphasized ? .white.opacity(0.9) : .clear, in: .rect(cornerRadius: 4))
+                .padding(2).background(
+                    emphasized ? Color.selectionText.opacity(0.9) : .clear, in: .rect(cornerRadius: 4)
+                )
                 .padding(-2)
                 .accessibilityLabel(issue.fields.issuetype.name)
             Text(issue.key).font(.caption.monospaced()).foregroundStyle(dim)

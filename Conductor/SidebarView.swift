@@ -777,7 +777,7 @@ struct SidebarView: View {
     }
 }
 
-/// White on a selected row, as its text goes: an accent icon vanished on the accent selection.
+/// Match the selected text colour: an accent icon vanished on the accent selection.
 private struct SidebarIcon: View {
     let symbol: String
     let color: Color
@@ -786,7 +786,8 @@ private struct SidebarIcon: View {
     @Environment(\.appearsActive) private var active
 
     var body: some View {
-        Image(systemName: symbol).foregroundStyle(prominence == .increased ? .white : active ? color : .secondary)
+        Image(systemName: symbol).foregroundStyle(
+            prominence == .increased ? .selectionText : active ? color : .secondary)
     }
 }
 
