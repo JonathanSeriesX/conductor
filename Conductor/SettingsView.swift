@@ -87,20 +87,35 @@ private struct AccountSettings: View {
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
     @State private var signingOut: AccountState?
+    @State private var changing: Account?
 
     var body: some View {
         Form {
             Section("Accounts") {
-                ForEach(session.states) { st in
-                    HStack {
-                        Image(systemName: "circle.fill").foregroundStyle(st.color).imageScale(.small)
-                        VStack(alignment: .leading) {
-                            Text(st.title)
-                            Text(verbatim: "\(st.account.email) · \(st.host)").font(.caption).foregroundStyle(
-                                .secondary)
+                ForEach(session.accounts) { account in
+                    let st = session.state(account.id)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Image(systemName: "circle.fill").foregroundStyle(st?.color ?? .secondary).imageScale(.small)
+                            Text(st?.title ?? account.site.host() ?? "").lineLimit(1)
+                            Spacer()
+                            if !account.isServer {
+                                Button(account.oauth == nil ? "Change Sign-In" : "Reconnect") { changing = account }
+                            }
+                            if let st { Button("Sign Out…") { signingOut = st } }
                         }
-                        Spacer()
-                        Button("Sign Out…") { signingOut = st }
+                        HStack {
+                            Group {
+                                if account.oauth != nil {
+                                    Text(verbatim: "OAuth")
+                                } else {
+                                    Text(account.isServer ? "Personal access token" : "API token")
+                                }
+                            }.fontWeight(.medium).fixedSize()
+                            Text(verbatim: "·")
+                            Text(verbatim: account.label)
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 // A window of its own in front of Settings: a sheet on the main window opened behind it (CON-272).
@@ -109,6 +124,7 @@ private struct AccountSettings: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(item: $changing) { LoginView(isSheet: true, updating: $0, preferOAuth: true) }
         .signOutDialog($signingOut, session: session)
     }
 }

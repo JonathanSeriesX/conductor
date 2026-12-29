@@ -437,7 +437,10 @@ struct SidebarView: View {
                                 Image(systemName: "person.crop.circle.badge.exclamationmark")
                             }
                             .buttonStyle(.plain).foregroundStyle(.orange)
-                            .help("Showing cached data. Sign-in was rejected: click to enter a new token.")
+                            .help(
+                                st.account.oauth != nil
+                                    ? "Sign in with Atlassian again."
+                                    : "Showing cached data. Sign-in was rejected: click to enter a new token.")
                         } else if isDown(st) {
                             Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).help(
                                 "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
@@ -528,7 +531,10 @@ struct SidebarView: View {
                                 Image(systemName: "person.crop.circle.badge.exclamationmark")
                             }
                             .buttonStyle(.plain).foregroundStyle(.orange)
-                            .help("Sign-in was rejected: click to enter a new token.")
+                            .help(
+                                account.oauth != nil
+                                    ? "Sign in with Atlassian again."
+                                    : "Sign-in was rejected: click to enter a new token.")
                         } else {
                             Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).help(
                                 "Couldn't connect. \(error?.localizedDescription ?? "")")

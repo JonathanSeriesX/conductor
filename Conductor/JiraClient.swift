@@ -8,6 +8,8 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
     var site: URL  // https://team.atlassian.net
     var email: String
     var token: String
+    var oauth: OAuthGrant?
+    var cloudUserID: String?
 
     /// Copies held by outstanding requests share this sign-in's lifetime. Signing back in reuses the id.
     final class CacheAccess: Sendable {
@@ -18,9 +20,10 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
     }
     var cacheAccess = CacheAccess()
     var images: ImageCache { cacheAccess.images }
-    private enum CodingKeys: String, CodingKey { case id, site, email, token }
+    private enum CodingKeys: String, CodingKey { case id, site, email, token, oauth, cloudUserID }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.site == rhs.site && lhs.email == rhs.email && lhs.token == rhs.token
+            && lhs.oauth === rhs.oauth
     }
 
     /// The id is derived from host + email so a re-added account (or a dev launch) matches windows restored from a previous run.
@@ -133,14 +136,16 @@ struct JiraError: LocalizedError, Sendable {
         let errors: [String: String]?
     }
     /// `server`: a 401 there means the personal access token, as there is no email to get wrong.
-    init(status: Int, data: Data, server: Bool = false) {
+    init(status: Int, data: Data, server: Bool = false, oauth: Bool = false) {
         self.status = status
         let b = try? JSONDecoder().decode(Body.self, from: data)
         var m = b?.errorMessages ?? []
         // Jira names the field in the message itself ("Summary can't exceed…"), and one bad parent comes back
         // under two keys with one text; the key prefix would only make it read like a log line.
         for v in (b?.errors ?? [:]).values.sorted() where !m.contains(v) { m.append(v) }
-        if m.isEmpty, status == 401 {
+        if oauth, status == 401 {
+            m = [String(localized: "Sign in with Atlassian again.")]
+        } else if m.isEmpty, status == 401 {
             m = [
                 server
                     ? String(localized: "Invalid personal access token.")
@@ -171,6 +176,47 @@ struct JiraClient: Sendable {
             ? "Bearer " + account.token
             : "Basic " + Data("\(account.email):\(account.token)".utf8).base64EncodedString()
     }
+    /// Jira returns both site URLs and gateway URLs for media. Public CDN URLs get no credentials.
+    private func perform(_ original: URLRequest, session: URLSession = .shared, delegate: StopAtRedirect? = nil)
+        async throws -> (Data, URLResponse)
+    {
+        var request = original
+        let url = original.url!
+        guard let grant = account.oauth else {
+            if url.host == account.site.host { request.setValue(authHeader, forHTTPHeaderField: "Authorization") }
+            return try await session.data(for: request, delegate: delegate)
+        }
+        let prefix = "/ex/jira/" + grant.cloudID.uuidString.lowercased()
+        if var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            parts.scheme == "https", parts.port == nil, parts.user == nil, parts.password == nil
+        {
+            if parts.host == account.site.host(), parts.percentEncodedPath.hasPrefix("/rest/") {
+                parts.host = OAuth.api.host()
+                parts.percentEncodedPath = prefix + parts.percentEncodedPath
+                request.url = parts.url
+            }
+        }
+        guard let target = request.url, target.scheme == "https", target.host() == OAuth.api.host(),
+            target.port == nil, target.user == nil, target.password == nil,
+            target.standardized.path.hasPrefix(prefix + "/rest/")
+        else { return try await session.data(for: original, delegate: delegate) }
+
+        let access = try await grant.access()
+        try Task.checkCancellation()
+        request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
+        let first = try await session.data(for: request, delegate: delegate)
+        guard (first.1 as? HTTPURLResponse)?.statusCode == 401 else { return first }
+        // Only a definitive rejection can replay a write. Other requests may have rotated this pair already.
+        let fresh = try await grant.access(replacing: access)
+        try Task.checkCancellation()
+        request.setValue("Bearer " + fresh, forHTTPHeaderField: "Authorization")
+        let retry = try await session.data(for: request, delegate: delegate)
+        if (retry.1 as? HTTPURLResponse)?.statusCode == 401 {
+            throw JiraError(status: 401, data: retry.0, oauth: true)
+        }
+        return retry
+    }
+
     /// Server names people by username in queries and payloads where Cloud takes an account id.
     private var userKey: String { server ? "username" : "accountId" }
     /// Server has no ADF: a description, comment or work-log note goes as wiki markup.
@@ -252,7 +298,6 @@ struct JiraClient: Sendable {
         req.httpShouldHandleCookies = false
         req.httpMethod = method
         req.timeoutInterval = 30
-        req.setValue(authHeader, forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -263,7 +308,7 @@ struct JiraClient: Sendable {
         while true {
             let (data, resp): (Data, URLResponse)
             let sent = ContinuousClock.now
-            do { (data, resp) = try await URLSession.shared.data(for: req) } catch {
+            do { (data, resp) = try await perform(req) } catch {
                 await Connectivity.shared.report(error, host: host, sent: sent)
                 throw error
             }
@@ -386,8 +431,7 @@ struct JiraClient: Sendable {
         guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         var req = URLRequest(url: url)
         req.httpShouldHandleCookies = false
-        if url.host == account.site.host { req.setValue(authHeader, forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await mediaSession.data(for: req)
+        let (data, resp) = try await perform(req, session: mediaSession)
         guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw JiraError(status: status, data: data, server: server) }
@@ -817,8 +861,7 @@ struct JiraClient: Sendable {
         var req = URLRequest(url: a.content)
         req.httpShouldHandleCookies = false
         req.httpMethod = "HEAD"
-        req.setValue(authHeader, forHTTPHeaderField: "Authorization")
-        guard let got = try? await URLSession.shared.data(for: req, delegate: StopAtRedirect()),
+        guard let got = try? await perform(req, delegate: StopAtRedirect()),
             let to = (got.1 as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"),
             let m = to.firstMatch(of: /\/file\/([0-9a-fA-F-]+)\//)
         else { return nil }
@@ -1077,7 +1120,6 @@ struct JiraClient: Sendable {
         var req = URLRequest(url: api.appending(path: "issue/\(key)/attachments"))
         req.httpShouldHandleCookies = false
         req.httpMethod = "POST"
-        req.setValue(authHeader, forHTTPHeaderField: "Authorization")
         req.setValue("no-check", forHTTPHeaderField: "X-Atlassian-Token")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         let safeName = filename.replacingOccurrences(of: "\"", with: "_")
@@ -1088,7 +1130,7 @@ struct JiraClient: Sendable {
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
-        let (resp, http) = try await URLSession.shared.data(for: req)
+        let (resp, http) = try await perform(req)
         let status = (http as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw JiraError(status: status, data: resp, server: server) }
         return try decoder.decode([Attachment].self, from: resp)
@@ -1340,15 +1382,21 @@ struct EpicFields: Codable, Hashable, Sendable {
             if isUnavailable { NSLog("Keychain read failed: %d", status) }
             return []
         }
-        return (try? JSONDecoder().decode([Account].self, from: data)) ?? []
+        // An unreadable credential must not make the next sign-in overwrite every other account.
+        guard let accounts = try? JSONDecoder().decode([Account].self, from: data) else {
+            isUnavailable = true
+            lastStatus = errSecDecode
+            return []
+        }
+        return accounts
     }
 
-    static func save(_ accounts: [Account]) {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
-        guard !isUnavailable, let data = try? JSONEncoder().encode(accounts) else { return }
+    @discardableResult static func save(_ accounts: [Account]) -> Bool {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return true }
+        guard !isUnavailable, let data = try? JSONEncoder().encode(accounts) else { return false }
         if accounts.isEmpty {
-            SecItemDelete(query as CFDictionary)
-            return
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
         }
         // Updated in place: a delete followed by a failed add (the keychain locked) left no accounts at all.
         var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -1358,11 +1406,12 @@ struct EpicFields: Codable, Hashable, Sendable {
             status = SecItemAdd(q as CFDictionary, nil)
         }
         if status != errSecSuccess { NSLog("Keychain write failed: %d", status) }
+        return status == errSecSuccess
     }
 }
 
 /// Ends a request at its redirect, to read where it points.
-private final class StopAtRedirect: NSObject, URLSessionTaskDelegate {
+final class StopAtRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest

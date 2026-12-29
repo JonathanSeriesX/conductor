@@ -987,9 +987,13 @@ final class Session {
             // Only over a keychain that answered: merged into a locked one's empty list they would replace it.
             if accounts == nil, env["XCTestConfigurationFilePath"] == nil, !envAccounts.isEmpty, !Keychain.isUnavailable
             {
-                // An env account replaces its stored twin (same id: host + email) in place, so the sidebar order holds.
+                // An explicit switch to OAuth survives the next Xcode launch with an old API token in the environment.
                 for a in envAccounts {
-                    if let i = stored.firstIndex(where: { $0.id == a.id }) { stored[i] = a } else { stored.append(a) }
+                    if let i = stored.firstIndex(where: { $0.id == a.id }) {
+                        if stored[i].oauth == nil { stored[i] = a }
+                    } else {
+                        stored.append(a)
+                    }
                 }
                 Keychain.save(stored)
             }
@@ -1101,6 +1105,7 @@ final class Session {
             cached.withLock { $0[i] = c }
         }
         for (account, c) in zip(accounts, cached.withLock { $0 }) {
+            observeGrant(account)
             let st = AccountState(account: account)
             if let c, st.apply(c) { attach(st) }
             connecting.append(st)
@@ -1170,8 +1175,6 @@ final class Session {
         connecting = []
         for task in pending { await task.value }
         LaunchProbe.once("restore.done")
-        // Restore never writes the Keychain: a read that failed (a rebuilt dev binary is a different app to the
-        // Keychain) would otherwise save an empty list and wipe every account. Add and remove save for themselves.
     }
     private var didRestore = false
 
@@ -1185,50 +1188,97 @@ final class Session {
         states.sort { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
     }
 
+    /// Never write a stale snapshot after a refresh races a sign-out, a reorder or another sign-in.
+    private func observeGrant(_ account: Account) {
+        guard let grant = account.oauth else { return }
+        let id = account.id
+        grant.save = { [weak self, weak grant] in
+            guard let self, let grant, self.stored.contains(where: { $0.oauth === grant }) else { return false }
+            return Keychain.save(self.stored)
+        }
+        grant.onRejection = { [weak self, weak grant] error in
+            guard let self, let grant, let st = self.state(id), st.account.oauth === grant else { return }
+            st.error = error
+        }
+    }
+
+    /// The browser may already be signed in as someone else. Match the Jira user, even when email is hidden.
+    private func cloudAccount(_ candidate: Account, user: JiraUser, replacing: Account?) throws -> Account {
+        var account = candidate
+        if let grant = candidate.oauth {
+            let email = user.emailAddress.flatMap { $0.isEmpty ? nil : $0 } ?? user.accountId
+            account = Account(site: candidate.site, email: email, token: "")
+            account.oauth = grant
+        }
+        account.cloudUserID = user.accountId
+        func userID(_ a: Account) -> String? { a.cloudUserID ?? state(a.id)?.me?.accountId }
+        let existing =
+            replacing
+            ?? stored.first { a in
+                a.isTwin(of: account) || (a.site.host() == account.site.host() && userID(a) == user.accountId)
+            }
+        if let existing, account.oauth != nil || existing.oauth != nil {
+            let sameSite: Bool
+            if let previous = existing.oauth, let next = account.oauth {
+                sameSite = previous.cloudID == next.cloudID
+            } else {
+                sameSite = existing.site.host() == account.site.host()
+            }
+            guard stored.contains(existing), sameSite,
+                userID(existing).map({ $0 == user.accountId }) ?? existing.isTwin(of: account)
+            else { throw OAuth.Failure.identity }
+            account.id = existing.id
+            if account.oauth != nil { account.email = existing.email }
+        }
+        return account
+    }
+
     /// Adds an account after validating it, or gives one already here its new token, or its new site. By id (host +
     /// lowercased email, kept through a new site), as `remove` and `attach` go, and in place: the account keeps its
     /// sidebar slot, name and colour, and a live one its state, which every list row and window holds; replaced, they
     /// went on with the rejected token (CON-285).
     @discardableResult
-    func add(_ account: Account) async throws -> AccountState {
+    func add(_ account: Account, replacing: Account? = nil) async throws -> AccountState {
         var account = account
-        if let twin = stored.first(where: { $0.isTwin(of: account) }) { account.id = twin.id }
-        account.cacheAccess = stored.first(where: { $0.id == account.id })?.cacheAccess ?? Account.CacheAccess()
-        let change = accountChanges[account.id]
-        let result: Result<AccountState.Check, any Error>
-        do {
-            result = .success(try await AccountState.Check(JiraClient(account: account)))
-            if let old = stored.first(where: { $0.id == account.id }),
-                old.site != account.site || old.email != account.email
-            {
-                // Let outstanding saves finish off the main thread before committing the folder move.
-                await DiskCache.drained()
-            }
-        } catch { result = .failure(error) }
-        try Task.checkCancellation()
-        guard accountChanges[account.id] == change else { throw CancellationError() }
-        guard !stored.contains(where: { $0.id != account.id && $0.isTwin(of: account) }) else {
-            throw CancellationError()
+        let changes = accountChanges
+        let checked = try await AccountState.Check(JiraClient(account: account))
+        if !account.isServer {
+            account = try cloudAccount(account, user: checked.me, replacing: replacing)
         }
-        let checked = try result.get()
+        if let twin = stored.first(where: { $0.isTwin(of: account) }) {
+            guard replacing == nil || replacing?.id == twin.id else { throw OAuth.Failure.identity }
+            account.id = twin.id
+        }
+        let old = stored.first { $0.id == account.id }
+        account.cacheAccess = old?.cacheAccess ?? Account.CacheAccess()
+        if let old, old.site != account.site || old.email != account.email {
+            await DiskCache.drained()
+        }
+        try Task.checkCancellation()
+        guard accountChanges[account.id] == changes[account.id], replacing == nil || replacing == old,
+            !stored.contains(where: { $0.id != account.id && $0.isTwin(of: account) })
+        else { throw CancellationError() }
 
+        var next = stored
+        if let i = next.firstIndex(where: { $0.id == account.id }) {
+            next[i] = account
+        } else {
+            next.append(account)
+        }
+        guard Keychain.save(next) else { throw OAuth.Failure.save }
+        stored = next
+        observeGrant(account)
         let st = state(account.id) ?? AccountState(account: account)
-        let previous = stored.first { $0.id == account.id } ?? st.account
+        let previous = old ?? st.account
         accountChanges[account.id] = UUID()
         Notifier.shared.reset(account.id, signedInAt: Date())
         connecting.removeAll { $0.id == account.id }
         DiskCache.move(previous, to: account)
         st.accept(checked, account: account)
-        if let i = stored.firstIndex(where: { $0.id == account.id }) {
-            stored[i] = account
-        } else {
-            stored.append(account)
-        }
         if let host = previous.site.host() { forget(host: host) }
         attach(st)
         isRestoring = false
         unreachable[account.id] = nil
-        Keychain.save(stored)
         // Lists and pages of the account were fetched with the rejected token, or lack it (All Accounts).
         reloadTick += 1
         return st
