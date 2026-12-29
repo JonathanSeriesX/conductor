@@ -1,3 +1,7 @@
 [build]
   command = "pnpm build"
   publish = ".next"
+  ignore = 'git diff --quiet "$CACHED_COMMIT_REF" "$COMMIT_REF" -- ":(top)landing/"'
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
