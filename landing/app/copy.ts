@@ -7,7 +7,7 @@ export const apiTokenUrl =
 export const assets = "https://r2.evgenii.org/conductor";
 
 export function screenshot(name: keyof typeof shots, dark: boolean) {
-  return `${assets}/${name}-${dark ? "dark" : "light"}.avif`;
+  return `${assets}/yellow/${name}-${dark ? "dark" : "light"}.avif`;
 }
 
 // Full Retina captures. Only the appearance changes between each pair.
