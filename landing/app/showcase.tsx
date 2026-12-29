@@ -1,7 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTheme } from "next-themes";
 
@@ -93,6 +93,34 @@ export function Showcase() {
     strip.current!.style.removeProperty("scroll-snap-type");
   }
 
+  useEffect(() => {
+    const row = strip.current!;
+    let lastSwipe = -Infinity;
+    function wheel(event: WheelEvent) {
+      stopSlide();
+      if (
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL
+      )
+        return;
+      if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) {
+        lastSwipe = event.timeStamp;
+        return;
+      }
+      // A trackpad can stay latched to the horizontal strip after changing direction.
+      if (
+        event.cancelable &&
+        (event.deltaX || event.timeStamp - lastSwipe < 200)
+      ) {
+        event.preventDefault();
+        window.scrollBy({ top: event.deltaY, behavior: "instant" });
+      }
+    }
+    row.addEventListener("wheel", wheel, { passive: false });
+    return () => row.removeEventListener("wheel", wheel);
+  }, []);
+
   function show(i: number) {
     const row = strip.current!;
     cancelAnimationFrame(frame.current);
@@ -124,7 +152,6 @@ export function Showcase() {
         ref={strip}
         className="strip"
         onPointerDown={stopSlide}
-        onWheel={stopSlide}
         onScroll={({ currentTarget: row }) => {
           // Rubber-band scrolling can take Safari beyond either end.
           const visible = Math.round(row.scrollLeft / row.clientWidth);
