@@ -173,6 +173,7 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
 
 /* ---- hero ---- */
 .hero {
+  overflow-x: clip;
   display: grid;
   justify-items: center;
   text-align: center;
@@ -254,9 +255,18 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
 
 .ticket {
   color: #17140d;
-  --tilt: 1.6deg;
-  rotate: calc(-1 * var(--tilt));
+  --tilt: -1.6deg;
+  --stub-tilt: 10deg;
+  rotate: var(--tilt);
   --notch: clamp(10px, 3vw, 13px);
+  display: grid;
+  position: relative;
+  border-radius: inherit;
+}
+
+.ticket-face,
+.ticket-stub {
+  grid-area: 1/1;
   display: grid;
   position: relative;
   isolation: isolate;
@@ -275,6 +285,7 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
     )
     0 0 / 230% 100%;
   mask:
+    linear-gradient(to right, black var(--edge, 100%), transparent 0),
     radial-gradient(
       circle var(--notch) at var(--cut) 0,
       transparent calc(100% - 0.5px),
@@ -288,13 +299,22 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   mask-composite: intersect;
 }
 
-.ticket::before {
+/* Clip the same 2px dashes on each piece to preserve their spacing. */
+.ticket-face::before,
+.ticket-stub::before {
   content: "";
   position: absolute;
   inset-block: calc(var(--notch) + 3px);
   left: var(--cut);
   translate: -50% 0;
+  align-self: stretch;
   border-left: 2px dashed rgb(48 32 56 / 0.22);
+  pointer-events: none;
+}
+
+/* The stub already clips everything to the right of the cut. */
+.ticket-face::before {
+  clip-path: inset(0 50% 0 0);
 }
 
 .ticket img {
@@ -306,6 +326,39 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
 }
 
 .ticket-stub {
+  clip-path: inset(0 0 0 var(--cut));
+  transform-origin: calc((100% + var(--cut)) / 2) 50%;
+}
+
+/* Keep the paper attached to the price throughout both transitions.
+   A half-pixel overlap hides the antialiased seam when the pieces meet. */
+.ticket-face {
+  --edge: calc(var(--cut) + 0.5px);
+  transform-origin: calc(var(--cut) / 2) 50%;
+}
+
+/* After the tear, pivot each piece around its own centre on the same baseline. */
+.ticket[data-split] {
+  rotate: 0deg;
+}
+
+.ticket[data-split] .ticket-face {
+  translate: -4% 0;
+  rotate: var(--tilt);
+}
+
+.ticket[data-split] .ticket-stub {
+  translate: 4% 0;
+  rotate: var(--stub-tilt);
+}
+
+@media (max-width: 530px) {
+  .ticket[data-split] {
+    scale: 0.94;
+  }
+}
+
+.ticket-stub > span {
   grid-column: 2;
   writing-mode: vertical-rl;
   text-orientation: sideways;
@@ -315,15 +368,24 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   line-height: 1;
 }
 
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .ticket {
+@media (prefers-reduced-motion: no-preference) {
+  .ticket,
+  .ticket-face,
+  .ticket-stub {
     transition:
       rotate 0.6s var(--spring),
+      translate 0.6s var(--spring),
+      scale 0.6s var(--spring),
       background-position 1.4s var(--spring);
   }
-  .ticket-wrap:hover .ticket {
-    rotate: var(--tilt);
-    background-position: 100% 0;
+  @media (hover: hover) {
+    .ticket-wrap:hover .ticket {
+      --tilt: 1.6deg;
+      --stub-tilt: -10deg;
+    }
+    .ticket-wrap:hover :is(.ticket-face, .ticket-stub) {
+      background-position: 100% 0;
+    }
   }
 }
 
@@ -1087,18 +1149,12 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
 }
 
 /* scroll-driven: only where the browser can tie animations to scroll */
-@supports (animation-timeline: view()) {
+@supports (animation-timeline: scroll(root)) {
   @media (prefers-reduced-motion: no-preference) {
     /* the whole sky turns slowly as the page scrolls */
     .aurora {
       animation: sky linear both;
       animation-timeline: scroll(root);
-    }
-
-    .tile {
-      animation: rise linear both;
-      animation-timeline: view();
-      animation-range: entry 0% entry 55%;
     }
   }
 }
@@ -1122,17 +1178,6 @@ html:not([data-theme="dark"]) [data-appearance="dark"] {
   to {
     rotate: 70deg;
     scale: 1.15;
-  }
-}
-
-@keyframes rise {
-  from {
-    opacity: 0.3;
-    translate: 0 34px;
-  }
-  to {
-    opacity: 1;
-    translate: none;
   }
 }
 

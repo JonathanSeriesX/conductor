@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly from R2 */
 import { AppStoreButton } from "./app-store";
 import { Footer } from "./chrome";
-import { assets, languages } from "./copy";
+import { appStoreUrl, assets, languages } from "./copy";
 import { Dock } from "./dock";
 import { LiquidGlass } from "./liquid-glass";
 import { LiquidPointer } from "./liquid-pointer";
@@ -42,7 +42,7 @@ export default function Home() {
           <h1>
             All your Jira accounts <span>in one window</span>
           </h1>
-          <AppStoreButton />
+          <AppStoreButton href={appStoreUrl} />
         </section>
 
         <Showcase />
