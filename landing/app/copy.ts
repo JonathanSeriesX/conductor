@@ -1,9 +1,6 @@
 export const appStoreUrl = process.env.APP_STORE_URL; // CON-203
 export const repoUrl = "https://github.com/JonathanSeriesX/conductor";
 export const issuesUrl = `${repoUrl}/issues`;
-export const supportEmail = "me@evgenii.org";
-export const apiTokenUrl =
-  "https://id.atlassian.com/manage-profile/security/api-tokens";
 export const assets = "https://r2.evgenii.org/conductor";
 
 export function screenshot(name: keyof typeof shots, dark: boolean) {

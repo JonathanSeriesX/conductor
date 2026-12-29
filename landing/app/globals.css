@@ -582,23 +582,25 @@ html.liquid {
   text-wrap: balance;
 }
 
+.t-search p {
+  max-width: 48ch;
+}
+
 .t-search code {
-  max-width: 100%;
-  margin-top: 16px;
-  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px 14px;
   background: var(--chip);
   border: 1px solid var(--rim);
-  border-radius: 12px;
-  font: 500 0.84rem/1.5 var(--font-mono);
-  letter-spacing: -0.035em;
+  border-radius: 999px;
+  font: 500 0.9rem/1.5 var(--font-mono);
 }
 
-.t-search code span {
-  color: #07588c;
-}
-
-.t-search code b {
-  color: #87358c;
+.t-search svg {
+  color: var(--muted);
 }
 
 .t-speed svg,

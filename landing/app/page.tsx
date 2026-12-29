@@ -114,13 +114,27 @@ export default function Home() {
           </article>
 
           <article className="tile lg t-search" data-glint>
-            <h2>Saved searches</h2>
+            <h2>Jira in Spotlight</h2>
             <p>
-              Save a JQL query in the sidebar and run it across all your
-              accounts.
+              Any issue Conductor has seen is in Spotlight. Type{" "}
+              <span className="whitespace-nowrap">QA-14</span> or a few words of
+              its title and it opens in the app.
             </p>
             <code>
-              type = <span>Bug</span> <b>AND</b> priority = <span>High</span>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              >
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="m10.5 10.5 3.5 3.5" />
+              </svg>
+              QA-14
             </code>
           </article>
 
