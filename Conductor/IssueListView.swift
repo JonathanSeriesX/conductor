@@ -9,8 +9,11 @@ final class ListRow: Identifiable, Sendable {
     let state: AccountState
     /// Made once: every pass over the list (its diff, the nesting, each row) asked for it, a UUID printed each time.
     let id: String
+    /// An epic keeps its Jira ID when it moves to another project. Subtask disclosures are temporary.
+    let foldID: String
     init(issue: Issue, state: AccountState) {
         (self.issue, self.state, id) = (issue, state, "\(state.id)|\(issue.key)")
+        foldID = issue.isEpic ? "\(state.id)|epic|\(issue.id)" : id
     }
     var target: IssueTarget { IssueTarget(accountID: state.id, key: issue.key) }
 }
@@ -33,7 +36,7 @@ struct DisplayRow: Identifiable, Equatable {
     var parentCrumb: IssueRef? { depth == 0 ? row.issue.fields.parent : nil }
 
     /// The set records departures from the defaults. Epics start open, subtasks folded.
-    func isOpen(_ toggled: Set<String>) -> Bool { row.issue.isEpic != toggled.contains(id) }
+    func isOpen(_ toggled: Set<String>) -> Bool { row.issue.isEpic != toggled.contains(row.foldID) }
 
     static func nest(
         _ rows: [ListRow], toggled: Set<String>, sort: ListFilters.Sort, stale: Set<String> = []
@@ -103,6 +106,31 @@ struct ListKey: Hashable, Codable, Sendable {
 
 @MainActor @Observable
 final class IssueListStore {
+    private static let collapsedEpics = "collapsedEpics"
+    private let defaults: UserDefaults
+    private var folds: Set<String>
+    private var searchFolds: Set<String> = []
+    var toggled: Set<String> { shown.text.isEmpty ? folds : searchFolds }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        folds = Set(defaults.stringArray(forKey: Self.collapsedEpics) ?? [])
+    }
+
+    func toggleFold(_ row: ListRow) {
+        let id = row.foldID
+        guard shown.text.isEmpty else {
+            searchFolds.formSymmetricDifference([id])
+            return
+        }
+        folds.formSymmetricDifference([id])
+        guard row.issue.isEpic else { return }
+        // Change just this epic. Another window may have folded a different one since this list opened.
+        var saved = Set(defaults.stringArray(forKey: Self.collapsedEpics) ?? [])
+        if folds.contains(id) { saved.insert(id) } else { saved.remove(id) }
+        defaults.set(Array(saved), forKey: Self.collapsedEpics)
+    }
+
     var rows: [ListRow] = [] { didSet { nested = nil } }
     /// `DisplayRow.nest` of `rows`, until they, the unfolded parents or the order change: the body, each arrow press
     /// and each fold asked for it again, a pass over every row each time.
@@ -260,7 +288,9 @@ final class IssueListStore {
     /// The query whose rows (cached or fresh) are on screen.
     private(set) var shownKey: ListKey?
     /// The filters whose rows are on screen.
-    private(set) var shown = ListFilters()
+    private(set) var shown = ListFilters() {
+        didSet { if oldValue.text != shown.text { searchFolds.removeAll() } }
+    }
     private var sort = ListFilters.Sort()
 
     /// One page of a query for one account, remembered as peeks for the issue page. With `cache` on, the rows that
@@ -1170,12 +1200,9 @@ struct IssueListView: View {
     @State private var previewFocused = false
     /// A plain press on one row of a multi-selection, and where: the mouse-up narrows the selection to it.
     @State private var pressed: (Int, NSPoint)?
-    @State private var folds: Set<String> = []
-    @State private var searchFolds: Set<String> = []
-    private var toggled: Binding<Set<String>> { store.shown.text.isEmpty ? $folds : $searchFolds }
     /// The chip strip's height: the rows start under it, and scroll under it.
     @State private var chipsHeight: CGFloat = 0
-    private var displayRows: [DisplayRow] { store.displayRows(toggled: toggled.wrappedValue) }
+    private var displayRows: [DisplayRow] { store.displayRows(toggled: store.toggled) }
 
     /// The account the chips describe; the first one stands in for unified lists (search assist, issue types).
     private var state: AccountState? {
@@ -1245,7 +1272,7 @@ struct IssueListView: View {
             store.shownKey != nil && store.shown != filters
             ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
         IssueRows(
-            store: store, selection: $selection, toggled: toggled,
+            store: store, selection: $selection,
             previewFocused: $previewFocused, chips: $chipsHeight,
             waitingForSearch: waitingForSearch,
             menu: { targets in
@@ -1364,7 +1391,6 @@ struct IssueListView: View {
             // the preview went on saying "Can't find" over the list the search gave back (CON-268). A key it found is
             // a row and stays, as an issue picked before the search does (see `RootView`'s onChange of the filters).
             let key = old.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if old.text != new.text, !searchFolds.isEmpty { searchFolds.removeAll() }
             if old.isKey, new.text.isEmpty, !selection.isEmpty, selection.allSatisfy({ $0.key == key }),
                 !store.rows.contains(where: { selection.contains($0.target) })
             {
@@ -1620,8 +1646,8 @@ struct IssueListView: View {
         guard current.count == 1, let sel = current.first, let i = rows.firstIndex(where: { $0.row.target == sel })
         else { return false }
         let d = rows[i]
-        if !d.children.isEmpty, d.isOpen(toggled.wrappedValue) != open {
-            withAnimation(.snappy(duration: 0.25)) { toggled.wrappedValue.formSymmetricDifference([d.id]) }
+        if !d.children.isEmpty, d.isOpen(store.toggled) != open {
+            withAnimation(.snappy(duration: 0.25)) { store.toggleFold(d.row) }
             return true
         }
         // Children follow their parent (see `DisplayRow.nest`): it is the nearest row above that sits less deep.
@@ -2151,7 +2177,6 @@ private struct ListCount: View {
 private struct IssueRows: View {
     let store: IssueListStore
     @Binding var selection: Set<IssueTarget>
-    @Binding var toggled: Set<String>
     @Binding var previewFocused: Bool
     @Binding var chips: CGFloat
     let waitingForSearch: Bool
@@ -2163,8 +2188,8 @@ private struct IssueRows: View {
 
     private func toggle(_ d: DisplayRow) {
         withAnimation(.snappy(duration: 0.25)) {
-            let next = toggled.symmetricDifference([d.id])
-            toggled = next
+            store.toggleFold(d.row)
+            let next = store.toggled
             guard !d.isOpen(next), !selection.isEmpty else { return }
             // Never leave hidden descendants selected for a subsequent keyboard or bulk action.
             let visible = store.displayRows(toggled: next)
@@ -2174,6 +2199,7 @@ private struct IssueRows: View {
     }
 
     var body: some View {
+        let toggled = store.toggled
         let shown = store.displayRows(toggled: toggled)
         let selection = store.travelling.map { [$0] } ?? selection
         // As the list the rows are of, until another list's rows land.

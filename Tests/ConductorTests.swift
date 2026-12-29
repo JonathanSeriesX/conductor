@@ -2017,7 +2017,7 @@ final class NestAndBoardColumnTests: XCTestCase {
             child.fields.issuetype = try issue("A-2").fields.issuetype
             store.rows = try [epic, child, issue("A-3", minute: 30)].map { ListRow(issue: $0, state: state) }
             let target = store.rows[1].target
-            let toggled: Set<String> = folded ? [store.rows[0].id] : []
+            let toggled: Set<String> = folded ? [store.rows[0].foldID] : []
             func check() {
                 let fresh = DisplayRow.nest(store.rows, toggled: toggled, sort: store.shown.sort)
                 XCTAssertEqual(store.displayRows(toggled: toggled), fresh)
@@ -2034,6 +2034,66 @@ final class NestAndBoardColumnTests: XCTestCase {
             store.patch([target]) { $0.fields.issuetype.hierarchyLevel = 1 }
             check()
         }
+    }
+
+    @MainActor func testEpicFoldsSurviveReopeningByAccountAndLeaveSubtasksTemporary() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func rows(_ site: String) throws -> [ListRow] {
+            let state = AccountState(
+                account: Account(site: URL(string: "https://\(site).invalid")!, email: "e", token: "t"))
+            var epic = try issue("QA-1")
+            epic.fields.issuetype.hierarchyLevel = 1
+            var task = try issue("QA-2", parent: "QA-1")
+            task.fields.issuetype = try issue("QA-2").fields.issuetype
+            return try [epic, task, issue("QA-3", parent: "QA-2")].map { ListRow(issue: $0, state: state) }
+        }
+        func visible(_ store: IssueListStore) -> [String] {
+            store.displayRows(toggled: store.toggled).map(\.id)
+        }
+        let first = IssueListStore(defaults: defaults)
+        let otherWindow = IssueListStore(defaults: defaults)
+        let a = try rows("a")
+        let b = try rows("b")
+        first.rows = a
+        XCTAssertEqual(visible(first), [a[0].id, a[1].id])
+        first.toggleFold(a[1])
+        XCTAssertEqual(visible(first), a.map(\.id))
+        first.toggleFold(a[0])
+        XCTAssertEqual(visible(first), [a[0].id])
+        let reopened = IssueListStore(defaults: defaults)
+        reopened.rows = try rows("a") + rows("b")
+        XCTAssertEqual(visible(reopened), [a[0].id, b[0].id, b[1].id])
+        otherWindow.toggleFold(b[0])
+        reopened.toggleFold(reopened.rows[0])
+        let again = IssueListStore(defaults: defaults)
+        again.rows = a + b
+        XCTAssertEqual(visible(again), [a[0].id, a[1].id, b[0].id])
+    }
+
+    @MainActor func testSearchFoldsNeverHideMatchesInTheNextSearchOrChangeSavedEpics() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AccountState(account: Account(site: URL(string: "https://qa.invalid")!, email: "e", token: "t"))
+        var epic = try issue("QA-1")
+        epic.fields.issuetype.hierarchyLevel = 1
+        let row = ListRow(issue: epic, state: state)
+        let store = IssueListStore(defaults: defaults)
+        store.toggleFold(row)
+        var filters = ListFilters()
+        filters.text = "first"
+        await store.load(filters, accounts: [])
+        XCTAssertTrue(store.toggled.isEmpty)
+        store.toggleFold(row)
+        XCTAssertTrue(store.toggled.contains(row.foldID))
+        filters.text = "second"
+        await store.load(filters, accounts: [])
+        XCTAssertTrue(store.toggled.isEmpty)
+        await store.load(ListFilters(), accounts: [])
+        XCTAssertTrue(store.toggled.contains(row.foldID))
+        XCTAssertEqual(IssueListStore(defaults: defaults).toggled, store.toggled)
     }
 
     @MainActor func testEpicBranchesFollowSiblingOrderAndStandaloneTasksStayAtTheRoot() throws {
@@ -2062,7 +2122,7 @@ final class NestAndBoardColumnTests: XCTestCase {
         let reversed = DisplayRow.nest(rows, toggled: [rows[2].id], sort: .init(field: .updated, descending: false))
         XCTAssertEqual(reversed.map(\.row.issue.key), ["A-6", "A-2", "A-1", "A-3", "A-4", "A-5"])
         XCTAssertEqual(reversed.map(\.continues), [[], [], [], [true], [false], [false, false]])
-        let closed = DisplayRow.nest(rows, toggled: [rows[2].id, rows[3].id], sort: sort)
+        let closed = DisplayRow.nest(rows, toggled: [rows[2].foldID, rows[3].foldID], sort: sort)
         XCTAssertEqual(closed.map(\.row.issue.key), ["A-1", "A-2", "A-6"])
         XCTAssertTrue(closed.allSatisfy { $0.continues.isEmpty })
         let server = DisplayRow.nest(rows, toggled: [], sort: .init(field: .created, descending: true))
