@@ -286,7 +286,7 @@ struct CreateIssueView: View {
                             title: st.title, choices: st.projects.map { ProjectChoice(project: $0, accountID: st.id) })
                     }
                 )
-                .frame(maxWidth: 260)
+                .frame(maxWidth: 260, alignment: .trailing)
                 .disabled(parentKey != nil)
             }
 
