@@ -335,6 +335,9 @@
 				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.evgenii.conductor;
 				SDKROOT = macosx;
+				STORE_BUILD_archive_3J5T7L5WBM = APP_STORE;
+				STORE_BUILD_install_3J5T7L5WBM = APP_STORE;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) $(STORE_BUILD_$(ACTION)_$(DEVELOPMENT_TEAM))";
 			};
 			name = Release;
 		};

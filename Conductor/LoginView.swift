@@ -117,6 +117,24 @@ struct LoginView: View {
                 )
                 .font(.footnote)
             }
+
+            #if !APP_STORE
+                if !isSheet {
+                    VStack(spacing: 4) {
+                        Text("Non-commercial use only").fontWeight(.semibold)
+                        Link(
+                            "For commercial use, get the Mac App Store version.",
+                            destination: URL(string: "https://conductor.evgenii.org")!
+                        )
+                        .font(.footnote)
+                    }
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }
+            #endif
         }
         .padding(32)
         .frame(width: 400)
