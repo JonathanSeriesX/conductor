@@ -23,7 +23,7 @@ export const shots = {
   compose: {
     local: true,
     width: 1280,
-    height: 1060,
+    height: 1110,
     alt: "Writing a new ticket in Markdown with a checklist, an assignee and two labels",
   },
   preview: {

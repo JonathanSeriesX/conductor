@@ -1,7 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element -- serve the original AVIFs directly */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTheme } from "next-themes";
 
@@ -120,63 +120,76 @@ export function Showcase() {
   const strip = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
 
-  function stopSlide() {
+  const settle = useRef<number | undefined>(undefined);
+  const stopSlide = useCallback(() => {
+    clearTimeout(settle.current);
     cancelAnimationFrame(frame.current);
     strip.current!.style.removeProperty("scroll-snap-type");
-  }
+  }, []);
+
+  const show = useCallback(
+    (i: number) => {
+      clearTimeout(settle.current);
+      const row = strip.current!;
+      cancelAnimationFrame(frame.current);
+      const from = row.scrollLeft;
+      const to = i * row.clientWidth;
+      if (
+        from === to ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        row.scrollLeft = to;
+        stopSlide();
+        return;
+      }
+
+      // Touch swipes snap natively. Tabs and trackpad swipes settle in 250 ms.
+      row.style.scrollSnapType = "none";
+      let start: number | undefined;
+      function slide(now: number) {
+        if (!row.isConnected) return;
+        start ??= now;
+        const progress = Math.min(1, (now - start) / 250);
+        row.scrollLeft = to + (from - to) * (1 - progress) ** 3;
+        if (progress < 1) frame.current = requestAnimationFrame(slide);
+        else stopSlide();
+      }
+      frame.current = requestAnimationFrame(slide);
+    },
+    [stopSlide],
+  );
 
   useEffect(() => {
     const row = strip.current!;
-    let lastSwipe = -Infinity;
     function wheel(event: WheelEvent) {
-      stopSlide();
       if (
         event.ctrlKey ||
         event.shiftKey ||
+        !event.deltaX ||
+        !event.cancelable ||
         event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL
       )
         return;
-      if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) {
-        lastSwipe = event.timeStamp;
-        return;
-      }
-      // A trackpad can stay latched to the horizontal strip after changing direction.
-      if (
-        event.cancelable &&
-        (event.deltaX || event.timeStamp - lastSwipe < 200)
-      ) {
-        event.preventDefault();
+
+      // Take the first horizontal event before Chrome locks the entire gesture
+      // to this strip. Apply both axes, including diagonal movement.
+      event.preventDefault();
+      cancelAnimationFrame(frame.current);
+      row.style.scrollSnapType = "none";
+      row.scrollLeft += event.deltaX;
+      if (event.deltaY)
         window.scrollBy({ top: event.deltaY, behavior: "instant" });
-      }
+      clearTimeout(settle.current);
+      settle.current = window.setTimeout(() => {
+        show(Math.round(row.scrollLeft / row.clientWidth));
+      }, 100);
     }
     row.addEventListener("wheel", wheel, { passive: false });
-    return () => row.removeEventListener("wheel", wheel);
-  }, []);
-
-  function show(i: number) {
-    const row = strip.current!;
-    cancelAnimationFrame(frame.current);
-    const from = row.scrollLeft;
-    const to = i * row.clientWidth;
-    if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      row.scrollLeft = to;
-      stopSlide();
-      return;
-    }
-
-    // Let swipes snap natively, but give every tab change the same duration.
-    row.style.scrollSnapType = "none";
-    let start: number | undefined;
-    function slide(now: number) {
-      if (!row.isConnected) return;
-      start ??= now;
-      const progress = Math.min(1, (now - start) / 250);
-      row.scrollLeft = to + (from - to) * (1 - progress) ** 3;
-      if (progress < 1) frame.current = requestAnimationFrame(slide);
-      else stopSlide();
-    }
-    frame.current = requestAnimationFrame(slide);
-  }
+    return () => {
+      clearTimeout(settle.current);
+      row.removeEventListener("wheel", wheel);
+    };
+  }, [show]);
 
   return (
     <section className="stage" aria-label="Conductor screenshots">
