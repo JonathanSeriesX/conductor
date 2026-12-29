@@ -213,6 +213,8 @@ html.liquid {
 .ticket-wrap {
   --ticket-width: min(96%, clamp(390px, 48svh, 468px));
   --cut: 82%;
+  /* Split the 1px that the rounded letters in “window” extend below the baseline. */
+  translate: 0 0.5px;
   width: var(--ticket-width);
   border-radius: clamp(20px, 5vw, var(--radius));
 }
@@ -325,7 +327,7 @@ html.liquid {
   position: relative;
   aspect-ratio: 2912 / 1836;
   display: grid;
-  place-items: center;
+  place-items: start center;
   margin: auto;
   max-width: clamp(912px, 115svh, 1168px);
 }
@@ -342,6 +344,11 @@ html.liquid {
   height: auto;
 }
 
+/* The wider board can fill the same height when there's room on both sides. */
+.window .shot-board {
+  width: min(121.5%, 100vw - 32px);
+}
+
 .window .shot-table,
 .window .shot-code {
   position: absolute;
@@ -349,7 +356,7 @@ html.liquid {
 }
 .window .shot-table {
   left: 0;
-  top: 5%;
+  top: 0;
 }
 .window .shot-code {
   right: 0;

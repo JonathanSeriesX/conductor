@@ -7,7 +7,15 @@ import typescript from "eslint-config-next/typescript";
    which eslint-config-next still ships and ESLint 10 broke. Drop it once
    eslint-plugin-react >7.37.5 (or an eslint-config-next without it) is out. */
 export default defineConfig([
-  { ignores: [".next/**", "out/**", "node_modules/**", "public/**"] },
+  {
+    ignores: [
+      ".next/**",
+      ".netlify/**",
+      "out/**",
+      "node_modules/**",
+      "public/**",
+    ],
+  },
   fixupConfigRules(coreWebVitals),
   fixupConfigRules(typescript),
 ]);

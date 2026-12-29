@@ -4,7 +4,7 @@ export const issuesUrl = `${repoUrl}/issues`;
 export const supportEmail = "me@evgenii.org";
 export const apiTokenUrl =
   "https://id.atlassian.com/manage-profile/security/api-tokens";
-export const assets = "https://r2.evgenii.org/conductor/3380a044b8";
+export const assets = "https://r2.evgenii.org/conductor";
 
 export function screenshot(name: keyof typeof shots, dark: boolean) {
   return `${assets}/${name}-${dark ? "dark" : "light"}.avif`;

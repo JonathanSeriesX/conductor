@@ -1,7 +1,7 @@
 # AGENTS.md
 
 - Commit straight to `main` and push: no branches, PRs or MRs.
-- Run the full unit suite locally before every push. Keep tests local, including for version tags.
+- Before pushing changes that affect the macOS app, run the full app unit suite locally. For website-only changes, validate only the website. Skip unrelated tests. Keep tests local, including for version tags.
 - During testing, pls never trigger Keychain or admin-password prompts.
 - Test only on the Personal account, in Jira project QA (QA Scratch). CON tracks Conductor's real work (open and close this repo's issues there) and ST (Sample Tasks) holds showcase data: don't test there. The Work account stays read-only.
 - Never modify anything in corporate work Jira accounts: no edits, comments, transitions or assignments, from the API or the app. Reading is fine. Keys sent to the app land in whatever it shows, and a relaunch can restore a work list: drive only windows of QA issues opened by link (`open -g -a "$PWD/build/Build/Products/Debug/Conductor.app" conductor://issue/QA-14`, then `drive.swift raise QA-14`). Specify the build under test with `-a` because macOS can send a plain link to another registered copy.

@@ -22,7 +22,10 @@ const description =
 
 export const metadata: Metadata = {
   metadataBase: new URL(url),
-  icons: { icon: `${assets}/favicon.ico` },
+  icons: {
+    icon: `${assets}/favicon.ico`,
+    apple: { url: `${assets}/apple-touch-icon.png`, sizes: "180x180" },
+  },
   title: {
     default: title,
     template: "%s · Conductor",
