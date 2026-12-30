@@ -274,11 +274,16 @@ struct CreateIssueView: View {
             : m.error
     }
 
+    private func formField<Value: View>(_ name: LocalizedStringKey, @ViewBuilder _ value: () -> Value) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            value()
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(title).font(.title2.weight(.semibold))
-                Spacer()
+            HStack(spacing: 10) {
                 ProjectPopUp(
                     choice: $m.choice,
                     sections: session.states.map { st in
@@ -286,11 +291,8 @@ struct CreateIssueView: View {
                             title: st.title, choices: st.projects.map { ProjectChoice(project: $0, accountID: st.id) })
                     }
                 )
-                .frame(maxWidth: 260, alignment: .trailing)
                 .disabled(parentKey != nil)
-            }
 
-            HStack(spacing: 10) {
                 Picker("Type", selection: $m.type) {
                     if m.type == nil { Text("Type").tag(IssueType?.none) }
                     ForEach(m.offeredTypes) { t in
@@ -302,12 +304,12 @@ struct CreateIssueView: View {
                     }
                 }
                 .labelsHidden()
-                .fixedSize()
                 if m.isLoadingMeta { ProgressView().controlSize(.small) }
                 Spacer()
                 // Start from an issue of yours: its type, summary, description, assignee, priority, labels and parent.
                 Button("Clone from an issue…", systemImage: "doc.on.doc") { showClone = true }
                     .buttonStyle(.link)
+                    .fixedSize()
                     .disabled(m.project == nil)
                     .popover(isPresented: $showClone, arrowEdge: .bottom) {
                         ParentPicker(
@@ -363,7 +365,7 @@ struct CreateIssueView: View {
 
             HStack(alignment: .top, spacing: 18) {
                 if m.has("assignee") {
-                    field("Assignee") {
+                    formField("Assignee") {
                         Button {
                             showAssign = true
                         } label: {
@@ -387,7 +389,7 @@ struct CreateIssueView: View {
                 // Assumed with the other usual fields, Default alone until the screen's priorities arrive: the row
                 // stands at its full height from the first frame instead of growing when they land (CON-244).
                 if m.has("priority") {
-                    field("Priority") {
+                    formField("Priority") {
                         Picker("Priority", selection: $m.priority) {
                             Text("Default").tag(Optional<Priority>.none)
                             // A draft's priority, tagged until the list holding it arrives (`setFields` drops it then).
@@ -398,7 +400,7 @@ struct CreateIssueView: View {
                     }
                 }
                 if m.has("parent") || m.parentRequired {
-                    field(m.parentRequired ? "Parent (required)" : "Parent / Epic") {
+                    formField(m.parentRequired ? "Parent (required)" : "Parent / Epic") {
                         Button {
                             showParent = true
                         } label: {
@@ -418,7 +420,7 @@ struct CreateIssueView: View {
             }
 
             if m.has("labels") {
-                field("Labels") {
+                formField("Labels") {
                     Wrap {
                         ForEach(m.labels, id: \.self) { l in Chip(text: l) { m.labels.removeAll { $0 == l } } }
                         TextField("Add label", text: $labelDraft)
