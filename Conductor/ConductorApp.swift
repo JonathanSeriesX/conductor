@@ -88,7 +88,9 @@ struct ConductorApp: App {
         .defaultSize(width: 1400, height: 820)
         .handlesExternalEvents(matching: ["*"])
         .commands {
-            CommandGroup(replacing: .help) {}  // there is no help book; the system item would only say so
+            CommandGroup(replacing: .help) {
+                Link("Privacy Policy", destination: URL(string: "https://conductor.evgenii.org/privacy")!)
+            }
             SidebarCommands()
             ToolbarCommands()
             AppCommands(session: session)
