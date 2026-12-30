@@ -973,7 +973,7 @@ private struct IssuePage: View, @MainActor Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    part(summaryFocused) { $0.header }.accessibilitySortPriority(2)
+                    part(summaryFocused) { $0.header }
                     GlassGroup(spacing: 16) {
                         if embedded {
                             // The preview column is narrow: the fields go under the body, the first four above the comments.
@@ -994,8 +994,6 @@ private struct IssuePage: View, @MainActor Equatable {
                                     cards
                                     commentsCard
                                 }
-                                // VoiceOver reads the body before the fields, where it went by height across both.
-                                .accessibilitySortPriority(1)
                                 VStack(alignment: .leading, spacing: 16) {
                                     GlassCard {
                                         VStack(alignment: .leading, spacing: 14) {
@@ -1010,6 +1008,10 @@ private struct IssuePage: View, @MainActor Equatable {
                                     part { $0.moreFields(columns: 1) }
                                 }
                                 .frame(width: 250)
+                                // One stop of its own: VoiceOver walks a page by position, and went from the body to a
+                                // field and back at every line the two columns share.
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Details")
                             }
                         }
                     }

@@ -859,7 +859,9 @@ struct BoardColumnHeader: View {
         let over = column.max.map { count > $0 } ?? false
         HStack {
             Text(column.name).font(.headline)
-                .accessibilityAddTraits(.isHeader).accessibilityValue(Text(verbatim: issues(count)))
+                // In the name: VoiceOver reads a heading's value as its level ("heading level 101").
+                .accessibilityAddTraits(.isHeader).accessibilityLabel(
+                    Text(verbatim: "\(column.name), \(issues(count))"))
             Text(column.max.map { "\(count) / \($0)" } ?? "\(count)")
                 .accessibilityHidden(column.max == nil)  // the heading says the count; a limit is news of its own
                 .font(.caption.weight(.semibold))
