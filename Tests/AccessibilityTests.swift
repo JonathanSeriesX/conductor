@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @testable import Conductor
@@ -19,13 +20,17 @@ import XCTest
         var errorDescription: String? { "Field 'priority' cannot be set." }
     }
 
-    func testARowReadsAsOneSentenceWithStatusAssigneePriorityTypeAndAccount() throws {
+    private func task(_ n: Int = 14) throws -> Issue {
         let json = #"""
-            {"id":"1","key":"QA-14","fields":{"summary":"Keyboard test",
+            {"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"Keyboard test",
             "status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},
             "issuetype":{"id":"1","name":"Task"},"priority":{"id":"3","name":"Medium"}}}
             """#
-        var issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+        return try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+    }
+
+    func testARowReadsAsOneSentenceWithStatusAssigneePriorityTypeAndAccount() throws {
+        var issue = try task()
         XCTAssertEqual(
             issue.spokenLabel(site: "Personal"),
             "QA-14, Keyboard test, To Do, \(String(localized: "Unassigned")), Medium, Task, Personal")
@@ -33,6 +38,39 @@ import XCTest
             JiraUser.self, from: Data(#"{"accountId":"1","displayName":"QA Author"}"#.utf8))
         issue.fields.priority = nil
         XCTAssertEqual(issue.spokenLabel(), "QA-14, Keyboard test, To Do, QA Author, Task")
+    }
+
+    func testVoiceOverActionsFollowTheIssueWhenTheRowIsReused() throws {
+        let session = Session(accounts: [])
+        let state = AccountState(account: Account(site: URL(string: "https://qa.invalid")!, email: "e", token: "t"))
+        let parent = ListRow(issue: try task(), state: state)
+        let child = ListRow(issue: try task(15), state: state)
+        let row = IssueTableRow()
+        var toggles = 0
+        func show(_ task: ListRow, expanded: Bool = false, children: [ListRow] = []) {
+            let view = ListRowView(
+                d: DisplayRow(row: task, children: children), site: false, sort: .init(), selected: false,
+                emphasized: false, above: false, below: false, expanded: expanded, pending: false, stale: false,
+                tips: false, toggle: children.isEmpty ? nil : { toggles += 1 })
+            row.show(TableCell(content: .issue(view), separator: false, session: session), id: task.id)
+        }
+        show(parent, children: [child])
+        let actions = row.accessibilityActionNames()
+        XCTAssertEqual(actions.count, 4)
+        XCTAssertTrue(actions.contains(.press) && actions.contains(.showMenu))
+        let fold = try XCTUnwrap(
+            actions.first { row.accessibilityActionDescription($0) == String(localized: "Show subtasks") })
+        row.accessibilityPerformAction(fold)
+        XCTAssertEqual(toggles, 1)
+        show(parent, expanded: true, children: [child])
+        XCTAssertEqual(row.accessibilityActionDescription(fold), String(localized: "Hide subtasks"))
+        show(child)
+        let plain = row.accessibilityActionNames()
+        XCTAssertEqual(plain.count, 3)
+        XCTAssertTrue(plain.contains { row.accessibilityActionDescription($0) == String(localized: "Copy Key") })
+        XCTAssertFalse(plain.contains(fold))
+        row.show(TableCell(content: .caption, separator: false, session: session), id: "caption")
+        XCTAssertTrue(row.accessibilityActionNames().isEmpty)
     }
 
     func testAConfirmedWriteSaysWhatItDid() {

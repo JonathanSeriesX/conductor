@@ -2529,6 +2529,11 @@ struct ListRowView: View, Equatable {
     /// Not compared: it only flips `expanded`, which is, and it is there exactly when `d` has children.
     let toggle: (() -> Void)?
 
+    var foldTitle: LocalizedStringResource {
+        if d.row.issue.isEpic { return expanded ? "Collapse" : "Expand" }
+        return expanded ? "Hide subtasks" : "Show subtasks"
+    }
+
     nonisolated static func == (a: Self, b: Self) -> Bool {
         // The same row is the same issue (a `ListRow` never changes): no whole issue compared for each row shown, on
         // every update.
@@ -2556,11 +2561,7 @@ struct ListRowView: View, Equatable {
         .accessibilityActions {
             Button("Copy Key") { copyToPasteboard(row.issue.key) }
             if let toggle {
-                Button(action: toggle) {
-                    row.issue.isEpic
-                        ? (expanded ? Text("Collapse") : Text("Expand"))
-                        : Text(expanded ? "Hide subtasks" : "Show subtasks")
-                }
+                Button(action: toggle) { Text(foldTitle) }
             }
         }
         .opacity(stale ? 0.45 : 1)

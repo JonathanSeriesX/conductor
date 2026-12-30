@@ -388,6 +388,57 @@ final class IssueTableRow: NSTableRowView {
     }
     private let box = HostBox()
 
+    // VoiceOver stops on AppKit's cell before it reaches the SwiftUI button inside it. The cell takes both the
+    // row's action names and its custom actions, so returning accessibilityCustomActions here lists each twice.
+    private var issue: ListRowView? {
+        guard case .issue(let row) = host?.rootView.content else { return nil }
+        return row
+    }
+
+    private static let copyKey = NSAccessibility.Action(rawValue: "AXCopyKey")
+    private static let fold = NSAccessibility.Action(rawValue: "AXFold")
+
+    override func accessibilityActionNames() -> [NSAccessibility.Action] {
+        MainActor.assumeIsolated {
+            guard let issue else { return [] }
+            var actions: [NSAccessibility.Action] = [.press, .showMenu, Self.copyKey]
+            if issue.toggle != nil { actions.append(Self.fold) }
+            return actions
+        }
+    }
+
+    override func accessibilityActionDescription(_ action: NSAccessibility.Action) -> String? {
+        MainActor.assumeIsolated {
+            switch action {
+            case Self.copyKey: String(localized: "Copy Key")
+            case Self.fold: issue.map { String(localized: $0.foldTitle) }
+            default: action.description
+            }
+        }
+    }
+
+    override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
+        MainActor.assumeIsolated {
+            guard let issue else { return }
+            switch action {
+            case Self.copyKey: copyToPasteboard(issue.d.row.issue.key)
+            case Self.fold: issue.toggle?()
+            default: break
+            }
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let issue else { return false }
+        IssueWindows.open(issue.d.row.target)
+        return true
+    }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let outline = superview as? IssueOutline else { return false }
+        return outline.showMenu(at: outline.row(for: self))
+    }
+
     /// Holds the row's SwiftUI and hands VoiceOver its elements, as the List's cells did: the hosting view alone is a
     /// group to step into in every row.
     private final class HostBox: NSView {
@@ -484,7 +535,10 @@ final class IssueOutline: NSOutlineView {
     // To VoiceOver, as the List was: a list, whose menu opens on the selection.
     override func accessibilityRoleDescription() -> String? { NSAccessibility.Role.list.description(with: nil) }
     override func accessibilityPerformShowMenu() -> Bool {
-        let row = selectedRow
+        showMenu(at: selectedRow)
+    }
+
+    func showMenu(at row: Int) -> Bool {
         guard row >= 0, let m = coordinator?.menu(at: row) else { return false }
         let r = rect(ofRow: row)
         return m.popUp(positioning: nil, at: NSPoint(x: r.midX, y: r.midY), in: self)
