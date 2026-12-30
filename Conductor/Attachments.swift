@@ -19,9 +19,9 @@ struct AttachmentTile: View {
                         Color.clear.overlay { RemoteImage(url: attachment.thumbnail, fit: true) }.clipped()
                     } else {
                         Image(systemName: AttachmentOpener.symbol(for: attachment)).font(.title)
-                            .foregroundStyle(Color.supportingText)
+                            .foregroundStyle(.secondary)
                     }
-                    if busy { ActivityIndicator().controlSize(.small) }
+                    if busy { ProgressView().controlSize(.small) }
                 }
                 .frame(height: 90)
                 .frame(maxWidth: .infinity)
@@ -29,14 +29,11 @@ struct AttachmentTile: View {
                 .clipShape(.rect(cornerRadius: 10))
                 Text(attachment.filename).font(.caption).lineLimit(1).truncationMode(.middle)
                 Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))
-                    .font(.caption2).foregroundStyle(Color.supportingText)
+                    .font(.caption2).foregroundStyle(.tertiary)
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: attachment.filename))
-        .accessibilityValue(Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)))
-        .accessibilityHint("Quick Look")
         .help("\(attachment.filename) — click to preview")
         // ponytail: a hover fetches files under 25 MB so a drag out has the file; a bigger one only drags once
         // it was previewed, opened or copied.

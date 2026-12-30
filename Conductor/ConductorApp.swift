@@ -35,17 +35,6 @@ struct ConductorApp: App {
 
     init() {
         LaunchProbe.install()
-        #if DEBUG
-            let dark = CommandLine.arguments.contains("-ConductorDark")
-            if DisplaySettings.contrast || dark {
-                let app = NSApplication.shared
-                let useDark = dark || app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                app.appearance = NSAppearance(
-                    named: DisplaySettings.contrast
-                        ? (useDark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
-                        : .darkAqua)
-            }
-        #endif
         JiraClient.dropHTTPCache()
         // Windows come back after ⌘Q whatever the system-wide "Close windows when quitting" setting says.
         if Self.hostingTests {
@@ -309,7 +298,7 @@ struct RootView: View {
             if session.isRestoring {
                 ZStack {
                     Backdrop()
-                    ActivityIndicator()
+                    ProgressView()
                 }
             } else if session.isSignedIn {
                 NavigationSplitView {

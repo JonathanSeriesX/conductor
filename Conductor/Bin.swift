@@ -155,15 +155,7 @@ final class Bin {
                 restoring.remove(item.id)
                 OutgoingWrites.shared.end(id)
             }
-            do {
-                try await send(item, session: session)
-                if case .status(let status) = item.kind {
-                    Speech.moved(item.key, to: status.name)
-                } else {
-                    Speech.saved(item.key)
-                }
-            } catch {
-                Speech.failed(item.key, error)
+            do { try await send(item, session: session) } catch {
                 OutgoingWrites.shared.refused([item.key])
                 throw error
             }
@@ -291,16 +283,14 @@ struct BinView: View {
             } else {
                 List(bin.shown) { item in
                     HStack(spacing: 10) {
-                        Image(systemName: item.symbol).accessibilityHidden(true).foregroundStyle(Color.supportingText)
-                            .frame(
-                                width: 20)
+                        Image(systemName: item.symbol).foregroundStyle(.secondary).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.callout.weight(.semibold))
-                            Text(item.detail).font(.callout).foregroundStyle(Color.supportingText).lineLimit(2)
+                            Text(item.detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                         }
                         Spacer()
                         Text(relativeTime(item.date)).font(.caption)
-                            .foregroundStyle(Color.supportingText).help(item.date.formatted())
+                            .foregroundStyle(.tertiary).help(item.date.formatted())
                         Button("Restore") { restore(item) }.glassButton()
                     }
                     .padding(.vertical, 4)

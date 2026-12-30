@@ -276,7 +276,7 @@ struct CreateIssueView: View {
 
     private func formField<Value: View>(_ name: LocalizedStringKey, @ViewBuilder _ value: () -> Value) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(name).font(.caption.weight(.medium)).foregroundStyle(Color.supportingText)
+            Text(name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
             value()
         }
     }
@@ -304,7 +304,7 @@ struct CreateIssueView: View {
                     }
                 }
                 .labelsHidden()
-                if m.isLoadingMeta { ActivityIndicator().controlSize(.small) }
+                if m.isLoadingMeta { ProgressView().controlSize(.small) }
                 Spacer()
                 // Start from an issue of yours: its type, summary, description, assignee, priority, labels and parent.
                 Button("Clone from an issue…", systemImage: "doc.on.doc") { showClone = true }
@@ -325,7 +325,6 @@ struct CreateIssueView: View {
             }
 
             TextField("Summary", text: $m.summary, axis: .vertical)
-                .accessibilityLabel("Summary")
                 .font(.title3)
                 .textFieldStyle(.plain)
                 .focused($summaryFocused)
@@ -371,14 +370,12 @@ struct CreateIssueView: View {
                             showAssign = true
                         } label: {
                             HStack(spacing: 6) {
-                                Avatar(user: m.assignee, size: 18).accessibilityHidden(true)
+                                Avatar(user: m.assignee, size: 18)
                                 Text(m.assignee?.displayName ?? String(localized: "Unassigned")).foregroundStyle(
-                                    m.assignee == nil ? Color.supportingText : .primary)
+                                    m.assignee == nil ? .secondary : .primary)
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Assignee")
-                        .accessibilityValue(Text(m.assignee?.displayName ?? String(localized: "Unassigned")))
                         .popover(isPresented: $showAssign, arrowEdge: .bottom) {
                             PeoplePicker(scope: .project(m.project?.key ?? ""), current: m.assignee) {
                                 m.assignee = $0
@@ -408,11 +405,9 @@ struct CreateIssueView: View {
                             showParent = true
                         } label: {
                             Text(m.parentKey.isEmpty ? String(localized: "None") : m.parentKey)
-                                .foregroundStyle(m.parentKey.isEmpty ? Color.supportingText : .primary)
+                                .foregroundStyle(m.parentKey.isEmpty ? .secondary : .primary)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(m.parentRequired ? Text("Parent (required)") : Text("Parent / Epic"))
-                        .accessibilityValue(Text(m.parentKey.isEmpty ? String(localized: "None") : m.parentKey))
                         .disabled(parentKey != nil)
                         .popover(isPresented: $showParent, arrowEdge: .bottom) {
                             ParentPicker(current: m.parentKey.isEmpty ? nil : m.parentKey, jql: parentJQL) { new in
@@ -428,7 +423,7 @@ struct CreateIssueView: View {
                 formField("Labels") {
                     Wrap {
                         ForEach(m.labels, id: \.self) { l in Chip(text: l) { m.labels.removeAll { $0 == l } } }
-                        TextField("Add label", text: $labelDraft).accessibilityLabel("Add label")
+                        TextField("Add label", text: $labelDraft)
                             .textFieldStyle(.plain).font(.caption).frame(width: 110)
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(.quaternary.opacity(0.3), in: .capsule)
@@ -462,7 +457,7 @@ struct CreateIssueView: View {
                     "This type also requires \(m.unsupportedRequired.formatted(.list(type: .and))), which Conductor can't fill yet. Create it in the browser.",
                     systemImage: "exclamationmark.triangle"
                 )
-                .font(.callout).foregroundStyle(.primary)
+                .font(.callout).foregroundStyle(.orange)
             }
 
             HStack {
@@ -474,13 +469,13 @@ struct CreateIssueView: View {
                 }
                 .labelStyle(.iconOnly).glassButton().help("Delete this draft").disabled(!hasDraft)
                 if let e = footerError {
-                    Label(e, systemImage: "exclamationmark.triangle").font(.callout)
+                    Text(e).font(.callout).foregroundStyle(.red).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Button(action: create) {
                     if m.isWorking {
-                        ActivityIndicator().controlSize(.small).frame(width: 60)
+                        ProgressView().controlSize(.small).frame(width: 60)
                     } else {
                         Text("Create").frame(width: 60)
                     }
@@ -609,7 +604,6 @@ struct CreateIssueView: View {
             }
             do {
                 let created = try await c.createIssue(fields: try m.payload())
-                Speech.post(String(localized: "Created \(created.key)"))
                 UserDefaults.standard.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
                 st.writes.committed(created.key, id: created.id)  // or the lists reload before Jira's search has it
                 session.listTick += 1
@@ -621,7 +615,6 @@ struct CreateIssueView: View {
                 IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
             } catch {
                 OutgoingWrites.shared.refused([String(localized: "New Issue")])
-                Speech.failed(String(localized: "New Issue"), error)
                 m.error = error.localizedDescription
             }
         }

@@ -727,9 +727,9 @@ private struct HostedEditor: View {
         name.font = Self.nameFont
         name.lineBreakMode = .byTruncatingTail
         date.font = Self.captionFont
-        date.textColor = .labelColor.withAlphaComponent(0.82)
+        date.textColor = .secondaryLabelColor
         edited.font = Self.captionFont
-        edited.textColor = date.textColor
+        edited.textColor = .tertiaryLabelColor
         replyButton.action = { [unowned self] in if let comment { thread.reply(to: comment) } }
         editButton.action = { [unowned self] in if let comment { thread.onEdit(comment) } }
         deleteButton.action = { [unowned self] in if let comment { thread.onDelete(comment) } }
@@ -873,7 +873,7 @@ private struct HostedEditor: View {
     func preview(_ a: Attachment) { thread.onPreview(a) }
 }
 
-/// A symbol that runs an action on a click or Space, as a plain button
+/// A symbol in the tertiary colour that runs an action on a click, as `.buttonStyle(.plain).foregroundStyle(.tertiary)`
 /// draws one. Not an NSButton: its tooltip and baseline asked the button's visual provider for metrics on every
 /// tick of a scroll. The protocol makes it an accessibility element: a plain view is none, whatever its role and label.
 final class SymbolButton: NSView, @MainActor NSAccessibilityButton {
@@ -884,8 +884,7 @@ final class SymbolButton: NSView, @MainActor NSAccessibilityButton {
     /// Filled as `Image(systemName:)` fills it: palette colours gave a quarter of the ink of the page's other icons.
     static func image(_ name: String) -> NSImage {
         .symbol(
-            name, size: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular,
-            tint: .labelColor.withAlphaComponent(0.82)
+            name, size: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular, tint: .tertiaryLabelColor
         )
     }
 
@@ -896,7 +895,6 @@ final class SymbolButton: NSView, @MainActor NSAccessibilityButton {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay  // drawn once, and again only for an appearance change
         toolTip = help
-        focusRingType = .exterior
         setAccessibilityRole(.button)
         setAccessibilityLabel(label)
     }
@@ -912,29 +910,11 @@ final class SymbolButton: NSView, @MainActor NSAccessibilityButton {
         needsDisplay = true
     }
 
-    override var acceptsFirstResponder: Bool { true }
-    override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
-    }
-    override func becomeFirstResponder() -> Bool {
-        guard super.becomeFirstResponder() else { return false }
-        scrollToVisible(bounds.insetBy(dx: -4, dy: -4))
-        return true
-    }
-    override func keyDown(with event: NSEvent) {
-        guard [36, 49, 76].contains(event.keyCode),
-            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-        else { return super.keyDown(with: event) }
-        if !event.isARepeat { _ = accessibilityPerformPress() }
-    }
-
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { action() }
     }
     override func accessibilityPerformPress() -> Bool {
-        guard !isHiddenOrHasHiddenAncestor else { return false }
         action()
         return true
     }
@@ -980,13 +960,10 @@ class CommentTextView: NSTextView {
         textContainerInset = .zero
         isVerticallyResizable = false
         isHorizontallyResizable = false
-        focusRingType = .exterior
+        focusRingType = .none
         usesFontPanel = false
         allowsUndo = false
-        linkTextAttributes = [
-            .foregroundColor: NSColor.labelColor, .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand,
-        ]
+        linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1039,33 +1016,21 @@ class CommentTextView: NSTextView {
             ? false : super.responds(to: aSelector)
     }
 
-    /// Inline images and mention backgrounds grey while the window is inactive, as the attachment
+    /// Inline images and accent-coloured text (mentions) grey while the window is inactive, as the attachment
     /// tiles do (`inactiveDim`): the images as they draw (see `ImageCell`), the text through a temporary colour.
     var active = true {
         didSet { if active != oldValue { dim() } }
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        dim()
-    }
-
-    static let mentionBackground = NSColor.controlAccentColor.withAlphaComponent(0.14)
-
-    /// Keep the original runs for copying. In increased contrast, Jira's inline colours can be unreadable.
+    /// Lays the grey over the accent-coloured runs, or takes it off; again after every new text.
     func dim() {
         guard let lm = layoutManager, let storage = textStorage else { return }
         let all = NSRange(location: 0, length: storage.length)
         lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: all)
-        lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all)
-        if DisplaySettings.contrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-            lm.addTemporaryAttribute(.foregroundColor, value: NSColor.labelColor, forCharacterRange: all)
-        }
-        if !active {
-            storage.enumerateAttribute(.backgroundColor, in: all) { c, r, _ in
-                if c as? NSColor == Self.mentionBackground {
-                    lm.addTemporaryAttribute(
-                        .backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.08), forCharacterRange: r)
+        if !active, let grey = NSColor.controlAccentColor.usingColorSpace(.genericGray)?.withAlphaComponent(0.6) {
+            storage.enumerateAttribute(.foregroundColor, in: all) { c, r, _ in
+                if c as? NSColor == .controlAccentColor {
+                    lm.addTemporaryAttribute(.foregroundColor, value: grey, forCharacterRange: r)
                 }
             }
         }
@@ -1077,78 +1042,21 @@ class CommentTextView: NSTextView {
     /// layers, so a draw happens once per row and then only for a hover.
     override func draw(_ dirtyRect: NSRect) { super.draw(bounds) }
 
-    private func fileMenu(_ file: Attachment) -> NSMenu {
-        let m = NSMenu()
-        func item(_ title: String, _ action: Selector) {
-            let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            i.target = self
-            i.representedObject = file
-            m.addItem(i)
-        }
-        item(String(localized: "Quick Look"), #selector(quickLookFile(_:)))
-        item(String(localized: "Open"), #selector(openFile(_:)))
-        item(String(localized: "Copy"), #selector(copyFile(_:)))
-        item(String(localized: "Save As…"), #selector(saveFile(_:)))
-        return m
-    }
-    /// Control-Return and VoiceOver's Show Menu reach attachments and the clickable parts of a description.
-    /// Build this on demand, so a long thread pays nothing on scroll.
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36, event.modifierFlags.intersection([.command, .control, .option, .shift]) == .control,
-            accessibilityPerformShowMenu()
-        {
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    override func accessibilityPerformShowMenu() -> Bool {
-        guard let storage = textStorage, !isHiddenOrHasHiddenAncestor else { return false }
-        let menu = NSMenu()
-        let text = storage.string as NSString
-        let all = NSRange(location: 0, length: storage.length)
-        storage.enumerateAttribute(.attachment, in: all) { value, range, _ in
-            guard let cell = (value as? NSTextAttachment)?.attachmentCell else { return }
-            if let file = (cell as? MediaCell)?.file {
-                let item = menu.addItem(withTitle: file.filename, action: nil, keyEquivalent: "")
-                item.submenu = fileMenu(file)
-            } else if let view = self as? DescriptionTextView, let symbol = cell as? SymbolCell {
-                let line = text.substring(with: text.lineRange(for: range))
-                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "\u{fffc}")))
-                let item: NSMenuItem
-                if let id = symbol.taskID, view.onToggleTask != nil {
-                    item = menu.addItem(withTitle: line, action: #selector(toggleTaskItem(_:)), keyEquivalent: "")
-                    item.state = symbol.checked ? .on : .off
-                    item.representedObject = id
-                } else if let path = storage.attribute(.expand, at: range.location, effectiveRange: nil) as? String {
-                    let action =
-                        view.expanded.contains(path) ? String(localized: "Collapse") : String(localized: "Expand")
-                    item = menu.addItem(
-                        withTitle: "\(action) \(line)", action: #selector(toggleSection(_:)), keyEquivalent: "")
-                    item.representedObject = path
-                } else {
-                    return
-                }
-                item.target = self
-            }
-        }
-        if selectedRange().length > 0 {
-            menu.addItem(withTitle: String(localized: "Copy"), action: #selector(copy(_:)), keyEquivalent: "")
-        }
-        guard !menu.items.isEmpty else { return false }
-        return menu.popUp(positioning: nil, at: NSPoint(x: visibleRect.midX, y: visibleRect.midY), in: self)
-    }
-
-    @objc private func toggleTaskItem(_ item: NSMenuItem) {
-        if let id = item.representedObject as? String { host?.toggleTask(id) }
-    }
-    @objc private func toggleSection(_ item: NSMenuItem) {
-        if let path = item.representedObject as? String { host?.toggleExpand(path) }
-    }
-
     override func menu(for event: NSEvent) -> NSMenu? {
-        if let file = (cell(at: event)?.cell as? MediaCell)?.file { return fileMenu(file) }
         let m = NSMenu()
+        if let file = (cell(at: event)?.cell as? MediaCell)?.file {
+            func item(_ title: String, _ action: Selector) {
+                let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                i.target = self
+                i.representedObject = file
+                m.addItem(i)
+            }
+            item(String(localized: "Quick Look"), #selector(quickLookFile(_:)))
+            item(String(localized: "Open"), #selector(openFile(_:)))
+            item(String(localized: "Copy"), #selector(copyFile(_:)))
+            item(String(localized: "Save As…"), #selector(saveFile(_:)))
+            return m
+        }
         guard selectedRange().length > 0 else { return nil }
         m.addItem(withTitle: String(localized: "Copy"), action: #selector(copy(_:)), keyEquivalent: "")
         return m
@@ -1288,7 +1196,7 @@ struct DescriptionText: NSViewRepresentable {
     var onToggleTask: ((String) -> Void)?
     private var shown: (node: ADFNode, attachments: [Attachment])?
     /// Expands opened by a click, by their place in the document; new text starts with every one closed.
-    fileprivate var expanded: Set<String> = []
+    private var expanded: Set<String> = []
     private var loading: Set<URL> = []
     /// When the text was last built, and whether a build waits on it: images that land together build it once in
     /// 100 ms, where each built and measured the whole description again.
@@ -1625,8 +1533,7 @@ extension ADFNode {
             let gap = i == 0 ? before : 4
             var content = it.content ?? []
             let line = NSMutableAttributedString(
-                string: "\t\(markers[i])\t",
-                attributes: [.font: font, .foregroundColor: NSColor.labelColor.withAlphaComponent(0.82)])
+                string: "\t\(markers[i])\t", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
             if let p = content.first, p.type == "paragraph" {
                 line.append(inline(p, ctx.base))
                 content.removeFirst()
@@ -1784,7 +1691,7 @@ extension ADFNode {
                 attributes: [
                     .font: NSFont.systemFont(
                         ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium),
-                    .foregroundColor: NSColor.labelColor, .backgroundColor: CommentTextView.mentionBackground,
+                    .foregroundColor: NSColor.controlAccentColor,
                 ])
         case "inlineCard":
             let url = node.attr("url") ?? ""
@@ -1809,7 +1716,7 @@ extension ADFNode {
                 attributes: [
                     .font: NSFont.systemFont(
                         ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .bold),
-                    .foregroundColor: NSColor.labelColor, .backgroundColor: tint.withAlphaComponent(0.15),
+                    .foregroundColor: tint, .backgroundColor: tint.withAlphaComponent(0.15),
                 ])
         case "date":
             guard let ms = node.attrs?["timestamp"]?.string.flatMap(Double.init) else { return NSAttributedString() }
@@ -2084,7 +1991,6 @@ final class SymbolCell: NSTextAttachmentCell {
     private let offset: CGFloat
     /// The task this circle stands for: a click flips it.
     let taskID: String?
-    let checked: Bool
 
     static func attachment(
         _ name: String, tint: NSColor, font: NSFont, gap: CGFloat = 0, taskID: String? = nil, centred: NSFont? = nil
@@ -2099,7 +2005,6 @@ final class SymbolCell: NSTextAttachmentCell {
         symbol = image
         self.gap = gap
         self.taskID = taskID
-        self.checked = name == "checkmark.circle.fill"
         // Centred: the symbol's middle on the middle of the line (its height from the baseline is the descent, the
         // half leading and half the line), as a disclosure chevron sits beside its label.
         offset =
@@ -2135,17 +2040,12 @@ class ChipCell: MediaCell {
         middle.lineBreakMode = .byTruncatingMiddle
         let t = NSMutableAttributedString(
             string: name,
-            attributes: [
-                .font: font, .foregroundColor: NSColor.labelColor.withAlphaComponent(0.82), .paragraphStyle: middle,
-            ])
+            attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: middle])
         if let detail {
             t.append(
                 NSAttributedString(
                     string: "  " + detail,
-                    attributes: [
-                        .font: font, .foregroundColor: NSColor.labelColor.withAlphaComponent(0.82),
-                        .paragraphStyle: middle,
-                    ]))
+                    attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: middle]))
         }
         text = t
         self.symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!

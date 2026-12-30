@@ -42,7 +42,7 @@ private struct GeneralSettings: View {
                 Text(
                     "New lists start on the Not done status chip; switch any list to Any status or Done from the chip."
                 )
-                .font(.caption).foregroundStyle(Color.supportingText)
+                .font(.caption).foregroundStyle(.secondary)
                 if !session.hiddenPresets.isEmpty {
                     Button("Show \(session.hiddenPresets.count) Hidden Sidebar Items") { session.showHiddenPresets() }
                 }
@@ -61,8 +61,7 @@ private struct GeneralSettings: View {
                     }
                 }
                 HStack {
-                    Text("Takes effect the next time Conductor opens.").font(.caption).foregroundStyle(
-                        Color.supportingText)
+                    Text("Takes effect the next time Conductor opens.").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Relaunch Now") {
                         let config = NSWorkspace.OpenConfiguration()
@@ -105,11 +104,10 @@ private struct AccountSettings: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Image(systemName: "circle.fill").foregroundStyle(st?.color ?? .secondary).imageScale(.small)
-                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(st?.title ?? host).fontWeight(.medium).lineLimit(1)
                                 Text(verbatim: "\(host)\n\(email)")
-                                    .font(.caption).foregroundStyle(Color.supportingText)
+                                    .font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
@@ -119,7 +117,7 @@ private struct AccountSettings: View {
                                 } else {
                                     Text(account.isServer ? "Personal access token" : "API token")
                                 }
-                            }.font(.caption).foregroundStyle(Color.supportingText).fixedSize()
+                            }.font(.caption).foregroundStyle(.secondary).fixedSize()
                             Button(open ? "Close" : "Details") {
                                 editing = false
                                 expanded = open ? nil : account.id
@@ -225,7 +223,7 @@ private struct NotificationSettings: View {
                 }
                 .disabled(!notifications)
                 Text("Covers issues you are assigned to, reported or are watching, on every account.")
-                    .font(.caption).foregroundStyle(Color.supportingText)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -240,7 +238,7 @@ private struct AdvancedSettings: View {
         Form {
             Section {
                 Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
-                    .foregroundStyle(Color.supportingText)
+                    .foregroundStyle(.secondary)
             }
             Section("Search") {
                 Button("Clear Recent Searches") { session.clearRecentSearches() }
@@ -257,7 +255,7 @@ private struct AdvancedSettings: View {
                 }
                 .task { cacheSize = await DiskCache.size() }
                 Text("Issues you open or list are indexed for Spotlight and kept on disk so the app opens instantly.")
-                    .font(.caption).foregroundStyle(Color.supportingText)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

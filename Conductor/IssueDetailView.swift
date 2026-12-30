@@ -575,7 +575,6 @@ final class IssueDetailStore {
     /// meanwhile, on the window in front.
     func refused(_ target: IssueTarget, _ error: any Error) {
         OutgoingWrites.shared.refused([target.key])
-        Speech.failed(target.key, error)
         let named = "\(target.key) — \(error.localizedDescription)"
         if paused {
             IssueWindows.report(named)
@@ -590,7 +589,7 @@ final class IssueDetailStore {
     @ObservationIgnored private var changed: Set<IssueTarget> = []
 
     func perform(
-        _ state: AccountState, key: String, ordered: Bool = true, announcement: Speech = .save,
+        _ state: AccountState, key: String, ordered: Bool = true,
         finish: @escaping @MainActor (Bool) -> Void = { _ in },
         refresh: @escaping @MainActor () -> Void,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
@@ -606,7 +605,6 @@ final class IssueDetailStore {
                 try await op(client)
                 state.writes.committed(key, id: id)
                 self.changed.insert(target)
-                announcement.confirmed(key)
                 ok = true
             } catch {
                 if !error.isCancelled { self.refused(target, error) }
@@ -751,9 +749,6 @@ struct IssueDetailView: View {
 }
 
 private struct IssuePage: View, @MainActor Equatable {
-    @Environment(\.reduceMotion) private var reduceMotion
-    @Environment(\.solidSurfaces) private var solid
-    @Environment(\.withoutColor) private var withoutColor
     let target: IssueTarget
     let open: (IssueTarget) -> Void
     let back: (() -> Void)?
@@ -812,7 +807,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 // and saving the copy undid that.
                 var now = Folds.load()
                 if on { now.insert(id) } else { now.remove(id) }
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { ui.folded = now }
+                withAnimation(.smooth(duration: 0.25)) { ui.folded = now }
                 Folds.save(now)
             })
     }
@@ -905,10 +900,7 @@ private struct IssuePage: View, @MainActor Equatable {
             if isDropTargeted {
                 ContentUnavailableView("Drop to attach", systemImage: "paperclip")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(
-                        solid
-                            ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : AnyShapeStyle(.ultraThinMaterial)
-                    )
+                    .background(.ultraThinMaterial)
                     .transition(.opacity)
             }
         }
@@ -975,7 +967,7 @@ private struct IssuePage: View, @MainActor Equatable {
                         if embedded {
                             // The preview column is narrow: the fields go under the body, the first four above the comments.
                             cards
-                            metadata(title: "Details") {
+                            metadata {
                                 part { $0.statusField }
                                 part { $0.assigneeField }
                                 part { $0.priorityField }
@@ -992,7 +984,7 @@ private struct IssuePage: View, @MainActor Equatable {
                                     commentsCard
                                 }
                                 VStack(alignment: .leading, spacing: 16) {
-                                    GlassCard(title: "Details", detail: accountName) {
+                                    GlassCard {
                                         VStack(alignment: .leading, spacing: 14) {
                                             part { $0.statusField }
                                             part { $0.priorityField }
@@ -1128,7 +1120,6 @@ private struct IssuePage: View, @MainActor Equatable {
                     }
                     .overlay(alignment: .topLeading) {
                         TextField("Summary", text: Binding($ui.summaryDraft, or: ""), axis: .vertical)
-                            .accessibilityLabel("Summary")
                             .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                             .textFieldStyle(.plain)
                             .lineLimit(1...)
@@ -1174,7 +1165,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 let length = ui.summaryDraft?.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count ?? 0
                 if length > 255 {
                     Text("A summary can be 255 characters at most; this one is \(length).")
-                        .font(.callout).foregroundStyle(Color.warningText)
+                        .font(.callout).foregroundStyle(.red)
                 }
             } else {
                 // A press edits, as a click does on the web, the caret under it; held and dragged, it goes on in the
@@ -1195,21 +1186,11 @@ private struct IssuePage: View, @MainActor Equatable {
                         }
                     )
                     // The press VoiceOver makes, which the tap this replaced answered.
-                    .focusable(live && store.canEdit("summary"), interactions: .activate)
-                    .onKeyPress(keys: [.space, .return]) { _ in
-                        perform(.editSummary)
-                        return .handled
-                    }
-                    .accessibilityLabel("Summary")
-                    .accessibilityValue(Text(verbatim: shown.summary))
-                    .accessibilityHint("Edit Summary")
                     .accessibilityAction { perform(.editSummary) }
                     .contextMenu {
                         part { page in
                             if let jira = page.jira, let issue = page.store.issue {
-                                IssueMenu(issues: [issue], state: jira) { op in
-                                    page.run(announcement: .handled) { _ in try await op() }
-                                }
+                                IssueMenu(issues: [issue], state: jira) { op in page.run { _ in try await op() } }
                             }
                         }
                     }
@@ -1258,13 +1239,11 @@ private struct IssuePage: View, @MainActor Equatable {
             } else if shown[\.isPartial] {
                 DelayedSpinner()
             } else if store.canEdit("description") {
-                Button(action: beginDescriptionEdit) {
-                    Text("Add a description…").foregroundStyle(Color.supportingText)
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
+                Text("Add a description…").foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    .onTapGesture(perform: beginDescriptionEdit)
             } else {
-                Text("No description").foregroundStyle(Color.supportingText)
+                Text("No description").foregroundStyle(.tertiary)
             }
             // Labels close the description, as tags close a post. A click edits them. Shown while the edit screen is
             // still unknown, as Due is: for a type and status not seen before, the row arrived a moment late.
@@ -1280,10 +1259,10 @@ private struct IssuePage: View, @MainActor Equatable {
                             Shortcuts.hint(for: .editLabels).map { String(localized: "\($0) to add labels…") }
                                 ?? String(localized: "Add labels…"), systemImage: "tag"
                         )
-                        .foregroundStyle(Color.supportingText)
+                        .foregroundStyle(.tertiary)
                     } else {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: "tag").foregroundStyle(Color.supportingText).accessibilityHidden(true)
+                            Image(systemName: "tag").foregroundStyle(.tertiary)
                             Wrap {
                                 ForEach(labels, id: \.self) { Chip(text: $0) }
                                 if let h = hint(.editLabels, { String(localized: "\($0) to edit labels") }) {
@@ -1294,8 +1273,6 @@ private struct IssuePage: View, @MainActor Equatable {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Labels")
-                .accessibilityValue(Text(labels.isEmpty ? String(localized: "None") : labels.formatted()))
                 .disabled(!store.canEdit("labels"))
                 .pageTarget(PageTarget.labels, in: pageReveal)
                 // Above the row when the whole editor (field, six matches, Save) would run past the bottom of the
@@ -1325,19 +1302,14 @@ private struct IssuePage: View, @MainActor Equatable {
                 } label: {
                     Label("Activity History", systemImage: "clock.arrow.circlepath").labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain).foregroundStyle(Color.supportingText).help("Activity history (⌥⌘Y)").padding(18)
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Activity history (⌥⌘Y)").padding(18)
             }
         }
     }
 
-    private var accountName: String? {
-        guard withoutColor, let jira else { return nil }
-        return "· " + jira.title
-    }
-
     /// Two columns whatever the width: one would leave half the card empty, three would squeeze the values.
-    private func metadata<V: View>(title: LocalizedStringKey? = nil, @ViewBuilder _ fields: () -> V) -> some View {
-        GlassCard(title: title, detail: title == nil ? nil : accountName) {
+    private func metadata<V: View>(@ViewBuilder _ fields: () -> V) -> some View {
+        GlassCard {
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: 2),
                 alignment: .leading, spacing: 14
@@ -1373,8 +1345,6 @@ private struct IssuePage: View, @MainActor Equatable {
                 StatusPill(status: shown.status)
             }
             .menuStyle(.button).buttonStyle(.plain).fixedSize()
-            .accessibilityLabel("Status")
-            .accessibilityValue(Text(verbatim: shown.status.name))
             .disabled(store.transitions.isEmpty)
             .editable(!store.transitions.isEmpty)
             .pageTarget(PageTarget.status, in: pageReveal)
@@ -1405,8 +1375,6 @@ private struct IssuePage: View, @MainActor Equatable {
                 }
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
-                .accessibilityLabel("Priority")
-                .accessibilityValue(Text(shown.priority?.name ?? String(localized: "None")))
                 .pageTarget(PageTarget.priority, in: pageReveal)
                 .popover(isPresented: $ui.showPriority, arrowEdge: embedded ? .bottom : .leading) {
                     PickList(items: store.priorities.map { ($0.id, $0.name, $0.id == shown.priority?.id) }) {
@@ -1439,13 +1407,11 @@ private struct IssuePage: View, @MainActor Equatable {
                 HStack(spacing: 6) {
                     Avatar(user: shown.assignee, size: 20).accessibilityHidden(true)  // the text beside it says the same
                     Text(shown.assignee?.displayName ?? String(localized: "Unassigned")).foregroundStyle(
-                        shown.assignee == nil ? Color.supportingText : .primary)
+                        shown.assignee == nil ? .secondary : .primary)
                 }
             }
             .buttonStyle(.plain)
             .editable()
-            .accessibilityLabel("Assignee")
-            .accessibilityValue(Text(shown.assignee?.displayName ?? String(localized: "Unassigned")))
             .pageTarget(PageTarget.assignee, in: pageReveal)
             .popover(isPresented: $ui.showAssign, arrowEdge: embedded ? .bottom : .leading) {
                 PeoplePicker(scope: .issue(key), current: shown.assignee) { user in
@@ -1459,7 +1425,7 @@ private struct IssuePage: View, @MainActor Equatable {
     private var reporterField: some View {
         field("Reporter") {
             HStack(spacing: 6) {
-                Avatar(user: shown.reporter, size: 20).accessibilityHidden(true)
+                Avatar(user: shown.reporter, size: 20)
                 Text(shown.reporter?.displayName ?? "—")
             }
         }
@@ -1498,7 +1464,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        RemoteImage(url: shown.issuetype.iconUrl).frame(width: 14, height: 14).accessibilityHidden(true)
+                        RemoteImage(url: shown.issuetype.iconUrl).frame(width: 14, height: 14)
                         Text(shown.issuetype.name)
                     }
                     .accessibilityLabel("Type: \(shown.issuetype.name)")
@@ -1546,11 +1512,9 @@ private struct IssuePage: View, @MainActor Equatable {
                     Button {
                         ui.showParent = true
                     } label: {
-                        Text("None").foregroundStyle(Color.supportingText)
+                        Text("None").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Parent")
-                    .accessibilityValue("None")
                     .disabled(!store.canEdit("parent"))
                     .editable(store.canEdit("parent"))
                 }
@@ -1588,10 +1552,8 @@ private struct IssuePage: View, @MainActor Equatable {
                     }
                 } label: {
                     Text(shown[\.activeSprint]?.name ?? String(localized: "None")).foregroundStyle(
-                        shown[\.activeSprint] == nil ? Color.supportingText : .primary)
+                        shown[\.activeSprint] == nil ? .secondary : .primary)
                 }
-                .accessibilityLabel("Sprint")
-                .accessibilityValue(Text(shown[\.activeSprint]?.name ?? String(localized: "None")))
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
             }
@@ -1600,7 +1562,7 @@ private struct IssuePage: View, @MainActor Equatable {
         {
             field("Sprint") {
                 Text(shown[\.activeSprint]?.name ?? String(localized: "None")).foregroundStyle(
-                    shown[\.activeSprint] == nil ? Color.supportingText : .primary)
+                    shown[\.activeSprint] == nil ? .secondary : .primary)
             }
         }
     }
@@ -1609,23 +1571,19 @@ private struct IssuePage: View, @MainActor Equatable {
         let _ = store.shown  // overdue as of today, as the ages are
         let due = shown.duedate.flatMap(DueDate.parse)
         if due != nil || store.canEdit("duedate") || store.editMeta == nil {
-            let overdue =
-                due.map { $0 < Calendar.current.startOfDay(for: .now) } == true
-                && shown.status.statusCategory.key != "done"
-            let date = due?.formatted(date: .abbreviated, time: .omitted) ?? String(localized: "None")
             field("Due") {
                 Button {
                     ui.showDueDate = true
                 } label: {
-                    HStack(spacing: 4) {
-                        if overdue { Image(systemName: "exclamationmark.triangle").accessibilityHidden(true) }
-                        Text(date)
-                    }
-                    .foregroundStyle(due == nil ? Color.supportingText : overdue ? .warningText : .primary)
+                    let overdue =
+                        due.map { $0 < Calendar.current.startOfDay(for: .now) } == true
+                        && shown.status.statusCategory.key != "done"
+                    Text(due?.formatted(date: .abbreviated, time: .omitted) ?? String(localized: "None"))
+                        .foregroundStyle(
+                            due == nil
+                                ? AnyShapeStyle(.secondary) : overdue ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Due")
-                .accessibilityValue(Text(verbatim: overdue ? "\(date), \(String(localized: "Overdue"))" : date))
                 .disabled(!store.canEdit("duedate"))
                 .editable(store.canEdit("duedate"))
                 .popover(isPresented: $ui.showDueDate, arrowEdge: .leading) {
@@ -1653,17 +1611,15 @@ private struct IssuePage: View, @MainActor Equatable {
                     }
                 } label: {
                     Text(shown[\.points]?.formatted() ?? String(localized: "None")).foregroundStyle(
-                        shown[\.points] == nil ? Color.supportingText : .primary)
+                        shown[\.points] == nil ? .secondary : .primary)
                 }
-                .accessibilityLabel("Story Points")
-                .accessibilityValue(Text(shown[\.points]?.formatted() ?? String(localized: "None")))
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
             }
         } else if shown[\.points] != nil || !(jira?.client.pointsFields.isEmpty ?? true) {
             field("Story Points") {
                 Text(shown[\.points]?.formatted() ?? String(localized: "None")).foregroundStyle(
-                    shown[\.points] == nil ? Color.supportingText : .primary)
+                    shown[\.points] == nil ? .secondary : .primary)
             }
         }
     }
@@ -1680,8 +1636,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     ui.showWatchers = true
                 } label: {
                     Label("\(w.watchCount) watching", systemImage: w.isWatching ? "eye.fill" : "eye")
-                        .foregroundStyle(.primary)
-                        .accessibilityAddTraits(w.isWatching ? .isSelected : [])
+                        .foregroundStyle(w.isWatching ? Color.accentColor : .primary)
                         .inactiveDim()
                 }
                 .buttonStyle(.plain)
@@ -1720,7 +1675,7 @@ private struct IssuePage: View, @MainActor Equatable {
             current.isEmpty
                 ? String(localized: "None") : current.map(\.name).formatted(.list(type: .and, width: .narrow))
         )
-        .foregroundStyle(current.isEmpty ? Color.supportingText : .primary)
+        .foregroundStyle(current.isEmpty ? .secondary : .primary)
         if !options.isEmpty {
             field(name) {
                 Menu {
@@ -1755,10 +1710,10 @@ private struct IssuePage: View, @MainActor Equatable {
     private func priorityLabel(_ p: Priority?) -> some View {
         HStack(spacing: 6) {
             if let p {
-                PriorityIcon(priority: p, showsName: false).accessibilityHidden(true)
+                PriorityIcon(priority: p).accessibilityHidden(true)
                 Text(p.name)
             } else {
-                Text("None").foregroundStyle(Color.supportingText)
+                Text("None").foregroundStyle(.secondary)
             }
         }
     }
@@ -1769,31 +1724,28 @@ private struct IssuePage: View, @MainActor Equatable {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], alignment: .leading, spacing: 10) {
             ForEach(atts) { a in
                 AttachmentTile(attachment: a) { url in store.previewURL = url }
-                    .accessibilityActions { attachmentActions(a) }
-                    .contextMenu { attachmentActions(a) }
-            }
-        }
-    }
-
-    @ViewBuilder private func attachmentActions(_ a: Attachment) -> some View {
-        Button("Quick Look", systemImage: "eye") { preview(a) }
-        Button("Open", systemImage: "arrow.up.forward.app") {
-            if let c = jira?.client { Task { await AttachmentOpener.open(a, client: c) } }
-        }
-        Button("Copy", systemImage: "doc.on.doc") {
-            if let c = jira?.client { Task { await AttachmentOpener.copy(a, client: c) } }
-        }
-        Button("Save As…", systemImage: "square.and.arrow.down") { saveAs(a) }
-        Divider()
-        Button("Delete", systemImage: "trash", role: .destructive) {
-            // The bytes first, so the Bin can upload them again.
-            let account = target.accountID
-            remove(\.fields.attachment, a.id, ordered: false) { c in
-                let data = try await c.data(for: a.content)
-                try await c.deleteAttachment(id: a.id)
-                await Bin.shared.put(
-                    .attachment(filename: a.filename, file: Bin.store(data, a.filename)),
-                    account: account, key: key)
+                    .contextMenu {
+                        Button("Quick Look", systemImage: "eye") { preview(a) }
+                        Button("Open", systemImage: "arrow.up.forward.app") {
+                            if let c = jira?.client { Task { await AttachmentOpener.open(a, client: c) } }
+                        }
+                        Button("Copy", systemImage: "doc.on.doc") {
+                            if let c = jira?.client { Task { await AttachmentOpener.copy(a, client: c) } }
+                        }
+                        Button("Save As…", systemImage: "square.and.arrow.down") { saveAs(a) }
+                        Divider()
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            // The bytes first, so the Bin can upload them again.
+                            let account = target.accountID
+                            remove(\.fields.attachment, a.id, ordered: false) { c in
+                                let data = try await c.data(for: a.content)
+                                try await c.deleteAttachment(id: a.id)
+                                await Bin.shared.put(
+                                    .attachment(filename: a.filename, file: Bin.store(data, a.filename)),
+                                    account: account, key: key)
+                            }
+                        }
+                    }
             }
         }
     }
@@ -1808,7 +1760,7 @@ private struct IssuePage: View, @MainActor Equatable {
         } label: {
             HStack(spacing: 8) {
                 RemoteImage(url: icon).frame(width: 14, height: 14)
-                Text(key).font(.callout.monospaced()).foregroundStyle(Color.supportingText)
+                Text(key).font(.callout.monospaced()).foregroundStyle(.secondary)
                 Text(summary).lineLimit(1)
                 Spacer()
                 if let status { StatusPill(status: status) }
@@ -1853,7 +1805,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     Image(systemName: sort.wrappedValue.descending ? "arrow.down" : "arrow.up")
                         .font(.caption2.weight(.bold))
                 }
-                .font(.subheadline).foregroundStyle(Color.supportingText).contentShape(.rect)
+                .font(.subheadline).foregroundStyle(.secondary).contentShape(.rect)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .help("Sort order"))
@@ -1875,7 +1827,7 @@ private struct IssuePage: View, @MainActor Equatable {
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(grouped.keys.sorted(), id: \.self) { relation in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(relation).font(.caption.weight(.semibold)).foregroundStyle(Color.supportingText)
+                    Text(relation).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(grouped[relation] ?? []) { link in
                         if let o = link.other {
                             relatedRow(
@@ -1930,10 +1882,9 @@ private struct IssuePage: View, @MainActor Equatable {
                 Foldable(collapsed: Binding(get: { !open.wrappedValue }, set: { open.wrappedValue = !$0 }), gap: 6) {
                     fold in
                     HStack(spacing: 10) {
-                        Avatar(user: g.author, size: 26).accessibilityHidden(true)  // the comments' size
+                        Avatar(user: g.author, size: 26)  // the comments' size
                         Text(g.author?.displayName ?? String(localized: "Unknown")).font(.callout.weight(.semibold))
-                        Text(verbatim: LogWorkView.format(g.seconds)).font(.callout).foregroundStyle(
-                            Color.supportingText)
+                        Text(verbatim: LogWorkView.format(g.seconds)).font(.callout).foregroundStyle(.secondary)
                         Spacer()
                         Disclosure(collapsed: !open.wrappedValue, fold: fold)
                     }
@@ -1951,10 +1902,10 @@ private struct IssuePage: View, @MainActor Equatable {
                 HStack(spacing: 6) {
                     Text("logged \(w.timeSpent)").font(.callout)
                     Text(w.started.formatted(date: .abbreviated, time: .omitted)).font(.caption)
-                        .foregroundStyle(Color.supportingText)
+                        .foregroundStyle(.secondary)
                 }
                 if let c = w.comment, !c.plainText.isEmpty {
-                    Text(c.plainText).font(.callout).foregroundStyle(Color.supportingText)
+                    Text(c.plainText).font(.callout).foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -1994,7 +1945,7 @@ private struct IssuePage: View, @MainActor Equatable {
                                         ? String(localized: "newest first") : String(localized: "oldest first")))
                             Image(systemName: newestFirst ? "arrow.down" : "arrow.up").font(.caption2.weight(.bold))
                         }
-                        .font(.subheadline).foregroundStyle(Color.supportingText).contentShape(.rect)
+                        .font(.subheadline).foregroundStyle(.secondary).contentShape(.rect)
                     }
                     .buttonStyle(.plain).help("Sort order")) : nil,
             hint: hint(.comment) { String(localized: "\($0) to add") },
@@ -2015,7 +1966,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 if shown[\.isPartial] {
                     DelayedSpinner()
                 } else if shown.comment?.comments.isEmpty != false {
-                    Text("No comments yet").foregroundStyle(Color.supportingText)
+                    Text("No comments yet").foregroundStyle(.tertiary)
                 }
                 part(newestFirst) { $0.thread }
             }
@@ -2112,7 +2063,7 @@ private struct IssuePage: View, @MainActor Equatable {
         let key = key
         let sent = Sent(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
         let land = landing(sent, in: \.thread)
-        return change(\.thread, sent.draft.id, announcement: .comment, { sent.show(in: &$0) }) {
+        return change(\.thread, sent.draft.id, { sent.show(in: &$0) }) {
             await land(try await $0.addComment(key, body: doc, parentId: parent))
         }
     }
@@ -2199,11 +2150,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 Text("Refresh")
             } icon: {
                 ZStack {
-                    if reduceMotion {
-                        Image(systemName: "hourglass").opacity(busy ? 1 : 0)
-                    } else {
-                        Image(systemName: "progress.indicator").opacity(0).overlay { BusySymbol(on: busy) }
-                    }
+                    Image(systemName: "progress.indicator").opacity(0).overlay { BusySymbol(on: busy) }
                     Image(systemName: "arrow.clockwise").opacity(busy ? 0 : 1)
                 }
             }
@@ -2396,13 +2343,13 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Return as soon as Jira accepts the write. A subsequent refresh must not hold up the editor.
     @discardableResult
     private func run(
-        ordered: Bool = true, announcement: Speech = .save, finish: @escaping @MainActor (Bool) -> Void = { _ in },
+        ordered: Bool = true, finish: @escaping @MainActor (Bool) -> Void = { _ in },
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard let jira, live else { return Task { false } }
         let key = key
         return store.perform(
-            jira, key: key, ordered: ordered, announcement: announcement, finish: finish,
+            jira, key: key, ordered: ordered, finish: finish,
             refresh: {
                 ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
                 session.touched(key)
@@ -2423,23 +2370,22 @@ private struct IssuePage: View, @MainActor Equatable {
 
     @discardableResult
     private func set<T>(
-        _ field: WritableKeyPath<Issue, T>, _ value: T, announcement: Speech = .save,
+        _ field: WritableKeyPath<Issue, T>, _ value: T,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard live, let issue = store.issue, let jira else { return Task { false } }
-        return show(
-            { $0[keyPath: field] = value }, jira.writes.stage(issue, field, value), announcement: announcement, op)
+        return show({ $0[keyPath: field] = value }, jira.writes.stage(issue, field, value), op)
     }
 
     /// As `set`, for one comment, link, file or work log, by its id.
     @discardableResult
     private func change<E: Identifiable>(
-        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true, announcement: Speech = .save,
+        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true,
         _ edit: @escaping (inout [E]) -> Void, _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard live, let issue = store.issue, let jira else { return Task { false } }
         let (apply, finish) = jira.writes.stage(issue, list, id, edit)
-        return show(apply, finish, ordered: ordered, announcement: announcement, op)
+        return show(apply, finish, ordered: ordered, op)
     }
 
     /// Takes one out at once; Jira's refusal puts it back.
@@ -2509,7 +2455,6 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Shows a staged edit on every copy of the issue at once, and takes it back where Jira refuses it.
     private func show(
         _ patch: @escaping IssueWrites.Patch, _ finish: @escaping (Bool) -> IssueWrites.Patch?, ordered: Bool = true,
-        announcement: Speech = .save,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         if var issue = store.issue {
@@ -2518,7 +2463,7 @@ private struct IssuePage: View, @MainActor Equatable {
         }
         session.announce([target], change: patch)
         return run(
-            ordered: ordered, announcement: announcement,
+            ordered: ordered,
             finish: { ok in
                 guard let rollback = finish(ok) else { return }
                 if store.displayed == target, var issue = store.issue {
@@ -2534,7 +2479,7 @@ private struct IssuePage: View, @MainActor Equatable {
             return
         }
         let account = target.accountID
-        set(\.fields.status, t.to, announcement: .transition(t.to.name)) {
+        optimistic(\.status, t.to) {
             try await $0.transition(key, to: id)
             await Bin.shared.put(.status(old), account: account, key: key)
         }
@@ -2654,7 +2599,6 @@ private struct IssuePage: View, @MainActor Equatable {
             do {
                 try await state.client.editIssue(key, fields: ["summary": .string(draft)])
                 state.writes.committed(key, id: issue.id)
-                Speech.saved(key)
                 _ = finish(true)
                 session.touched(key)
             } catch {
@@ -2914,10 +2858,6 @@ private struct IssuePage: View, @MainActor Equatable {
         do {
             defer { OutgoingWrites.shared.end(id) }
             uploaded = try await jira.client.uploadAttachment(key, data: data, filename: name)
-            Speech.saved(key)
-        } catch {
-            Speech.failed(key, error)
-            throw error
         }
         // The page may show another issue by now (↓ during a large upload): loading this one pulled it back.
         if store.holds(jira, key) { await store.load(jira, key: key, full: false) }
@@ -3167,7 +3107,7 @@ private struct Crumb: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: "\(p.key) \(p.fields.summary)"))
                 .help("\(p.fields.summary)\n\(String(localized: "Open \(p.key); ⌘-click for a new window"))")
-                Image(systemName: "chevron.forward").font(.caption2.weight(.bold)).foregroundStyle(Color.supportingText)
+                Image(systemName: "chevron.forward").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
                     .accessibilityHidden(true)  // a separator, not "Forward"
             }
             // Decorative: the Type field names the type, and in a toolbar the icon's label became the copy button's.
@@ -3195,7 +3135,7 @@ private struct Crumb: View {
                 }
             }
         }
-        .font(.callout).foregroundStyle(Color.supportingText)
+        .font(.callout).foregroundStyle(.secondary)
         .fixedSize()  // two keys and two icons: never "CON…"
     }
 }
@@ -3204,7 +3144,6 @@ private struct Crumb: View {
 /// arrive and leave with the title's motion instead of shoving it sideways in a single frame. A view of its own
 /// with its own state, so a step re-renders the title alone, not the page.
 private struct WindowTitle: View {
-    @Environment(\.reduceMotion) private var reduceMotion
     let issue: Issue.Heading?
     let key: String
     let back: (() -> Void)?
@@ -3228,11 +3167,9 @@ private struct WindowTitle: View {
             }
             .id("\(title?.key ?? key)|\(hasBack)")
             .transition(
-                reduceMotion
-                    ? .identity
-                    : .asymmetric(
-                        insertion: .crumb(forward ? 10 : -10).animation(.smooth(duration: 0.22).delay(0.09)),
-                        removal: .crumb(forward ? -10 : 10).animation(.easeIn(duration: 0.09))))
+                .asymmetric(
+                    insertion: .crumb(forward ? 10 : -10).animation(.smooth(duration: 0.22).delay(0.09)),
+                    removal: .crumb(forward ? -10 : 10).animation(.easeIn(duration: 0.09))))
         }
         .frame(height: 36)  // Back's height either way, so nothing shifts up or down
         .padding(.trailing, 28)  // room for the "copied" tick, which hangs off the key's end
@@ -3249,7 +3186,7 @@ private struct WindowTitle: View {
             // A step to another issue. Started in the update that builds the next page, which blocks the main thread
             // on a long issue, the animation spent its time inside that frame and only its last few frames showed.
             // One turn later the page is on screen and the title moves in light frames.
-            if !reduceMotion, let shown, shown.key != issue.key {
+            if let shown, shown.key != issue.key {
                 Task {
                     self.shown = issue
                     hasBack = b
@@ -3267,7 +3204,7 @@ private struct GlassBackButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: "chevron.backward").font(.body.weight(.semibold))
+            Image(systemName: "chevron.backward").font(.system(size: 14, weight: .semibold))
                 .frame(width: 36, height: 36).contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -3279,11 +3216,8 @@ private struct GlassBackButton: View {
 }
 
 private struct GlassCircle: ViewModifier {
-    @Environment(\.solidSurfaces) private var solid
     func body(content: Content) -> some View {
-        if solid {
-            content.background(Color(nsColor: .controlBackgroundColor), in: .circle)
-        } else if #available(macOS 26, *) {
+        if #available(macOS 26, *) {
             content.glassEffect(.regular.interactive(), in: .circle)
         } else {
             content.background(.regularMaterial, in: .circle)
@@ -3465,7 +3399,7 @@ private struct DelayedSpinner: View {
     var size: ControlSize = .small
     @State private var shown = false
     var body: some View {
-        ActivityIndicator().controlSize(size).opacity(shown ? 1 : 0)
+        ProgressView().controlSize(size).opacity(shown ? 1 : 0)
             .task {
                 try? await Task.sleep(for: .milliseconds(300))
                 withAnimation(.easeOut(duration: 0.15)) { shown = true }

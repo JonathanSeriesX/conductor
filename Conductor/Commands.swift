@@ -353,7 +353,7 @@ struct IssueWindow: View {
             } else if session.isRestoring {
                 ZStack {
                     Backdrop()
-                    ActivityIndicator()
+                    ProgressView()
                 }
             } else {
                 // A restored window whose account signed out, or one from a dev launch with a fresh account id.

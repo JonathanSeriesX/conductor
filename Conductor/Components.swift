@@ -6,36 +6,24 @@ import Synchronization
 // Every macOS 26 effect the app uses goes through one of these, so on 26 the app looks exactly as designed and
 // on macOS 15 it falls back to the standard control of the day. Nothing else in the app is version-specific.
 
-private struct Surface<Content: View>: View {
-    @Environment(\.solidSurfaces) private var solid
-    @ViewBuilder var content: (Bool) -> Content
-    var body: some View { content(solid) }
-}
-
 extension View {
     /// `.glass` / `.glassProminent` on macOS 26; `.bordered` / `.borderedProminent` on Sequoia.
     @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
-        Surface { solid in
-            if #available(macOS 26, *), !solid {
-                if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
-            } else if prominent {
-                buttonStyle(.borderedProminent)
-            } else {
-                buttonStyle(.bordered)
-            }
+        if #available(macOS 26, *) {
+            if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
+        } else if prominent {
+            buttonStyle(.borderedProminent)
+        } else {
+            buttonStyle(.bordered)
         }
     }
 
     /// A glass pane on macOS 26; the regular material on Sequoia.
     @ViewBuilder func glassPane(cornerRadius r: CGFloat) -> some View {
-        Surface { solid in
-            if solid {
-                background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: r))
-            } else if #available(macOS 26, *) {
-                glassEffect(.regular, in: .rect(cornerRadius: r))
-            } else {
-                background(.regularMaterial, in: .rect(cornerRadius: r))
-            }
+        if #available(macOS 26, *) {
+            glassEffect(.regular, in: .rect(cornerRadius: r))
+        } else {
+            background(.regularMaterial, in: .rect(cornerRadius: r))
         }
     }
 
@@ -57,15 +45,11 @@ extension View {
 
     /// A bottom bar that the system blurs on macOS 26; on Sequoia an inset with the `.bar` backing, so rows
     /// don't scroll through it.
-    @ViewBuilder func bottomBar<Bar: View>(@ViewBuilder _ bar: @escaping () -> Bar) -> some View {
-        Surface { solid in
-            if solid {
-                safeAreaInset(edge: .bottom, spacing: 0) { bar().background(Color(nsColor: .windowBackgroundColor)) }
-            } else if #available(macOS 26, *) {
-                safeAreaBar(edge: .bottom, content: bar)
-            } else {
-                safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
-            }
+    @ViewBuilder func bottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(macOS 26, *) {
+            safeAreaBar(edge: .bottom, content: bar)
+        } else {
+            safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
         }
     }
 }
@@ -261,29 +245,30 @@ struct RemoteImage: View {
     }
 }
 
+extension Color {
+    static let selectionText = Color(nsColor: .alternateSelectedControlTextColor)
+    static let selectionBackground = Color(nsColor: .selectedContentBackgroundColor)
+}
+
 struct FilterChipStyle: ViewModifier {
-    @Environment(\.withoutColor) private var withoutColor
     let active: Bool
     var enabled = true
     @Environment(\.appearsActive) private var appearsActive
 
     func body(content: Content) -> some View {
         let lit = active && appearsActive && enabled
-        HStack(spacing: 3) {
-            if withoutColor && active { Image(systemName: "checkmark").accessibilityHidden(true) }
-            content
-        }
-        .font(.caption.weight(.medium))
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .foregroundStyle(lit ? Color.selectionText : .primary)
-        .background(
-            lit
-                ? Color.selectionBackground
-                : active
-                    ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.primary.opacity(0.07),
-            in: .capsule
-        )
-        .contentShape(.capsule)
+        content
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .foregroundStyle(lit ? Color.selectionText : .primary)
+            .background(
+                lit
+                    ? Color.selectionBackground
+                    : active
+                        ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor) : Color.primary.opacity(0.07),
+                in: .capsule
+            )
+            .contentShape(.capsule)
     }
 }
 
@@ -392,48 +377,36 @@ extension StatusCategory {
 }
 
 struct StatusPill: View {
-    @Environment(\.highContrast) private var highContrast
     let status: Status
     /// `.increased` inside a selected list row, where the system selection colour is the background.
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        let selected = prominence == .increased
+        let tint: Color = prominence == .increased ? .selectionText : status.statusCategory.color
         Text(status.name)
             .font(.caption.weight(.semibold))
             .lineLimit(1)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .foregroundStyle(selected ? Color.selectionText : .primary)
-            .background(selected ? .clear : status.statusCategory.color.opacity(0.16), in: .capsule)
-            .overlay {
-                if selected || highContrast {
-                    Capsule().strokeBorder(selected ? Color.selectionText : .primary)
-                }
-            }
+            .foregroundStyle(tint)
+            .background(tint.opacity(prominence == .increased ? 0.28 : 0.16), in: .capsule)
+            .inactiveDim()
     }
 }
 
 /// Jira's coloured priority SVG, given a light disc when sitting on a selection colour.
 struct PriorityIcon: View {
-    @Environment(\.withoutColor) private var withoutColor
     let priority: Priority
     var size: CGFloat = 14
     var tips = true
-    var showsName = true
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        if withoutColor && showsName {
-            Text(priority.name).font(.caption).lineLimit(1)
-                .foregroundStyle(prominence == .increased ? Color.selectionText : .primary)
-        } else {
-            RemoteImage(url: priority.iconUrl, placeholder: "minus")
-                .accessibilityLabel(priority.name)
-                .frame(width: size, height: size)
-                .padding(2)  // constant so the glyph does not shift when the disc appears
-                .background(prominence == .increased ? Color.selectionText.opacity(0.9) : .clear, in: .circle)
-                .help(Text(priority.name), tips: tips)
-        }
+        RemoteImage(url: priority.iconUrl, placeholder: "minus")
+            .accessibilityLabel(priority.name)
+            .frame(width: size, height: size)
+            .padding(2)  // constant so the glyph does not shift when the disc appears
+            .background(prominence == .increased ? Color.selectionText.opacity(0.9) : .clear, in: .circle)
+            .help(Text(priority.name), tips: tips)
     }
 }
 
@@ -486,14 +459,13 @@ struct GlassCard<Content: View>: View {
     private func heading(_ title: LocalizedStringKey, inline: Bool, fold: @escaping () -> Void) -> some View {
         HStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(title).font(.headline).foregroundStyle(Color.supportingText).fixedSize().accessibilityAddTraits(
-                    .isHeader)
+                Text(title).font(.headline).foregroundStyle(.secondary).fixedSize()
                 if inline, let hint { Text(hint).keyHint(.subheadline).accessibilityLabel(standaloneHint(hint)) }
-                if let detail { Text(verbatim: detail).font(.subheadline).foregroundStyle(Color.supportingText) }
+                if let detail { Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary) }
                 if inline { order }
                 if let empty {
                     Spacer(minLength: 8)
-                    Text(empty).font(.subheadline).foregroundStyle(Color.supportingText)
+                    Text(empty).font(.subheadline).foregroundStyle(.tertiary)
                 }
             }
             if let collapsed {
@@ -518,9 +490,9 @@ struct LossyNote: View {
         return Label {
             Text(text) + Text(verbatim: " ") + Text(web)
         } icon: {
-            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+            Image(systemName: "exclamationmark.triangle")
         }
-        .font(.caption).foregroundStyle(Color.supportingText)
+        .font(.caption).foregroundStyle(.orange)
         // Every line, in a form that would rather cut it to one (New Issue): the window grows instead.
         .fixedSize(horizontal: false, vertical: true)
         .environment(
@@ -534,7 +506,6 @@ struct LossyNote: View {
 
 /// A header over content that a click on the header folds away and back: a card, a person's work log.
 struct Foldable<Header: View, Content: View>: View {
-    @Environment(\.reduceMotion) private var reduceMotion
     /// Nil for content that does not fold.
     var collapsed: Binding<Bool>?
     /// The gap under the header. It folds with the content, so nothing changes size once the fold is over.
@@ -582,11 +553,6 @@ struct Foldable<Header: View, Content: View>: View {
     /// points) spent the animation below the window's edge and showed only its last few frames, as a jump.
     private func fold() {
         guard let collapsed else { return }
-        if reduceMotion {
-            clip = nil
-            collapsed.wrappedValue.toggle()
-            return
-        }
         // How much of the content the window shows: the rest changes unseen.
         let m = measured
         let onScreen = { max(0, min(m.content, m.visibleBottom - m.header)) }
@@ -651,13 +617,11 @@ extension View {
     /// White on white (black on black in dark mode): the window background at partial opacity with a hairline,
     /// like a Tahoe sidebar. Materials carry a grey tint, and lensing glass is too busy for text.
     func frosted(cornerRadius r: CGFloat, opacity: Double = 0.7) -> some View {
-        Surface { solid in
-            background(.background.opacity(solid ? 1 : opacity), in: .rect(cornerRadius: r))
-        }
-        // The stroke's hit area can include the exact middle row of a folded card, across its whole header.
-        .overlay(
-            RoundedRectangle(cornerRadius: r).strokeBorder(.quaternary.opacity(0.6), lineWidth: 1).allowsHitTesting(
-                false))
+        background(.background.opacity(opacity), in: .rect(cornerRadius: r))
+            // The stroke's hit area can include the exact middle row of a folded card, across its whole header.
+            .overlay(
+                RoundedRectangle(cornerRadius: r).strokeBorder(.quaternary.opacity(0.6), lineWidth: 1).allowsHitTesting(
+                    false))
     }
 }
 
@@ -675,7 +639,7 @@ func issues(_ n: Int, more: Bool = false) -> String {
 
 /// The same under a name that is not the app's to translate.
 @MainActor func field<V: View>(_ name: Text, hint: String? = nil, @ViewBuilder _ value: () -> V) -> some View {
-    let caption = name.textCase(.uppercase).font(.caption2.weight(.semibold)).foregroundStyle(Color.supportingText)
+    let caption = name.textCase(.uppercase).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
     return VStack(alignment: .leading, spacing: 4) {
         // "ASSIGNEE • A to assign to…" on one line where it fits; in a narrow column the hint takes a line of its own
         // rather than breaking mid-phrase.
@@ -702,7 +666,7 @@ private func standaloneHint(_ hint: String) -> String {
 
 extension Text {
     /// A key hint ("• M to add"): a shade fainter than the caption it follows.
-    func keyHint(_ font: Font) -> some View { self.font(font).foregroundStyle(Color.supportingText) }
+    func keyHint(_ font: Font) -> some View { self.font(font).foregroundStyle(.secondary.opacity(0.9)) }
 }
 
 extension View {
@@ -1102,7 +1066,6 @@ extension Binding where Value: Sendable {
 /// The window toolbar's background, drawn: a blur washed nearly white (black in dark mode) over the toolbar's
 /// height, ending at the system's hairline. Shown only while content is under it, as the window's own is.
 struct ToolbarBand: View {
-    @Environment(\.solidSurfaces) private var solid
     let visible: Bool
 
     var body: some View {
@@ -1118,8 +1081,8 @@ struct ToolbarBand: View {
     /// A light blur, dimmed by half, ending at the hairline: what the window draws under its own toolbar, where
     /// the content stays visible through it.
     private var band: some View {
-        Color(nsColor: .windowBackgroundColor).opacity(solid ? 1 : 0.5)
-            .background { if !solid { BackdropBlur(radius: 5) } }
+        BackdropBlur(radius: 5)
+            .overlay(Color(nsColor: .windowBackgroundColor).opacity(0.5))
             .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -1161,15 +1124,10 @@ struct Disclosure: View {
     let fold: () -> Void
     var body: some View {
         Image(systemName: "chevron.down")
-            .font(.caption.weight(.semibold)).foregroundStyle(Color.supportingText)
+            .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             .rotationEffect(.degrees(collapsed ? -90 : 0))
             .frame(width: 18, height: 18)
             .accessibilityLabel(collapsed ? Text("Expand") : Text("Collapse"))
-            .focusable(interactions: .activate)
-            .onKeyPress(keys: [.space, .return]) { _ in
-                fold()
-                return .handled
-            }
             .accessibilityAddTraits(.isButton)
             .accessibilityRemoveTraits(.isImage)
             .accessibilityAction { fold() }
@@ -1319,7 +1277,7 @@ struct PageKeys: NSViewRepresentable {
         spinner.alphaValue = fired ? 1 : min(1, pull / Self.threshold)
         guard Self.fires(pull: pull, fired: fired, fromTop: fromTop) else { return }
         fired = true
-        if !DisplaySettings.reduceMotion { spinner.startAnimation(nil) }
+        spinner.startAnimation(nil)
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         // A turn later: this is inside the scroll.
         DispatchQueue.main.async(execute: action)
@@ -1592,13 +1550,12 @@ final class PageKeyView: NSView {
         let clip = sv.contentView
         // From afar, as `glide`: a screen short of where it lands, not every screen of the page on the way.
         let far = y - clip.bounds.minY
-        let motion = !DisplaySettings.reduceMotion
-        let isFar = motion && abs(far) > 2 * clip.bounds.height
+        let isFar = abs(far) > 2 * clip.bounds.height
         if isFar {
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y - (far > 0 ? clip.bounds.height : -clip.bounds.height)))
         }
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = motion ? 0.3 : 0
+            ctx.duration = 0.3
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             ctx.allowsImplicitAnimation = true
             clip.animator().setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
@@ -1614,12 +1571,6 @@ final class PageKeyView: NSView {
 
     private func handle(_ e: NSEvent) -> Bool {
         let mods = e.modifierFlags.intersection([.command, .option, .shift, .control])
-        // Space activates the focused control. Only the reader and its selectable text scroll by a page.
-        if e.keyCode == 49, let responder = window?.firstResponder, responder !== self,
-            !(responder is CommentTextView), responder !== window
-        {
-            return false
-        }
         // ← in the preview (→ right to left) hands the keyboard back to the list beside it.
         let towardList: UInt16 = NSApp.userInterfaceLayoutDirection == .rightToLeft ? 124 : 123
         if !standalone, mods.isEmpty, e.keyCode == towardList, let w = window {
@@ -1671,7 +1622,6 @@ extension NSScrollView {
         let to = NSPoint(x: clip.bounds.origin.x, y: min(max(y, top), max(top, doc.frame.height - clip.bounds.height)))
         // From afar (End on a list of thousands), a glide set up and drew a screen of other rows every frame: it starts
         // a screen short of where it lands.
-        let animated = animated && !DisplaySettings.reduceMotion
         let far = to.y - clip.bounds.origin.y
         if animated, abs(far) > 2 * clip.bounds.height {
             clip.scroll(to: NSPoint(x: to.x, y: to.y - (far > 0 ? clip.bounds.height : -clip.bounds.height)))

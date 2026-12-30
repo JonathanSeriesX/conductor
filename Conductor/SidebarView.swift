@@ -403,7 +403,6 @@ struct Preset: Identifiable, Hashable {
 }
 
 struct SidebarView: View {
-    @Environment(\.reduceMotion) private var reduceMotion
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
@@ -492,8 +491,7 @@ struct SidebarView: View {
                             Button {
                                 updatingToken = st.account
                             } label: {
-                                Image(systemName: "person.crop.circle.badge.exclamationmark").accessibilityLabel(
-                                    "Reconnect")
+                                Image(systemName: "person.crop.circle.badge.exclamationmark")
                             }
                             .buttonStyle(.plain).foregroundStyle(.orange)
                             .help(
@@ -501,10 +499,9 @@ struct SidebarView: View {
                                     ? "Sign in with Atlassian again."
                                     : "Showing cached data. Sign-in was rejected: click to enter a new token.")
                         } else if isDown(st) {
-                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline")
-                                .foregroundStyle(.orange).help(
-                                    "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
-                                )
+                            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).help(
+                                "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
+                            )
                             if downCount == 1 { reconnectButton }
                         }
                     }
@@ -512,9 +509,7 @@ struct SidebarView: View {
                     // double-click, so clicking quickly lost every other one. The chevron handles its own clicks.
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
-                    .onTapGesture {
-                        withAnimation(reduceMotion ? nil : .default) { expandedBinding(st).wrappedValue.toggle() }
-                    }
+                    .onTapGesture { withAnimation { expandedBinding(st).wrappedValue.toggle() } }
                     // The account moves as one, by its header, to a gap between accounts (`AccountDrop`): the List's
                     // own move offered gaps between rows, inside other accounts too, and dropped somewhere else.
                     .background {
@@ -536,12 +531,6 @@ struct SidebarView: View {
                         dropFrames.headers[st.id] = $0
                     }
                     .contextMenu {
-                        if let index = session.states.firstIndex(where: { $0.id == st.id }) {
-                            Button("Move Up") { session.moveAccounts(fromOffsets: [index], toOffset: index - 1) }
-                                .disabled(index == 0)
-                            Button("Move Down") { session.moveAccounts(fromOffsets: [index], toOffset: index + 2) }
-                                .disabled(index + 1 == session.states.count)
-                        }
                         Button("Rename…", systemImage: "pencil") {
                             newTitle = st.title
                             renaming = st
@@ -596,8 +585,7 @@ struct SidebarView: View {
                             Button {
                                 updatingToken = account
                             } label: {
-                                Image(systemName: "person.crop.circle.badge.exclamationmark").accessibilityLabel(
-                                    "Reconnect")
+                                Image(systemName: "person.crop.circle.badge.exclamationmark")
                             }
                             .buttonStyle(.plain).foregroundStyle(.orange)
                             .help(
@@ -605,9 +593,8 @@ struct SidebarView: View {
                                     ? "Sign in with Atlassian again."
                                     : "Sign-in was rejected: click to enter a new token.")
                         } else {
-                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline")
-                                .foregroundStyle(.orange).help(
-                                    "Couldn't connect. \(error?.localizedDescription ?? "")")
+                            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).help(
+                                "Couldn't connect. \(error?.localizedDescription ?? "")")
                             if downCount == 1 { reconnectButton }
                         }
                     }
@@ -647,14 +634,14 @@ struct SidebarView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if offline {
                         HStack {
-                            Label("Working Offline", systemImage: "wifi.slash").foregroundStyle(Color.supportingText)
+                            Label("Working Offline", systemImage: "wifi.slash").foregroundStyle(.secondary)
                             Spacer()
                             Button {
                                 Task { await session.reconnect() }
                             } label: {
-                                Image(systemName: "arrow.clockwise").accessibilityLabel("Reconnect")
+                                Image(systemName: "arrow.clockwise")
                             }
-                            .buttonStyle(.plain).foregroundStyle(Color.supportingText)
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
                             .help("Try to reconnect now. Conductor also retries on its own every 20 seconds.")
                         }
                     }
@@ -670,7 +657,7 @@ struct SidebarView: View {
                                     ? warming[0].warmLabel
                                     : String(localized: "Downloading issues for \(warming.count) accounts…")
                             )
-                            .font(.caption).foregroundStyle(Color.supportingText)
+                            .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -726,9 +713,9 @@ struct SidebarView: View {
         Button {
             Task { await session.reconnect() }
         } label: {
-            Image(systemName: "arrow.clockwise").accessibilityLabel("Reconnect")
+            Image(systemName: "arrow.clockwise")
         }
-        .buttonStyle(.plain).foregroundStyle(Color.supportingText)
+        .buttonStyle(.plain).foregroundStyle(.secondary)
         .help("Try to reconnect now. Conductor also retries on its own every 20 seconds.")
     }
 
@@ -805,7 +792,7 @@ struct SidebarView: View {
         Label {
             Text(st.title)
         } icon: {
-            Image(systemName: "circle.fill").foregroundStyle(st.color).imageScale(.small).accessibilityHidden(true)
+            Image(systemName: "circle.fill").foregroundStyle(st.color).imageScale(.small)
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(.background, in: .capsule)

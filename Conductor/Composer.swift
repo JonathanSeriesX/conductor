@@ -4,7 +4,6 @@ import SwiftUI
 /// show. `mentions` collects display name → accountId so the converter can turn "@Name" into real
 /// mention nodes. With `uploadImage`, pasting an image uploads it and inserts a link to it.
 struct Composer: View {
-    @Environment(\.reduceMotion) private var reduceMotion
     /// Behind what is being typed: whatever acts on it calls `handOverTyping` first.
     @Binding var text: String
     @Binding var mentions: [String: String]
@@ -67,7 +66,7 @@ struct Composer: View {
                 if !floatingSuggestions, !candidates.isEmpty { suggestions }
             }
             formatBar
-            if let error { Label(error, systemImage: "exclamationmark.triangle").font(.caption) }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .onChange(of: isFocused || preview || !text.isEmpty) { _, used in
             if used { onUse?() }
@@ -297,7 +296,7 @@ struct Composer: View {
             let found = (try? await c.users(matching: query)) ?? []
             guard !Task.isCancelled else { return }
             highlighted = 0
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+            withAnimation(.easeOut(duration: 0.15)) {
                 candidates = Array(found.filter { $0.active != false }.prefix(5))
             }
         }
@@ -340,7 +339,7 @@ struct Composer: View {
                     accept(u)
                 } label: {
                     HStack(spacing: 8) {
-                        Avatar(user: u, size: 18).accessibilityHidden(true)
+                        Avatar(user: u, size: 18)
                         Text(u.displayName)
                         Spacer()
                     }
@@ -352,9 +351,6 @@ struct Composer: View {
             }
         }
         .padding(4)
-        .onChange(of: highlighted, initial: true) {
-            if candidates.indices.contains(highlighted) { Speech.post(candidates[highlighted].displayName) }
-        }
         .frame(width: 260)
         .glassPane(cornerRadius: 10)
         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
@@ -392,10 +388,10 @@ struct Composer: View {
             tool("at", "Mention someone") { wrap("@", "") }
             Toggle(isOn: $preview) { Label("Preview", systemImage: preview ? "eye.fill" : "eye") }
                 .toggleStyle(.button).buttonStyle(.plain).labelStyle(.iconOnly)
-                .foregroundStyle(preview ? Color.primary : .supportingText)
+                .foregroundStyle(preview ? Color.accentColor : .secondary)
                 .help("Preview as Jira will show it")
                 .padding(.leading, 6)
-            if uploads > 0 { ActivityIndicator().controlSize(.mini).padding(.leading, 6) }
+            if uploads > 0 { ProgressView().controlSize(.mini).padding(.leading, 6) }
         }
     }
 
@@ -407,7 +403,7 @@ struct Composer: View {
             Label(help, systemImage: symbol).labelStyle(.iconOnly).frame(width: 24, height: 20).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.supportingText)
+        .foregroundStyle(.secondary)
         .help(help)
         .keyboardShortcut(isFocused ? key.map { KeyboardShortcut($0) } : nil)
         .disabled(preview)
@@ -532,7 +528,6 @@ struct Composer: View {
             .overlay {
                 Editor(binding: editorText, update: update(for: shown))
                     .equatable()
-                    .accessibilityLabel(Text(placeholder))
                     .focused(focus ?? $ownFocus)
             }
             .padding(6)
@@ -545,7 +540,7 @@ struct Composer: View {
             .animation(.easeOut(duration: 0.1), value: isFocused)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text(placeholder).foregroundStyle(Color.supportingText).accessibilityHidden(true)
+                    Text(placeholder).foregroundStyle(.tertiary)
                         .padding(.horizontal, 11).padding(.vertical, 6).allowsHitTesting(false)
                 }
             }
@@ -778,8 +773,8 @@ struct Chip: View {
         HStack(spacing: 4) {
             Text(text)
             if let onRemove {
-                Button(action: onRemove) { Image(systemName: "xmark").font(.caption2.bold()) }
-                    .buttonStyle(.plain).foregroundStyle(Color.supportingText)
+                Button(action: onRemove) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
                     .accessibilityLabel("Remove \(text)")
             }
         }
@@ -858,25 +853,20 @@ struct PeoplePicker: View {
                             row(lead + i) {
                                 onPick(u)
                             } label: {
-                                Avatar(user: u, size: 20).accessibilityHidden(true)
+                                Avatar(user: u, size: 20)
                                 Text(u.displayName)
                                 Spacer()
                                 if u.accountId == current?.accountId {
-                                    Image(systemName: "checkmark").foregroundStyle(Color.supportingText)
-                                        .accessibilityHidden(true)
+                                    Image(systemName: "checkmark").foregroundStyle(.secondary)
                                 }
                             }
-                            .accessibilityAddTraits(u.accountId == current?.accountId ? .isSelected : [])
                         }
                     }
                 }
                 // By the pick's own id, the one ForEach gives its row: an index as each row's id kept the lazy stack
                 // drawing the rows from before a search, whatever Jira answered (CON-311).
                 .onChange(of: highlighted) {
-                    if let h = highlighted, picks.indices.contains(h) {
-                        proxy.scrollTo(picks[h]?.id ?? "")
-                        Speech.post(picks[h]?.displayName ?? String(localized: "Unassigned"))
-                    }
+                    if let h = highlighted, picks.indices.contains(h) { proxy.scrollTo(picks[h]?.id ?? "") }
                 }
             }
             // The list's height follows its rows, since a popover sizes itself to its content and a scroll view has
