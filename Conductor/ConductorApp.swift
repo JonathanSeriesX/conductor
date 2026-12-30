@@ -262,6 +262,7 @@ struct RootView: View {
     /// once that pass is laid out, and stood behind a frame of the default list. In the defaults, which run once a
     /// window: from an `init`, every pass of the scene made this view a new one and ran the whole window again.
     @State private var filters = opening(IssueWindows.session) ?? ListFilters()
+    @FocusState private var sidebarFocused: Bool
     @State private var listStore = openingStore()
     /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
     @State private var selection = openingSelection()
@@ -301,10 +302,11 @@ struct RootView: View {
                 }
             } else if session.isSignedIn {
                 NavigationSplitView {
-                    SidebarView(filters: $filters)
+                    SidebarView(filters: $filters, focused: $sidebarFocused)
                 } content: {
                     IssueListView(
-                        filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore
+                        filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore,
+                        sidebarFocused: $sidebarFocused
                     )
                     .id(ObjectIdentifier(listStore))
                     // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window

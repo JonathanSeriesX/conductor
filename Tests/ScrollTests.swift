@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import Conductor
@@ -16,7 +17,7 @@ final class ScrollTests: XCTestCase {
         XCTAssertNil(try travel(125, repeats: true), "the held arrow itself goes on")
         XCTAssertNil(try travel(126, repeats: true))
         XCTAssertEqual(try travel(126), .again, "the other arrow steps from the row reached")
-        for code: UInt16 in [36, 76, 49] { XCTAssertEqual(try travel(code), .again) }
+        for code: UInt16 in [36, 76, 49, 123, 124] { XCTAssertEqual(try travel(code), .again) }
         XCTAssertEqual(try travel(53), .escape)
         // I, W, M, E, A, L, C, /, V, and one of them held down in turn.
         for code: UInt16 in [34, 13, 46, 14, 0, 37, 8, 44, 9] { XCTAssertEqual(try travel(code), .usedUp) }
@@ -63,5 +64,154 @@ final class ScrollTests: XCTestCase {
         window.addSubview(content)
         XCTAssertTrue(firstTable(in: window) === issues)
         XCTAssertNil(firstTable(in: NSView()))
+    }
+
+    @MainActor func testArrowsVisitSidebarAndEnterListWithVisibleSelection() throws {
+        let previous = IssueWindows.session
+        defer { IssueWindows.session = previous }
+        let session = Session(accounts: [])
+        let account = Account(site: try XCTUnwrap(URL(string: "https://sidebar.invalid")), email: "e", token: "t")
+        let state = AccountState(account: account)
+        // Open on a lower account, below the fold even before the user scrolls.
+        for n in 1...4 {
+            let other = Account(
+                site: try XCTUnwrap(URL(string: "https://sidebar-\(n).invalid")), email: "e", token: "t")
+            session.attach(AccountState(account: other))
+        }
+        session.attach(state)
+        let presets = session.presets(account: state)
+        // Host just the two columns so a test never saves a launch selection or touches scene storage.
+        struct Columns: View {
+            @Binding var filters: ListFilters
+            @FocusState var sidebarFocused: Bool
+            let store: IssueListStore
+            @State var selected: Set<IssueTarget> = []
+            var body: some View {
+                NavigationSplitView {
+                    SidebarView(filters: $filters, focused: $sidebarFocused)
+                } detail: {
+                    IssueListView(
+                        filters: $filters, selection: $selected, titleWidth: .constant(0),
+                        store: store, sidebarFocused: $sidebarFocused)
+                }
+            }
+        }
+        let filters = try XCTUnwrap(presets.first).filters
+        let binding = Binding(get: { session.navigationRequest ?? filters }, set: { session.navigationRequest = $0 })
+        let store = IssueListStore()
+        let host = NSHostingView(rootView: Columns(filters: binding, store: store).environment(session))
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 1400, height: 430),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        }
+        defer {
+            window.close()
+            settle()
+        }
+        func arrow(_ code: UInt16, _ key: Int) throws {
+            let text = String(try XCTUnwrap(UnicodeScalar(key)))
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero,
+                    modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text,
+                    isARepeat: false, keyCode: code))
+            NSApp.sendEvent(event)
+            settle()
+        }
+        settle()
+        let list = try XCTUnwrap(firstTable(in: host) as? IssueOutline)
+        func sidebarTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView, table !== list { return table }
+            return view.subviews.lazy.compactMap(sidebarTable).first
+        }
+        let sidebar = try XCTUnwrap(sidebarTable(host))
+        func checkVisible(line: UInt = #line) {
+            let row = sidebar.selectedRow
+            XCTAssertGreaterThanOrEqual(row, 0, line: line)
+            guard row >= 0 else { return }
+            let rect = sidebar.rect(ofRow: row)
+            XCTAssertGreaterThanOrEqual(rect.minY, sidebar.visibleRect.minY, line: line)
+            XCTAssertLessThanOrEqual(rect.maxY, sidebar.visibleRect.maxY, line: line)
+        }
+        checkVisible()
+        let current = sidebar.selectedRow
+        sidebar.scrollRowToVisible(0)
+        settle()
+        XCTAssertFalse(sidebar.visibleRect.intersects(sidebar.rect(ofRow: current)))
+        window.makeFirstResponder(nil)
+        try arrow(123, NSLeftArrowFunctionKey)
+        XCTAssertTrue(window.firstResponder === sidebar)
+        XCTAssertEqual(sidebar.selectedRow, current)
+        checkVisible()
+        try arrow(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, presets.dropFirst().first?.filters)
+        XCTAssertTrue(window.firstResponder === sidebar)
+        try arrow(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, filters)
+        try arrow(124, NSRightArrowFunctionKey)
+        XCTAssertTrue(window.firstResponder === list)
+        XCTAssertEqual(sidebar.selectedRow, current)
+        checkVisible()
+        XCTAssertEqual(list.selectedRow, -1)
+        try arrow(123, NSLeftArrowFunctionKey)
+        store.rows = try (1...2).map { n in
+            let json =
+                #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"row","status":{"id":"1","name":"Open","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            return ListRow(issue: try JSONDecoder().decode(Issue.self, from: Data(json.utf8)), state: state)
+        }
+        settle()
+        XCTAssertEqual(list.selectedRow, -1)
+        try arrow(124, NSRightArrowFunctionKey)
+        XCTAssertEqual(list.selectedRow, 0)
+        try arrow(125, NSDownArrowFunctionKey)
+        try arrow(123, NSLeftArrowFunctionKey)
+        try arrow(124, NSRightArrowFunctionKey)
+        XCTAssertEqual(list.selectedRow, 1)
+
+        // A fresh view may still be loading when Right arrives.
+        try arrow(123, NSLeftArrowFunctionKey)
+        let rows = store.rows
+        list.deselectAll(nil)
+        store.rows = []
+        store.isLoading = true
+        settle()
+        try arrow(124, NSRightArrowFunctionKey)
+        XCTAssertEqual(list.selectedRow, -1)
+        store.rows = rows
+        store.isLoading = false
+        settle()
+        XCTAssertEqual(list.selectedRow, 0)
+
+        // The last account's Watching must stay selected when focus returns to the issues.
+        session.navigationRequest = Smart.watching.filters(account: state.id)
+        settle()
+        checkVisible()
+        XCTAssertGreaterThan(sidebar.selectedRow, current)
+        try arrow(123, NSLeftArrowFunctionKey)
+        checkVisible()
+        try arrow(124, NSRightArrowFunctionKey)
+        checkVisible()
+
+        var unsaved = filters
+        unsaved.reporter = .me
+        session.navigationRequest = unsaved
+        settle()
+        checkVisible()
+        try arrow(123, NSLeftArrowFunctionKey)
+        XCTAssertTrue(window.firstResponder === sidebar)
+        checkVisible()
+        XCTAssertEqual(sidebar.selectedRow, 0)
+        XCTAssertEqual(session.navigationRequest, unsaved)
+        try arrow(125, NSDownArrowFunctionKey)
+        XCTAssertNotEqual(session.navigationRequest, unsaved)
+        checkVisible()
     }
 }

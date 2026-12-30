@@ -174,7 +174,7 @@ final class IssueListStore {
         switch e.keyCode {
         case 125, 126: e.isARepeat ? nil : .again
         case 53: .escape
-        case 36, 76, 49: .again
+        case 36, 76, 49, 123, 124: .again
         default: .usedUp
         }
     }
@@ -1178,6 +1178,7 @@ struct IssueListView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: IssueListStore
+    var sidebarFocused: FocusState<Bool>.Binding
     @State private var suggestions: [(display: String, completion: String)] = []
     @State private var savingFilter = false
     @State private var filterName = ""
@@ -1198,6 +1199,8 @@ struct IssueListView: View {
     @State private var settling: Task<Void, Never>?
     /// The keyboard is in the preview beside the list: the selection goes grey, as Mail's does.
     @State private var previewFocused = false
+    /// Right can arrive before the new view has replaced the previous view's rows.
+    @State private var enteringWindow: Int?
     /// A plain press on one row of a multi-selection, and where: the mouse-up narrows the selection to it.
     @State private var pressed: (Int, NSPoint)?
     /// The chip strip's height: the rows start under it, and scroll under it.
@@ -1273,7 +1276,7 @@ struct IssueListView: View {
             ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
         IssueRows(
             store: store, selection: $selection,
-            previewFocused: $previewFocused, chips: $chipsHeight,
+            previewFocused: $previewFocused, sidebarFocused: sidebarFocused.wrappedValue, chips: $chipsHeight,
             waitingForSearch: waitingForSearch,
             menu: { targets in
                 // Over a selected row the menu acts on the whole selection, else on the row under the pointer.
@@ -1367,6 +1370,14 @@ struct IssueListView: View {
                 "The current chips, search and sort order, under \(filters.account.flatMap(session.state)?.title ?? String(localized: "All Accounts")) in the sidebar."
             )
         }
+        .onChange(of: enteringWindow != nil && store.shown == filters && (!store.rows.isEmpty || !store.isLoading)) {
+            _, ready in
+            guard ready, let number = enteringWindow else { return }
+            enteringWindow = nil
+            if let list = NSApp.window(withWindowNumber: number)?.firstResponder as? IssueOutline {
+                selectOnEntry(list)
+            }
+        }
         .onDisappear { store.stopLoading() }
         .modifier(ListLoad(filters: filters, store: store, refresh: refreshTick, debouncedText: $debouncedText))
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
@@ -1384,6 +1395,7 @@ struct IssueListView: View {
         // Another list (a sidebar click, a chip): the search field lets the keyboard go, whatever it held. Text
         // typed or cleared in it is the same list, and keeps it there.
         .onChange(of: filters) { old, new in
+            enteringWindow = nil
             var sameButText = old
             sameButText.text = new.text
             if sameButText != new { searchFocused = false }
@@ -1452,6 +1464,7 @@ struct IssueListView: View {
             WindowEventMonitor(mask: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]) { e in
                 // The held arrow let go, a click, or a modifier, which comes before the key it is for: the selection
                 // catches up (any other key: see `IssueListStore.keyWhileTravelling`).
+                if e.type == .keyDown || e.type == .leftMouseDown { enteringWindow = nil }
                 if e.type != .keyDown { settle() }
                 if e.type == .keyUp || e.type == .flagsChanged { return e }
                 if e.type != .keyDown {
@@ -1482,6 +1495,22 @@ struct IssueListView: View {
                         }
                     }
                     return e
+                }
+                // On launch the window itself can hold the keyboard until the first click.
+                if e.keyCode == 123 || e.keyCode == 124,
+                    e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                    let window = e.window
+                {
+                    let forward = e.keyCode == (layoutDirection == .leftToRight ? 124 : 123)
+                    if !forward, window.firstResponder === window {
+                        sidebarFocused.wrappedValue = true
+                        return nil
+                    }
+                    if forward, sidebarFocused.wrappedValue, window.firstResponder is NSTableView {
+                        window.focusList()
+                        if let list = window.firstResponder as? IssueOutline { selectOnEntry(list) }
+                        return nil
+                    }
                 }
                 // The window's one field editor serves the search and the page's summary editor alike: the search,
                 // where JQL goes, gets no text replacement or autocorrection; the others what the system says.
@@ -1538,7 +1567,23 @@ struct IssueListView: View {
     /// did) would only throw its answer away.
     private func refresh() { if !store.isLoading { refreshTick += 1 } }
 
-    /// The keys the list acts on before its table: ↓ and ↑ (see `step`), → and ← (see `sideways`), and Space, which
+    /// Keep a restored selection. Otherwise start at the top of the visible rows, below the filter chips.
+    private func selectOnEntry(_ list: IssueOutline) {
+        guard selection.isEmpty else { return }
+        guard store.shown == filters, !store.rows.isEmpty else {
+            if store.shown != filters || store.isLoading { enteringWindow = list.window?.windowNumber }
+            return
+        }
+        let rows = displayRows
+        guard let scroll = list.enclosingScrollView else { return }
+        let top = list.convert(scroll.contentView.bounds, from: scroll.contentView).minY + scroll.contentInsets.top
+        let index = list.row(at: NSPoint(x: list.bounds.midX, y: top + 1))
+        if let first = rows.indices.contains(index) ? rows[index].row.target : rows.first?.row.target {
+            selection = [first]
+        }
+    }
+
+    /// The keys the list acts on before its table: ↓ and ↑ (see `step`), → and ← (see `fold`), and Space, which
     /// opens the selection as ↩ and a double-click do. True when one acted.
     private func listKey(_ e: NSEvent) -> Bool {
         switch e.keyCode {
@@ -1547,8 +1592,13 @@ struct IssueListView: View {
             return step(by: e.keyCode == 125 ? 1 : -1, plain: plain, repeating: e.isARepeat)
         // → unfolds a parent's subtasks; with nothing to unfold it moves the keyboard into the preview, whose ←
         // brings it back (the other way round right to left).
-        case 124: return sideways(towardPreview: layoutDirection == .leftToRight)
-        case 123: return sideways(towardPreview: layoutDirection == .rightToLeft)
+        case 123, 124:
+            let forward = e.keyCode == (layoutDirection == .leftToRight ? 124 : 123)
+            if fold(open: forward) { return true }
+            if forward { return selection.count == 1 && e.window?.focusPreviewPage() == true }
+            guard e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+            sidebarFocused.wrappedValue = true
+            return true
         case 49:
             guard !selection.isEmpty else { return false }
             openWindows(selection)
@@ -1630,11 +1680,6 @@ struct IssueListView: View {
         } else {
             cursor = selection.count == 1 ? selection.first : nil  // its row left the list meanwhile
         }
-    }
-
-    private func sideways(towardPreview: Bool) -> Bool {
-        fold(open: towardPreview)
-            || (towardPreview && selection.count == 1 && NSApp.keyWindow?.focusPreviewPage() == true)
     }
 
     /// → unfolds the selected row's children, ← folds them, as in an outline (the other way round right to left).
@@ -2178,6 +2223,7 @@ private struct IssueRows: View {
     let store: IssueListStore
     @Binding var selection: Set<IssueTarget>
     @Binding var previewFocused: Bool
+    let sidebarFocused: Bool
     @Binding var chips: CGFloat
     let waitingForSearch: Bool
     let menu: (Set<IssueTarget>) -> NSMenu?
@@ -2241,7 +2287,7 @@ private struct IssueRows: View {
                 let selected = selection.contains(row.target)
                 return ListRowView(
                     d: d, site: of.account == nil && session.states.count > 1, sort: of.sort,
-                    selected: selected, emphasized: selected && active && !previewFocused,
+                    selected: selected, emphasized: selected && active && !previewFocused && !sidebarFocused,
                     above: i > 0 && selection.contains(shown[i - 1].row.target),
                     below: i + 1 < shown.count && selection.contains(shown[i + 1].row.target),
                     expanded: d.isOpen(toggled), pending: store.pending[row.target] != nil,

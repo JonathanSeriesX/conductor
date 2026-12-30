@@ -397,6 +397,7 @@ struct SidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
     @Binding var filters: ListFilters
+    var focused: FocusState<Bool>.Binding
     @State private var collapsed: Set<UUID> = []
     /// Each account's All Projects group, open or shut, kept across launches as Mail's sidebar keeps its folders.
     /// An account not toggled this launch reads its saved state; the dictionary is there so a toggle redraws.
@@ -412,11 +413,54 @@ struct SidebarView: View {
     @State private var accountDrop: AccountDrop.Target?
     @State private var dropFrames = DropFrames()
 
+    /// The selection must name a row the list actually contains, even with its account or project group closed.
+    private var currentRow: ListFilters? {
+        let state = filters.account.flatMap(session.state)
+        if let id = filters.account {
+            guard state != nil, !collapsed.contains(id) else { return nil }
+        } else if session.states.count < 2 {
+            return nil
+        }
+        if let preset = session.preset(matching: filters) { return preset.filters }
+        guard let state, let key = filters.project, state.projects.contains(where: { $0.key == key }),
+            state.starred.contains(key) || projectsExpanded(state.id)
+        else { return nil }
+        var row = ListFilters()
+        row.account = state.id
+        row.project = key
+        return row
+    }
+
     var body: some View {
+        let current = currentRow
+        let target = current ?? filters
+        ScrollViewReader { proxy in
+            sidebar(current)
+                .focused(focused)
+                // Offscreen rows may not have supplied their tags yet. Reveal the row after the list updates,
+                // and again on keyboard entry if the user has scrolled away from it.
+                .onChange(of: current, initial: true) {
+                    DispatchQueue.main.async { proxy.scrollTo(target) }
+                }
+                .onChange(of: focused.wrappedValue) {
+                    if focused.wrappedValue { proxy.scrollTo(target) }
+                }
+        }
+    }
+
+    private func sidebar(_ current: ListFilters?) -> some View {
         let selection = Binding<ListFilters?>(
-            get: { session.preset(matching: filters)?.filters ?? filters }, set: { if let f = $0 { filters = f } })
+            get: { current ?? filters }, set: { if let f = $0 { filters = f } })
         let _ = LaunchProbe.tick("sidebar.body")
-        List(selection: selection) {
+        return List(selection: selection) {
+            // An unsaved query gets a temporary row. Moving focus alone never replaces the query.
+            if current == nil {
+                tinted(
+                    session.title(for: filters), symbol: "line.3.horizontal.decrease.circle",
+                    color: filters.account.flatMap(session.state)?.color
+                )
+                .tag(filters).id(filters)
+            }
             if session.states.count > 1 {
                 Section("All Accounts") {
                     ForEach(session.presets(account: nil)) { presetRow($0, color: nil) }
@@ -661,15 +705,17 @@ struct SidebarView: View {
         .help("Try to reconnect now. Conductor also retries on its own every 20 seconds.")
     }
 
+    private func projectsExpanded(_ id: UUID) -> Bool {
+        expandedAllProjects[id] ?? UserDefaults.standard.bool(forKey: "allProjectsExpanded.\(id)")
+    }
+
     @ViewBuilder
     private func accountContent(_ st: AccountState) -> some View {
         ForEach(session.presets(account: st)) { presetRow($0, color: st.color) }
         ForEach(st.starredProjects) { projectRow($0, st) }
         DisclosureGroup(
             isExpanded: Binding(
-                get: {
-                    expandedAllProjects[st.id] ?? UserDefaults.standard.bool(forKey: "allProjectsExpanded.\(st.id)")
-                },
+                get: { projectsExpanded(st.id) },
                 set: {
                     expandedAllProjects[st.id] = $0
                     UserDefaults.standard.set($0, forKey: "allProjectsExpanded.\(st.id)")
@@ -685,7 +731,7 @@ struct SidebarView: View {
 
     private func presetRow(_ p: Preset, color: Color?) -> some View {
         tinted(p.name, symbol: p.symbol, color: color)
-            .tag(p.filters)
+            .tag(p.filters).id(p.filters)
             .contextMenu {
                 if p.custom {
                     Button("Rename…", systemImage: "pencil") {
@@ -756,7 +802,7 @@ struct SidebarView: View {
                 .frame(width: 18, height: 18)
                 .clipShape(.rect(cornerRadius: 4))
         }
-        .tag(row)
+        .tag(row).id(row)
         .contextMenu {
             Button("Open Board", systemImage: "rectangle.split.3x1") {
                 openWindow(id: "board", value: BoardTarget(accountID: st.id, projectKey: p.key))
