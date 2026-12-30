@@ -1,5 +1,14 @@
 import AppKit
 
+extension Account {
+    /// A queued write needs the stable owner for the next launch and this sign-in's lifetime for cancellation.
+    struct WriteOwner {
+        let id: UUID
+        let access: CacheAccess
+    }
+    var writeOwner: WriteOwner { WriteOwner(id: id, access: cacheAccess) }
+}
+
 /// Every write from the action that made it to Jira's answer, its turn in the queue and a wait for the rate limiter
 /// included, whatever the account. Quit waits for them: it left those still queued unsent, without a word.
 @MainActor final class OutgoingWrites {
@@ -7,7 +16,7 @@ import AppKit
 
     private struct Write {
         let names: [String]
-        let access: Account.CacheAccess?
+        let owner: Account.WriteOwner?
         var cancel: () -> Void = {}
     }
     private var running: [Int: Write] = [:]
@@ -22,19 +31,19 @@ import AppKit
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     /// `names`: the issues written to, as the next launch names them if it comes to that. `end` it with the id.
-    func begin(_ names: [String], access: Account.CacheAccess? = nil) -> Int {
+    func begin(_ names: [String], owner: Account.WriteOwner?) -> Int {
         sequence += 1
-        running[sequence] = Write(names: names, access: access)
+        running[sequence] = Write(names: names, owner: owner)
         return sequence
     }
 
     func end(_ id: Int) { running[id] = nil }
 
     func track<T: Sendable>(
-        _ names: [String], access: Account.CacheAccess? = nil,
+        _ names: [String], owner: Account.WriteOwner? = nil,
         _ op: @escaping @MainActor () async -> T
     ) -> Task<T, Never> {
-        let id = begin(names, access: access)
+        let id = begin(names, owner: owner)
         let task = Task {
             defer { end(id) }
             return await op()
@@ -43,12 +52,12 @@ import AppKit
         return task
     }
 
-    func refused(_ names: [String], access: Account.CacheAccess? = nil) {
-        if quitting { refusals.append(Write(names: names, access: access)) }
+    func refused(_ names: [String], owner: Account.WriteOwner?) {
+        if quitting { refusals.append(Write(names: names, owner: owner)) }
     }
 
     func cancel(_ access: Account.CacheAccess) {
-        for (id, write) in running where write.access === access {
+        for (id, write) in running where write.owner?.access === access {
             write.cancel()
             running[id] = nil
         }
@@ -94,19 +103,52 @@ import AppKit
         while !running.isEmpty, .now < end { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
-    private func note() {
-        var names: [String] = []
-        for write in refusals + running.sorted(by: { $0.key < $1.key }).map(\.value)
-        where write.access?.isRemoved != true {
-            for name in write.names where !name.isEmpty && !names.contains(name) { names.append(name) }
-        }
-        if names.isEmpty { defaults.removeObject(forKey: Self.key) } else { defaults.set(names, forKey: Self.key) }
+    private struct Unsent: Codable, Hashable {
+        let accountID: UUID
+        let name: String
     }
 
-    /// What the last quit left unsent, once: nil when it left nothing.
+    private static func save(_ entries: [Unsent], defaults: UserDefaults) {
+        if entries.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else {
+            defaults.set(try? JSONEncoder().encode(entries), forKey: key)
+        }
+    }
+
+    /// The old array of display names cannot be attributed to an account.
+    private static func load(_ defaults: UserDefaults) -> [Unsent] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([Unsent].self, from: data)) ?? []
+    }
+
+    static func keepUnsent(for accounts: Set<UUID>, defaults: UserDefaults) {
+        guard defaults.object(forKey: key) != nil else { return }
+        let entries = load(defaults)
+        let kept = entries.filter { accounts.contains($0.accountID) }
+        if kept.isEmpty || kept.count != entries.count { save(kept, defaults: defaults) }
+    }
+
+    private func note() {
+        var entries: [Unsent] = []
+        var seen = Set<Unsent>()
+        for write in refusals + running.sorted(by: { $0.key < $1.key }).map(\.value) {
+            guard let owner = write.owner, !owner.access.isRemoved else { continue }
+            for name in write.names where !name.isEmpty {
+                let entry = Unsent(accountID: owner.id, name: name)
+                if seen.insert(entry).inserted { entries.append(entry) }
+            }
+        }
+        Self.save(entries, defaults: defaults)
+    }
+
+    /// What the last quit left unsent, once. Combine identical display names only after filtering by owner.
     func takeUnsent() -> String? {
-        guard let names = defaults.stringArray(forKey: Self.key), !names.isEmpty else { return nil }
+        let entries = Self.load(defaults)
+        guard !entries.isEmpty else { return nil }
         defaults.removeObject(forKey: Self.key)
+        var seen = Set<String>()
+        let names = entries.map(\.name).filter { seen.insert($0).inserted }
         let shown = names.count > 10 ? names.prefix(10) + ["…"] : names[...]
         return String(
             localized:

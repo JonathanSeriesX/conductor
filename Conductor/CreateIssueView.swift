@@ -599,7 +599,7 @@ struct CreateIssueView: View {
         addLabel()
         m.isWorking = true
         m.error = nil
-        let id = OutgoingWrites.shared.begin([String(localized: "New Issue")], access: c.account.cacheAccess)
+        let id = OutgoingWrites.shared.begin([String(localized: "New Issue")], owner: c.account.writeOwner)
         Task {
             defer {
                 m.isWorking = false
@@ -618,7 +618,7 @@ struct CreateIssueView: View {
                 dismiss()
                 IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
             } catch {
-                OutgoingWrites.shared.refused([String(localized: "New Issue")], access: c.account.cacheAccess)
+                OutgoingWrites.shared.refused([String(localized: "New Issue")], owner: c.account.writeOwner)
                 m.error = error.localizedDescription
             }
         }

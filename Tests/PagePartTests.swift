@@ -344,11 +344,12 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(state.writes.hasEdits(target.key))
         w.close()
         XCTAssertTrue(PartsStub.writes.withLock { $0.isEmpty })
+        let front = showReportWindow()
+        defer { front.close() }
         release.finish()
-        for _ in 0..<40 where !NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
+        for _ in 0..<40 where front.attachedSheet == nil {
             try await Task.sleep(for: .milliseconds(50))
         }
-        let front = try XCTUnwrap(NSApp.windows.first { $0.attachedSheet != nil })
         front.endSheet(try XCTUnwrap(front.attachedSheet))
         XCTAssertFalse(w.isVisible)
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(text) } })
@@ -564,18 +565,68 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         return now
     }
 
+    private func record(_ n: Int) -> String {
+        #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"Issue \#(n)","created":"2026-10-0\#(n)T09:56:55.551+0300","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"assignee":{"accountId":"me","displayName":"Me"}}}"#
+    }
+    private func issueWithSubtasks() throws -> Issue {
+        try decode(
+            #"{"id":"1","key":"QA-1","fields":{"summary":"Title","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0},"subtasks":[\#(record(2)),\#(record(3))]}}"#
+        )
+    }
+
+    func testReusedPageShowsEachLoginsOwnFoldsAndSubtaskOrder() async throws {
+        let other = AccountState(account: Account(site: state.account.site, email: UUID().uuidString, token: "fixture"))
+        other.colorName = state.colorName
+        other.me = state.me
+        session.attach(other)
+        let defaults = UserDefaults.standard
+        defer {
+            defaults.removeObject(forKey: Folds.key(other.id))
+            defaults.removeObject(forKey: ChildSorts.key(other.id))
+        }
+        Folds.save(["QA-1|comments"], for: other.id)
+        let order = ListFilters.Sort(field: .created, descending: true)
+        defaults.set(try JSONEncoder().encode(["QA-1": order]), forKey: ChildSorts.key(other.id))
+        let issue = try issueWithSubtasks()
+        func preview(_ account: AccountState) -> some View {
+            let item = IssueTarget(accountID: account.id, key: issue.key)
+            let store = IssueDetailStore(
+                seed: PageSeed(
+                    target: item, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: [])
+            )
+            store.paused = true
+            return IssueDetailView(target: item, writes: account.writes, open: { _ in }, embedded: true, store: store)
+                .environment(session).environment(\.jira, account).frame(width: 610, height: 1100)
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 610, height: 1100), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: preview(state))
+        window.contentView = host
+        try await Task.sleep(for: .milliseconds(150))
+        let before = try picture(window)
+        host.rootView = preview(other)
+        try await Task.sleep(for: .milliseconds(350))
+        let switched = try picture(window)
+        XCTAssertNotEqual(switched, before)
+        host.rootView = preview(state)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(try picture(window), before)
+        window.contentView = NSHostingView(rootView: preview(other))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(try picture(window), switched)
+    }
+
     /// What comes beside the issue: the order its subtasks and children are given in a menu, which the page holds, and
     /// their records, which can arrive after it.
     func testAnOrderAndRecordsThatComeLaterAreDrawn() async throws {
-        let sorts = UserDefaults.standard.data(forKey: "childSorts")
-        defer { UserDefaults.standard.set(sorts, forKey: "childSorts") }
-        UserDefaults.standard.removeObject(forKey: "childSorts")
-        func record(_ n: Int) -> String {
-            #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"Issue \#(n)","created":"2026-10-0\#(n)T09:56:55.551+0300","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"assignee":{"accountId":"me","displayName":"Me"}}}"#
-        }
-        let issue: Issue = try decode(
-            #"{"id":"1","key":"QA-1","fields":{"summary":"Title","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0},"subtasks":[\#(record(2)),\#(record(3))]}}"#
-        )
+        let sortKey = ChildSorts.key(target.accountID)
+        let sorts = UserDefaults.standard.data(forKey: sortKey)
+        defer { UserDefaults.standard.set(sorts, forKey: sortKey) }
+        UserDefaults.standard.removeObject(forKey: sortKey)
+        let issue = try issueWithSubtasks()
         let store = IssueDetailStore(
             seed: PageSeed(
                 target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
@@ -584,13 +635,13 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(200))
         var before = try picture(live)
         let newestFirst = ListFilters.Sort(field: .created, descending: true)
-        UserDefaults.standard.set(try JSONEncoder().encode(["QA-1": newestFirst]), forKey: "childSorts")
+        UserDefaults.standard.set(try JSONEncoder().encode(["QA-1": newestFirst]), forKey: sortKey)
         before = try await assertDrawn("the order", on: live, of: store, since: before)
         store.related = ["QA-2": try decode(record(2)), "QA-3": try decode(record(3))]
         before = try await assertDrawn("the subtasks' records", on: live, of: store, since: before)
         store.children = [try decode(record(4)), try decode(record(5))]
         before = try await assertDrawn("the children", on: live, of: store, since: before)
-        UserDefaults.standard.removeObject(forKey: "childSorts")
+        UserDefaults.standard.removeObject(forKey: sortKey)
         _ = try await assertDrawn("the standard order", on: live, of: store, since: before)
         live.contentView = nil
     }

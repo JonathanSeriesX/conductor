@@ -6,6 +6,7 @@ import XCTest
 
 /// Quit with writes still on their way: it left those queued behind one another unsent, without a word.
 final class QuitTests: XCTestCase {
+    private let owner = Account(site: URL(string: "https://qa.invalid")!, email: "tester", token: "").writeOwner
     private let suite = "QuitTests.\(UUID().uuidString)"
     private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
     override func tearDown() { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -20,7 +21,7 @@ final class QuitTests: XCTestCase {
     @MainActor func testWithNothingOnItsWayTheAppGoesAtOnce() async {
         let out = OutgoingWrites(defaults: defaults)
         XCTAssertTrue(out.mayQuit { XCTFail("a reply nobody waits for") })
-        await IssueWrites(outgoing: out).enqueue(["QA-1"]) {}.value
+        await IssueWrites(outgoing: out, owner: owner).enqueue(["QA-1"]) {}.value
         try? await Task.sleep(for: .milliseconds(20))
         XCTAssertTrue(out.mayQuit { XCTFail("a reply nobody waits for") })
         XCTAssertFalse(out.quitting)
@@ -31,7 +32,8 @@ final class QuitTests: XCTestCase {
     /// follows an answer (a sent comment's draft cleared) is done as well, or the box offers it again at the launch.
     @MainActor func testQuitWaitsForQueuedWritesOfEveryAccountAndWhatFollowsThem() async {
         let out = OutgoingWrites(defaults: defaults)
-        let (one, two) = (IssueWrites(outgoing: out), IssueWrites(outgoing: out))
+        let other = Account(site: URL(string: "https://qa.invalid")!, email: "other", token: "").writeOwner
+        let (one, two) = (IssueWrites(outgoing: out, owner: owner), IssueWrites(outgoing: out, owner: other))
         let log = Log()
         func write(_ name: String, _ queue: IssueWrites, _ key: String) -> Task<Void, Never> {
             queue.enqueue([key]) {
@@ -57,7 +59,7 @@ final class QuitTests: XCTestCase {
     /// their text finds its draft, and the next launch names the issues, once.
     @MainActor func testPastTheLimitTheRestIsNamedAtTheNextLaunch() async {
         let out = OutgoingWrites(defaults: defaults)
-        let writes = IssueWrites(outgoing: out)
+        let writes = IssueWrites(outgoing: out, owner: owner)
         let failed = Log()
         for key in ["QA-1", "QA-1", "QA-2"] {
             _ = writes.enqueue([key]) {
@@ -82,11 +84,11 @@ final class QuitTests: XCTestCase {
     /// does not keep the app.
     @MainActor func testTheNoteIsWrittenAtOnceAndNothingHoldsTheAppForLong() async {
         let out = OutgoingWrites(defaults: defaults)
-        let id = out.begin(["QA-9"])
+        let id = out.begin(["QA-9"], owner: owner)
         XCTAssertFalse(out.mayQuit(within: .milliseconds(50)) {})
-        XCTAssertEqual(defaults.stringArray(forKey: "unsentWrites"), ["QA-9"])
+        XCTAssertTrue(out.takeUnsent()?.contains("QA-9") == true)
         out.end(id)
-        _ = out.begin(["QA-9"])
+        _ = out.begin(["QA-9"], owner: owner)
         let took = await quit(out, within: .milliseconds(50))
         XCTAssertLessThan(took, .seconds(2))
     }
@@ -95,7 +97,7 @@ final class QuitTests: XCTestCase {
     /// timer lets the app go. The note stays for the next launch.
     @MainActor func testAQuitThatStopsTheMainQueueStillEnds() async {
         let out = OutgoingWrites(defaults: defaults)
-        _ = out.track(["QA-5"]) { try? await Task.sleep(for: .milliseconds(10)) }
+        _ = out.track(["QA-5"], owner: owner) { try? await Task.sleep(for: .milliseconds(10)) }
         await withCheckedContinuation { c in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -104,7 +106,7 @@ final class QuitTests: XCTestCase {
                     let end = Date.now + 5
                     while !gone, Date.now < end { RunLoop.main.run(mode: .modalPanel, before: .now + 0.1) }
                     XCTAssertTrue(gone)
-                    XCTAssertEqual(self.defaults.stringArray(forKey: "unsentWrites"), ["QA-5"])
+                    XCTAssertTrue(out.takeUnsent()?.contains("QA-5") == true)
                 }
                 c.resume()
             }
@@ -114,10 +116,10 @@ final class QuitTests: XCTestCase {
     /// Its alert would go with the app: named at the next launch. Refused in an app that stays, the alert says it.
     @MainActor func testAWriteRefusedDuringTheQuitIsNamedToo() async {
         let out = OutgoingWrites(defaults: defaults)
-        out.refused(["QA-7"])
-        _ = out.track(["QA-8"]) {
+        out.refused(["QA-7"], owner: owner)
+        _ = out.track(["QA-8"], owner: owner) {
             try? await Task.sleep(for: .milliseconds(50))
-            out.refused(["QA-8"])
+            out.refused(["QA-8"], owner: self.owner)
         }
         _ = await quit(out)
         let said = out.takeUnsent() ?? ""

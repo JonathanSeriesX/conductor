@@ -1134,19 +1134,20 @@ struct Disclosure: View {
     }
 }
 
-/// Which cards and groups are folded, per issue ("CON-12|comments"), kept on this Mac across launches.
+/// Cards and work-log groups folded on this Mac, by account and issue ("QA-14|comments").
 enum Folds {
-    private static let key = "foldedSections"
-    static func load() -> Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
-    static func save(_ folded: Set<String>) {
-        // ponytail: an unbounded list in defaults; 1000 folded sections is a few tens of kilobytes.
-        UserDefaults.standard.set(Array(folded.prefix(1000)), forKey: key)
+    static func key(_ account: UUID) -> String { "foldedSections.\(account)" }
+    static func load(_ account: UUID, defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: key(account)) ?? [])
+    }
+    static func save(_ folded: Set<String>, for account: UUID, defaults: UserDefaults = .standard) {
+        defaults.set(Array(folded.prefix(1000)), forKey: key(account))
     }
 }
 
-/// The orders of issues' subtasks or children that someone changed from Status, yet to do first, by issue key: JSON
-/// in the "childSorts" default, which every window reads through @AppStorage, so a change in one never undoes another's.
+/// Nonstandard subtask and child orders, by issue key. Windows for the same account share one @AppStorage value.
 enum ChildSorts {
+    static func key(_ account: UUID) -> String { "childSorts.\(account)" }
     static let standard = ListFilters.Sort(field: .status, descending: false)
     static func decode(_ data: Data) -> [String: ListFilters.Sort] {
         (try? JSONDecoder().decode([String: ListFilters.Sort].self, from: data)) ?? [:]

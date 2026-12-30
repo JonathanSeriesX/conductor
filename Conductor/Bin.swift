@@ -159,8 +159,8 @@ final class Bin {
     /// place if Jira refuses it.
     func restore(_ item: BinItem, session: Session) -> Task<Void, any Error> {
         restoring.insert(item.id)
-        let access = item.accountID.flatMap(session.state)?.account.cacheAccess
-        let id = OutgoingWrites.shared.begin([item.key], access: access)
+        let owner = item.accountID.flatMap(session.state)?.account.writeOwner
+        let id = OutgoingWrites.shared.begin([item.key], owner: owner)
         return Task {
             defer {
                 restoring.remove(item.id)
@@ -169,7 +169,7 @@ final class Bin {
             // Sign-out may have removed the item or narrowed a shared preset before this task ran.
             guard let current = items.first(where: { $0.id == item.id }) else { return }
             do { try await send(current, session: session) } catch {
-                OutgoingWrites.shared.refused([item.key], access: access)
+                OutgoingWrites.shared.refused([item.key], owner: owner)
                 throw error
             }
         }

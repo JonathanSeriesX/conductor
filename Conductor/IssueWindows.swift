@@ -218,7 +218,7 @@ import SwiftUI
         let folds: Set<String>
     }
     private func made(_ seed: PageSeed) -> Made {
-        Made(seed: seed, draft: Drafts.shared[seed.target], folds: Folds.load())
+        Made(seed: seed, draft: Drafts.shared[seed.target], folds: Folds.load(seed.target.accountID))
     }
     /// What the closed window's page was laid out from ahead of its opening (see `IssueWindows.prepare`).
     private var prepared: Made?

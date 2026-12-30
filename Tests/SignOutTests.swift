@@ -355,22 +355,106 @@ import XCTest
         XCTAssertEqual(cancelled, [true, true, false])
     }
 
+    func testSameIssuePreferencesSurviveRelaunchAndSignOutOnSharedAndSeparateSites() throws {
+        for sameSite in [true, false] {
+            let defaults = preferences()
+            let a = account()
+            let b = account("second", site: sameSite ? a.site : nil)
+            let first = ListFilters.Sort(field: .created, descending: true)
+            let second = ListFilters.Sort(field: .created, descending: false)
+            func order(_ user: Account) -> ListFilters.Sort? {
+                ChildSorts.decode(defaults.data(forKey: ChildSorts.key(user.id)) ?? Data())["QA-14"]
+            }
+            Folds.save(["QA-14|comments"], for: a.id, defaults: defaults)
+            Folds.save(["QA-14|links"], for: b.id, defaults: defaults)
+            defaults.set(try JSONEncoder().encode(["QA-14": first]), forKey: ChildSorts.key(a.id))
+            defaults.set(try JSONEncoder().encode(["QA-14": second]), forKey: ChildSorts.key(b.id))
+            let session = Session(accounts: [a, b], defaults: defaults)
+            XCTAssertFalse(session.remove(a) { _ in false })
+            XCTAssertEqual(Folds.load(a.id, defaults: defaults), ["QA-14|comments"])
+            XCTAssertEqual(Folds.load(b.id, defaults: defaults), ["QA-14|links"])
+            XCTAssertEqual(order(a), first)
+            XCTAssertEqual(order(b), second)
+
+            XCTAssertTrue(session.remove(a) { $0 == [b] })
+            let next = Session(accounts: session.accounts, defaults: defaults)
+            XCTAssertEqual(next.accounts, [b])
+            XCTAssertNil(defaults.object(forKey: Folds.key(a.id)))
+            XCTAssertNil(defaults.object(forKey: ChildSorts.key(a.id)))
+            XCTAssertEqual(Folds.load(b.id, defaults: defaults), ["QA-14|links"])
+            XCTAssertEqual(order(b), second)
+        }
+    }
+
+    func testLegacyIssueKeysAreNeverAssignedToTheNextAccount() throws {
+        let defaults = preferences()
+        defaults.set(["QA-14|comments"], forKey: "foldedSections")
+        defaults.set(try JSONEncoder().encode(["QA-14": ChildSorts.standard]), forKey: "childSorts")
+        defaults.set(["QA-14"], forKey: "unsentWrites")
+        let user = account()
+        _ = Session(accounts: [user], defaults: defaults)
+        for key in ["foldedSections", "childSorts", "unsentWrites"] {
+            XCTAssertNil(defaults.object(forKey: key))
+        }
+        XCTAssertTrue(Folds.load(user.id, defaults: defaults).isEmpty)
+        XCTAssertNil(defaults.object(forKey: ChildSorts.key(user.id)))
+        XCTAssertNil(OutgoingWrites(defaults: defaults).takeUnsent())
+    }
+
+    func testSignOutDuringQuitKeepsOtherAccountsWarningEvenForTheSameKey() async {
+        for sameSite in [true, false] {
+            let defaults = preferences()
+            let a = account()
+            let b = account("second", site: sameSite ? a.site : nil)
+            let session = Session(accounts: [a, b], defaults: defaults)
+            let writes = OutgoingWrites(defaults: defaults)
+            let first = writes.begin(["QA-14", "QA-15"], owner: a.writeOwner)
+            let second = writes.begin(["QA-14", "QA-16"], owner: b.writeOwner)
+            await withCheckedContinuation { done in
+                XCTAssertFalse(writes.mayQuit { done.resume() })
+                let saved = defaults.data(forKey: "unsentWrites")
+                XCTAssertNotNil(saved)
+                XCTAssertFalse(session.remove(a) { _ in false })
+                XCTAssertEqual(defaults.data(forKey: "unsentWrites"), saved)
+                XCTAssertTrue(session.remove(a) { $0 == [b] })
+                // The system can terminate the app before the quit callback runs.
+                let immediate = OutgoingWrites(defaults: defaults).takeUnsent() ?? ""
+                XCTAssertTrue(immediate.contains("QA-14, QA-16"), immediate)
+                XCTAssertFalse(immediate.contains("QA-15"))
+                writes.refused(["QA-15"], owner: a.writeOwner)
+                writes.refused(["QA-14", "QA-16"], owner: b.writeOwner)
+                writes.end(first)
+                writes.end(second)
+            }
+            _ = Session(accounts: [b], defaults: defaults)
+            let next = OutgoingWrites(defaults: defaults)
+            let message = next.takeUnsent() ?? ""
+            XCTAssertTrue(message.contains("QA-14, QA-16"), message)
+            XCTAssertFalse(message.contains("QA-15"))
+            XCTAssertNil(next.takeUnsent())
+        }
+    }
+
     func testQuitDoesNotRecreateSignedOutIssueNames() async {
         let defaults = preferences()
         let writes = OutgoingWrites(defaults: defaults)
         let user = account()
         let other = account("second", site: user.site)
-        let first = writes.begin(["QA-14"], access: user.cacheAccess)
-        let second = writes.begin(["QA-15"], access: other.cacheAccess)
+        let first = writes.begin(["QA-14"], owner: user.writeOwner)
+        let second = writes.begin(["QA-15"], owner: other.writeOwner)
         DiskCache.remove(user)
         await withCheckedContinuation { done in
             XCTAssertFalse(writes.mayQuit(within: .zero) { done.resume() })
-            XCTAssertEqual(defaults.stringArray(forKey: "unsentWrites"), ["QA-15"])
-            writes.refused(["QA-14"], access: user.cacheAccess)
-            writes.refused(["QA-15"], access: other.cacheAccess)
+            let warning = writes.takeUnsent() ?? ""
+            XCTAssertTrue(warning.contains("QA-15"))
+            XCTAssertFalse(warning.contains("QA-14"))
+            writes.refused(["QA-14"], owner: user.writeOwner)
+            writes.refused(["QA-15"], owner: other.writeOwner)
             writes.end(first)
             writes.end(second)
         }
-        XCTAssertEqual(defaults.stringArray(forKey: "unsentWrites"), ["QA-15"])
+        let warning = writes.takeUnsent() ?? ""
+        XCTAssertTrue(warning.contains("QA-15"))
+        XCTAssertFalse(warning.contains("QA-14"))
     }
 }

@@ -61,7 +61,7 @@ extension ListFilters {
         let before = keys.compactMap { tails[$0]?.task }
         sequence += 1
         let id = sequence
-        let task = outgoing.track(keys, access: access) { [self] in
+        let task = outgoing.track(keys, owner: owner) { [self] in
             for earlier in before { await earlier.value }
             let result = await op()
             for key in keys where tails[key]?.id == id { tails[key] = nil }
@@ -77,12 +77,12 @@ extension ListFilters {
     typealias Patch = (inout Issue) -> Void
     private let settled: (String, Patch) -> Void
     private let outgoing: OutgoingWrites
-    private let access: Account.CacheAccess?
+    private let owner: Account.WriteOwner?
     init(
-        outgoing: OutgoingWrites = .shared, access: Account.CacheAccess? = nil,
+        outgoing: OutgoingWrites = .shared, owner: Account.WriteOwner? = nil,
         settled: @escaping (String, Patch) -> Void = { _, _ in }
     ) {
-        self.access = access
+        self.owner = owner
         (self.outgoing, self.settled) = (outgoing, settled)
     }
 
@@ -544,7 +544,7 @@ final class AccountState: Identifiable {
     init(account: Account, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         id = account.id
-        writes = IssueWrites(access: account.cacheAccess) {
+        writes = IssueWrites(owner: account.writeOwner) {
             [id = account.id, access = account.cacheAccess] key, confirmed in
             guard !access.isRemoved else { return }
             IssueDetailStore.patchRecent(IssueTarget(accountID: id, key: key), confirmed)
@@ -1053,11 +1053,19 @@ final class Session {
                 // Not beside a restored issue window: made at once, the spare one held up its page by some 70 ms.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     IssueWindows.keepSpare()
-                    if let unsent = OutgoingWrites.shared.takeUnsent() { IssueWindows.report(unsent) }
+                    Self.reportUnsent()
                 }
             }
         }
         LaunchProbe.once("session.ready")
+    }
+
+    /// Only after we know which accounts are still signed in. Tests share the installed app's defaults.
+    private static func reportUnsent() {
+        guard !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+            !OutgoingWrites.shared.quitting, let message = OutgoingWrites.shared.takeUnsent()
+        else { return }
+        IssueWindows.report(message)
     }
 
     /// The Keychain's accounts as `prepare` read them, for `init`.
@@ -1138,6 +1146,10 @@ final class Session {
                 || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
         {
             restoreSearches()
+            // These old issue keys have no owner. Never copy them to whichever account opens the page first.
+            defaults.removeObject(forKey: "foldedSections")
+            defaults.removeObject(forKey: "childSorts")
+            OutgoingWrites.keepUnsent(for: Set(accounts.map(\.id)), defaults: defaults)
         }
         Self.preparing.wait()
         let ready = Self.prepared.withLock { p in
@@ -1191,6 +1203,7 @@ final class Session {
                 DiskCache.migrateLegacyFolders(for: accounts)
                 DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
                 adopt(accounts)
+                Self.reportUnsent()
             }
         }
         let pending = connecting.map { st in
@@ -1434,10 +1447,9 @@ final class Session {
         {
             defaults.removeObject(forKey: "lastList")
         }
-        // Older per-issue preferences have keys but no account or site.
-        defaults.removeObject(forKey: "unsentWrites")
-        defaults.removeObject(forKey: "foldedSections")
-        defaults.removeObject(forKey: "childSorts")
+        defaults.removeObject(forKey: Folds.key(id))
+        defaults.removeObject(forKey: ChildSorts.key(id))
+        OutgoingWrites.keepUnsent(for: Set(stored.map(\.id)), defaults: defaults)
     }
 
     /// A host no account uses (one removed or given a new site, or a site that failed to sign in): its Spotlight

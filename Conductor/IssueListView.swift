@@ -1726,7 +1726,7 @@ struct IssueListView: View {
         store.begin(rows.map(\.target))
         _ = state.writes.enqueue(rows.map(\.issue.key)) {
             do { try await op() } catch {
-                OutgoingWrites.shared.refused(rows.map(\.issue.key), access: state.account.cacheAccess)
+                OutgoingWrites.shared.refused(rows.map(\.issue.key), owner: state.account.writeOwner)
                 store.error = error.localizedDescription
             }
             for row in rows {

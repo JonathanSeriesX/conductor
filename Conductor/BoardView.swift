@@ -392,7 +392,7 @@ final class BoardStore {
                     state.writes.committed(key, id: issue.id)
                     landed[key] = confirmed
                 } catch {
-                    OutgoingWrites.shared.refused([key], access: state.account.cacheAccess)
+                    OutgoingWrites.shared.refused([key], owner: state.account.writeOwner)
                     if !error.isCancelled { self.error = error.localizedDescription }
                 }
             }
@@ -433,7 +433,7 @@ final class BoardStore {
                 ranked = .now
             } catch {
                 issues = Self.order(issues, as: old)
-                OutgoingWrites.shared.refused([key], access: state.account.cacheAccess)
+                OutgoingWrites.shared.refused([key], owner: state.account.writeOwner)
                 if !error.isCancelled { self.error = error.localizedDescription }
             }
             ranking -= 1
@@ -780,7 +780,7 @@ struct BoardView: View {
         guard let state else { return }
         _ = state.writes.enqueue(keys) {
             do { try await op() } catch {
-                OutgoingWrites.shared.refused(keys, access: state.account.cacheAccess)
+                OutgoingWrites.shared.refused(keys, owner: state.account.writeOwner)
                 store.error = error.localizedDescription
             }
             for key in keys {

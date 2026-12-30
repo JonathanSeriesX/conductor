@@ -573,9 +573,9 @@ final class IssueDetailStore {
 
     /// Jira refused a write: said on the page, by the issue's key when it has moved on to another; its window closed
     /// meanwhile, on the window in front.
-    func refused(_ target: IssueTarget, _ error: any Error, access: Account.CacheAccess) {
-        guard !access.isRemoved else { return }
-        OutgoingWrites.shared.refused([target.key], access: access)
+    func refused(_ target: IssueTarget, _ error: any Error, owner: Account.WriteOwner) {
+        guard !owner.access.isRemoved else { return }
+        OutgoingWrites.shared.refused([target.key], owner: owner)
         let named = "\(target.key) — \(error.localizedDescription)"
         if paused {
             IssueWindows.report(named)
@@ -608,7 +608,7 @@ final class IssueDetailStore {
                 self.changed.insert(target)
                 ok = true
             } catch {
-                if !error.isCancelled { self.refused(target, error, access: client.account.cacheAccess) }
+                if !error.isCancelled { self.refused(target, error, owner: client.account.writeOwner) }
                 ok = false
             }
             finish(ok)
@@ -622,7 +622,7 @@ final class IssueDetailStore {
         }
         return ordered
             ? state.writes.enqueue([key], write)
-            : OutgoingWrites.shared.track([key], access: client.account.cacheAccess, write)
+            : OutgoingWrites.shared.track([key], owner: client.account.writeOwner, write)
     }
 }
 
@@ -667,7 +667,8 @@ private final class PageState {
     var showPriority = false
     var commentRequest = 0
     /// Folded cards and work-log groups, per issue, as this Mac remembers them.
-    var folded = Folds.load()
+    var folded: Set<String>
+    init(account: UUID) { folded = Folds.load(account) }
     /// Refresh Issue is loading: the Refresh button spins meanwhile.
     var refreshing = false
 
@@ -698,7 +699,7 @@ struct IssueDetailView: View {
     var forward = true
     @Environment(\.jira) private var jira
     @State private var presenting: IssueTarget
-    @State private var ui = PageState()
+    @State private var ui: PageState
     @State private var pageReveal = PageReveal()
     @State private var ownLoad = ""
     /// Its window's (see `IssueWindows`), else the page's own.
@@ -713,6 +714,7 @@ struct IssueDetailView: View {
     ) {
         self.target = target
         _presenting = State(initialValue: target)
+        _ui = State(initialValue: PageState(account: target.accountID))
         self.open = open
         self.back = back
         self.embedded = embedded
@@ -733,7 +735,8 @@ struct IssueDetailView: View {
         let current = embedded && presenting.accountID == target.accountID ? presenting : target
         IssuePage(
             target: current, open: open, back: back, embedded: embedded,
-            forward: forward, store: store, ui: ui, pageReveal: pageReveal, ownLoad: $ownLoad
+            forward: forward, store: store, ui: ui, pageReveal: pageReveal, ownLoad: $ownLoad,
+            childSorts: AppStorage(wrappedValue: Data(), ChildSorts.key(current.accountID))
         )
         .equatable()
         .onChange(of: target) { old, next in
@@ -808,19 +811,20 @@ private struct IssuePage: View, @MainActor Equatable {
             set: { on in
                 // From the disk, not this window's copy: another window may have folded a card since this one opened,
                 // and saving the copy undid that.
-                var now = Folds.load()
+                guard jira?.id == target.accountID, jira?.account.cacheAccess.isRemoved == false else { return }
+                var now = Folds.load(target.accountID)
                 if on { now.insert(id) } else { now.remove(id) }
                 withAnimation(.smooth(duration: 0.25)) { ui.folded = now }
-                Folds.save(now)
+                Folds.save(now, for: target.accountID)
             })
     }
     /// Subtasks' and children's orders changed from the standard one, per issue: see `ChildSorts`.
-    // ponytail: unbounded, as Folds; a thousand changed orders is a few tens of kilobytes.
-    @AppStorage("childSorts") private var childSorts = Data()
+    @AppStorage var childSorts: Data
     private var childSort: Binding<ListFilters.Sort> {
         Binding(
             get: { ChildSorts.decode(childSorts)[shownKey] ?? ChildSorts.standard },
             set: { s in
+                guard jira?.id == target.accountID, jira?.account.cacheAccess.isRemoved == false else { return }
                 var all = ChildSorts.decode(childSorts)
                 all[shownKey] = s == ChildSorts.standard ? nil : s
                 childSorts = (try? JSONEncoder().encode(all)) ?? Data()
@@ -865,8 +869,10 @@ private struct IssuePage: View, @MainActor Equatable {
                 if !ui.broughtBack.contains(.summary) { commitSummary(of: old.target) }
             } else {
                 pageReveal.open(at: nil)
-                ui.folded = Folds.load()
                 (ui.refreshing, ownLoad) = (false, "")
+            }
+            if old.store != new.store || old.target.accountID != new.target.accountID {
+                ui.folded = Folds.load(new.target.accountID)
             }
             ui.summarySession += 1
             ui.summaryDraft = nil
@@ -2612,7 +2618,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 if let undo = finish(false) { session.announce([old], change: undo) }
                 guard !state.account.cacheAccess.isRemoved else { return }
                 Drafts.shared.update(old) { $0.summary = draft }
-                if !error.isCancelled { store.refused(old, error, access: state.account.cacheAccess) }
+                if !error.isCancelled { store.refused(old, error, owner: state.account.writeOwner) }
             }
         }
     }
@@ -2861,7 +2867,7 @@ private struct IssuePage: View, @MainActor Equatable {
     /// For composers: the pasted image becomes an attachment, and the draft links to it.
     private func uploadPasted(_ data: Data, _ name: String) async throws -> URL {
         guard let jira else { throw CancellationError() }
-        let id = OutgoingWrites.shared.begin([key], access: jira.account.cacheAccess)
+        let id = OutgoingWrites.shared.begin([key], owner: jira.account.writeOwner)
         let uploaded: [Attachment]
         do {
             defer { OutgoingWrites.shared.end(id) }

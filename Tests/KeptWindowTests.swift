@@ -4,6 +4,15 @@ import XCTest
 
 @testable import Conductor
 
+/// A focused test run has no main window. Give a refusal after close a real window for its sheet.
+@MainActor func showReportWindow() -> NSWindow {
+    let front = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: .titled, backing: .buffered, defer: false)
+    front.isReleasedWhenClosed = false
+    front.makeKeyAndOrderFront(nil)
+    return front
+}
+
 /// Fails every request to refused.atlassian.net.
 private final class RefusedStub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "refused.atlassian.net" }
@@ -184,13 +193,14 @@ private struct Switched: View {
             throw URLError(.badServerResponse)
         }
         window.close()
+        let front = showReportWindow()
+        defer { front.close() }
         let ok = await write.value
         XCTAssertFalse(ok)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertFalse(window.isVisible)
         XCTAssertNil(window.attachedSheet)
         XCTAssertNil(store.error)
-        let front = try XCTUnwrap(NSApp.windows.first { $0.attachedSheet != nil }, "nobody was told")
         let sheet = try XCTUnwrap(front.attachedSheet)
         XCTAssertTrue(front.isVisible && front.alphaValue == 1)
         XCTAssertTrue(
