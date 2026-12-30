@@ -1045,7 +1045,11 @@ private struct IssuePage: View, @MainActor Equatable {
                                 // field and back at every line the two columns share.
                                 .accessibilityElement(children: .contain)
                                 .accessibilityLabel("Details")
+                                .accessibilitySortPriority(1)
                             }
+                            // Keep both columns in one SwiftUI container so VoiceOver follows the sort priorities.
+                            // The scroll view itself orders them by position, putting Details among the lower cards.
+                            .accessibilityElement(children: .contain)
                         }
                     }
                 }
@@ -1080,6 +1084,7 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Everything between the description and the comments.
     @ViewBuilder private var cards: some View {
         part(descriptionFocused) { $0.descriptionCard.pageTarget(PageTarget.description, in: $0.pageReveal) }
+            .accessibilitySortPriority(embedded ? 0 : 2)
         part { $0.attachmentsCard }
         part(childSorts) { $0.subtasksCard }
         part(childSorts) { $0.childrenCard }
