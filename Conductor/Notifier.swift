@@ -67,7 +67,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if setting != 0 { return max(1, setting) }
         guard account.oauth != nil else { return 3 }
         #if !APP_STORE
-            if background { return 1 }
+            if background { return 10 }
         #endif
         return 5
     }

@@ -116,7 +116,7 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
                 for setting in [0, 1, 3, 5, 10, 30] {
                     var minutes = a.oauth == nil ? 3 : 5
                     #if !APP_STORE
-                        if background, a.oauth != nil { minutes = 1 }
+                        if background, a.oauth != nil { minutes = 10 }
                     #endif
                     if setting != 0 { minutes = setting }
                     let due = started.addingTimeInterval(Double(minutes * 60))
