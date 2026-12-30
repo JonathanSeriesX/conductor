@@ -67,7 +67,7 @@ final class IssueDetailRaceTests: XCTestCase {
     @MainActor func testLaunchPagesAreIndependentAndCannotReplaceEditsOrRefillAfterOpening() throws {
         let host = "seed-\(UUID().uuidString.lowercased()).test"
         let account = Account(site: try XCTUnwrap(URL(string: "https://\(host)")), email: "e", token: "t")
-        let folder = URL.applicationSupportDirectory.appending(path: "Conductor/cache/\(host)|e")
+        let folder = DiskCache.folder(account)
         defer { _ = rmdir(folder.path) }
         let targets = (1...4).map { IssueTarget(accountID: account.id, key: "QA-\($0)") }
         let other = IssueTarget(accountID: UUID(), key: targets[0].key)

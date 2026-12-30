@@ -197,8 +197,7 @@ final class MoreFieldsTests: XCTestCase {
         defer {
             URLProtocol.unregisterClass(MoreFieldsStub.self)
             Spotlight.forget(host: "more.atlassian.net")
-            try? FileManager.default.removeItem(
-                at: URL.applicationSupportDirectory.appending(path: "Conductor/cache/more.atlassian.net|e@more.test"))
+            try? FileManager.default.removeItem(at: DiskCache.folder(account))
         }
         let state = AccountState(account: account)
         let seats = [MoreField(id: "customfield_1", name: "Seats", value: .number(7))]

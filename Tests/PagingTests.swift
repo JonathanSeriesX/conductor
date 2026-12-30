@@ -143,8 +143,7 @@ final class SyncStub: URLProtocol {
 final class ListSyncTests: XCTestCase {
     private let account = Account(site: URL(string: "https://sync.atlassian.net")!, email: "e", token: "t")
     private var folder: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Conductor/cache/sync.atlassian.net|e")
+        DiskCache.folder(account)
     }
     override func setUp() {
         URLProtocol.registerClass(SyncStub.self)

@@ -1084,6 +1084,7 @@ final class Session {
         let accounts = Keychain.load()
         launchAccounts = accounts
         if !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            DiskCache.migrateLegacyFolders(for: accounts)
             DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
         }
         let preview = IssueDetailStore.lastPreviewed
@@ -1187,6 +1188,8 @@ final class Session {
             let accounts = Keychain.load()
             if !Keychain.isUnavailable {
                 stored = accounts
+                DiskCache.migrateLegacyFolders(for: accounts)
+                DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
                 adopt(accounts)
             }
         }
@@ -1300,9 +1303,6 @@ final class Session {
         }
         let old = stored.first { $0.id == account.id }
         if let old { account.cacheAccess = old.cacheAccess }
-        if let old, old.site != account.site || old.email != account.email {
-            await DiskCache.drained()
-        }
         try Task.checkCancellation()
         guard accountChanges[account.id] == changes[account.id], replacing == nil || replacing == old,
             !stored.contains(where: { $0.id != account.id && $0.isTwin(of: account) })
@@ -1322,7 +1322,6 @@ final class Session {
         accountChanges[account.id] = UUID()
         Notifier.shared.reset(account.id, signedInAt: Date())
         connecting.removeAll { $0.id == account.id }
-        DiskCache.move(previous, to: account)
         st.accept(checked, account: account)
         if let host = previous.site.host() { forget(host: host) }
         attach(st)

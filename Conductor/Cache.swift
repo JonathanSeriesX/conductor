@@ -19,8 +19,33 @@ enum DiskCache {
         return root
     }()
 
-    private static func folder(_ account: Account) -> URL {
-        root.appending(path: safe("\(account.site.host() ?? "site")|\(account.email)"), directoryHint: .isDirectory)
+    static func folder(_ account: Account, in directory: URL = root) -> URL {
+        directory.appending(path: account.id.uuidString, directoryHint: .isDirectory)
+    }
+
+    /// The old host|login names replaced punctuation with underscores. Even a lone remaining login
+    /// cannot safely claim one of those folders. Rebuild ambiguous copies from Jira.
+    static func migrateLegacyFolders(for accounts: [Account], in directory: URL = root) {
+        queue.sync {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])
+            else { return }
+            let owners = Dictionary(grouping: accounts) { safe("\($0.site.host() ?? "site")|\($0.email)") }
+            for file in files {
+                let name = file.lastPathComponent
+                guard name.contains("|") || (name.count == 20 && name.allSatisfy(\.isHexDigit)),
+                    (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                else { continue }
+                if !name.contains("_"), let matches = owners[name], matches.count == 1 {
+                    let destination = folder(matches[0], in: directory)
+                    if !fm.fileExists(atPath: destination.path) {
+                        try? fm.moveItem(at: file, to: destination)
+                        continue
+                    }
+                }
+                discard(file, in: directory)
+            }
+        }
     }
 
     private static func file(_ account: Account, _ name: String) -> URL {
@@ -47,27 +72,14 @@ enum DiskCache {
         }
     }
 
-    private static func discard(_ dir: URL) {
+    private static func discard(_ dir: URL, in directory: URL = root) {
         let fm = FileManager.default
-        let retired = root.appending(path: ".removed-\(UUID().uuidString)")
+        let retired = directory.appending(path: ".removed-\(UUID().uuidString)")
         do {
             try fm.moveItem(at: dir, to: retired)
             queue.async { try? FileManager.default.removeItem(at: retired) }
         } catch {
             if fm.fileExists(atPath: dir.path) { try? fm.removeItem(at: dir) }
-        }
-    }
-
-    /// An account given a new site (a Server that moved host) takes its copies along; nothing on the same host. What
-    /// sits at the new site is a removed account's leftover, as no two accounts share a site and user. Rename both
-    /// folders before any window can read the new site. Deleting the leftover files can take much longer.
-    @MainActor static func move(_ old: Account, to new: Account) {
-        let from = folder(old)
-        let to = folder(new)
-        guard from != to else { return }
-        queue.sync {
-            discard(to)
-            try? FileManager.default.moveItem(at: from, to: to)
         }
     }
 
@@ -94,6 +106,7 @@ enum DiskCache {
     /// The first pages of the lists saved most recently, by file name: the sidebar's lists (refreshed every launch)
     /// and whatever was open last, so the window can draw them in its first frame.
     static func recentLists(account: Account, limit: Int = 12) -> [String: [Issue]] {
+        guard !account.cacheAccess.isRemoved else { return [:] }
         let folder = folder(account)
         let files =
             (try? FileManager.default.contentsOfDirectory(
@@ -113,7 +126,7 @@ enum DiskCache {
                 out[url.deletingPathExtension().lastPathComponent] = issues
             }
         }
-        return out
+        return account.cacheAccess.isRemoved ? [:] : out
     }
 
     /// Same as `load`, but the read and decode happen off the main thread.
@@ -131,7 +144,8 @@ enum DiskCache {
 
     /// When `name` was written, or the date it was saved as of.
     static func modified(account: Account, name: String) -> Date? {
-        try? file(account, name).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        guard !account.cacheAccess.isRemoved else { return nil }
+        return try? file(account, name).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     /// Encodes and writes in the background; a cache never needs to wait for the disk.

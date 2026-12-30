@@ -122,9 +122,7 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         for account in fixtures {
             UserDefaults.standard.removeObject(forKey: "accountTitle.\(account.id)")
             UserDefaults.standard.removeObject(forKey: "accountColor.\(account.id)")
-            let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            try? FileManager.default.removeItem(
-                at: root.appending(path: "Conductor/cache/\(account.site.host()!)|\(account.email)"))
+            try? FileManager.default.removeItem(at: DiskCache.folder(account))
         }
         URLProtocol.unregisterClass(AccountLifecycleStub.self)
     }
@@ -268,7 +266,7 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         let twin = IssueTarget(accountID: other.id, key: target.key)
         IssueDetailStore.prepare([target, twin])
         defer { IssueDetailStore.skipSeed([target, twin]) }
-        let folder = URL.applicationSupportDirectory.appending(path: "Conductor/cache/\(removed.site.host()!)|tester")
+        let folder = DiskCache.folder(removed)
         for user in [removed, other] {
             DiskCache.save(user.email, account: user, name: "me")
             DiskCache.saveAsync([user.email], account: user, name: "people")
@@ -531,7 +529,33 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         XCTAssertNil(DiskCache.load([Issue].self, account: old, name: name))
     }
 
-    func testUpdatingSiteKeepsSidebarSlotAndMigratesCacheOnlyAfterValidation() async throws {
+    func testCollidingLoginNamesStaySeparateThroughRelaunchTokenChangeAndRemoval() async throws {
+        let site = account("seed").site
+        let a = Account(site: site, email: "qa+team@example.invalid", token: "first")
+        let b = Account(site: site, email: "qa_team@example.invalid", token: "second")
+        fixtures += [a, b]
+        let name = "issue-QA-14"
+        DiskCache.save("A", account: a, name: name)
+        XCTAssertNil(DiskCache.load(String.self, account: b, name: name))
+        DiskCache.save("B", account: b, name: name)
+        let saved = try JSONDecoder().decode([Account].self, from: JSONEncoder().encode([a, b]))
+        let session = Session(accounts: saved)
+        XCTAssertEqual(DiskCache.load(String.self, account: saved[0], name: name), "A")
+        XCTAssertEqual(DiskCache.load(String.self, account: saved[1], name: name), "B")
+
+        let updated = Account(site: site, email: a.email, token: "replacement")
+        let state = try await session.add(updated, replacing: saved[0])
+        XCTAssertEqual(DiskCache.load(String.self, account: state.account, name: name), "A")
+        DiskCache.saveAsync("queued", account: saved[0], name: name)
+        XCTAssertTrue(session.remove(state.account) { $0 == [b] })
+        DiskCache.saveAsync("late", account: saved[0], name: name)
+        await DiskCache.drained()
+        XCTAssertNil(DiskCache.load(String.self, account: a, name: name))
+        XCTAssertEqual(DiskCache.load(String.self, account: b, name: name), "B")
+        XCTAssertEqual(session.accounts, [b])
+    }
+
+    func testUpdatingSiteKeepsSidebarSlotAndCacheAfterValidation() async throws {
         let old = account("original")
         let other = account("other")
         let destination = account("invalid")
@@ -563,7 +587,8 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(st.baseURL, proposed.site)
         XCTAssertEqual(session.accounts, [proposed, other])
         XCTAssertEqual(session.states.map(\.id), [old.id, other.id])
-        XCTAssertNil(DiskCache.load(String.self, account: old, name: "fixture"))
+        XCTAssertEqual(DiskCache.folder(old), DiskCache.folder(proposed))
+        XCTAssertEqual(DiskCache.load(String.self, account: destination, name: "fixture"), "destination copy")
     }
 
     func testRetryAfterConnectionFailureRestoresSavedSlot() async {

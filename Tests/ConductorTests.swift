@@ -1343,25 +1343,40 @@ final class JiraRequestTests: XCTestCase {
 }
 
 final class CacheTests: XCTestCase {
-    func testAccountMoveTakesQueuedWritesAlong() async throws {
-        let email = UUID().uuidString
-        let old = Account(site: URL(string: "https://old.test")!, email: email, token: "")
-        let new = Account(site: URL(string: "https://new.test")!, email: email, token: "")
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Conductor/cache")
-        let from = root.appending(path: "old.test|\(email)")
-        let to = root.appending(path: "new.test|\(email)")
-        defer {
-            try? FileManager.default.removeItem(at: from)
-            try? FileManager.default.removeItem(at: to)
-        }
-        DiskCache.save("stale", account: new, name: "before")
-        for i in 0..<10 { DiskCache.saveAsync(i, account: old, name: "value") }
-        await DiskCache.move(old, to: new)
+    func testAccountMoveTakesQueuedWritesAlong() async {
+        var account = Account(site: URL(string: "https://old.test")!, email: UUID().uuidString, token: "")
+        defer { try? FileManager.default.removeItem(at: DiskCache.folder(account)) }
+        for i in 0..<10 { DiskCache.saveAsync(i, account: account, name: "value") }
+        account.site = URL(string: "https://new.test")!
         await DiskCache.drained()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: from.path))
-        XCTAssertEqual(DiskCache.load(Int.self, account: new, name: "value"), 9)
-        XCTAssertNil(DiskCache.load(String.self, account: new, name: "before"))
+        XCTAssertEqual(DiskCache.load(Int.self, account: account, name: "value"), 9)
+    }
+
+    func testLegacyCacheKeepsOnlyUnambiguousCopiesAndNeverReplacesCurrentData() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let site = URL(string: "https://qa.invalid")!
+        let accounts = ["reader", "qa+team", "qa_team", "lone_user", "existing"].map {
+            Account(site: site, email: $0, token: "")
+        }
+        let current = DiskCache.folder(accounts[4], in: root)
+        try fm.createDirectory(at: current, withIntermediateDirectories: true)
+        for name in [
+            "qa.invalid|reader", "qa.invalid|qa_team", "qa.invalid|lone_user", "qa.invalid|existing",
+            "qa.invalid|gone", "unrelated",
+        ] {
+            let dir = root.appending(path: name)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data().write(to: dir.appending(path: "me.json"))
+        }
+        for _ in 0..<2 { DiskCache.migrateLegacyFolders(for: accounts, in: root) }
+        await DiskCache.drained()
+        XCTAssertEqual(
+            try Set(fm.contentsOfDirectory(atPath: root.path)),
+            [accounts[0].id.uuidString, accounts[4].id.uuidString, "unrelated"])
+        XCTAssertTrue(fm.fileExists(atPath: DiskCache.folder(accounts[0], in: root).appending(path: "me.json").path))
+        XCTAssertFalse(fm.fileExists(atPath: current.appending(path: "me.json").path))
     }
 
     @MainActor func testPasteSnapshotsOriginalJPEGBeforeConverting() async throws {
@@ -1406,9 +1421,7 @@ final class CacheTests: XCTestCase {
         let name = "list-" + DiskCache.hash("assignee = currentUser() ORDER BY updated DESC")
         DiskCache.save([issue], account: account, name: name)
         defer {
-            let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            try? FileManager.default.removeItem(
-                at: root.appending(path: "Conductor/cache/cache-test.test|t@cache.test"))
+            try? FileManager.default.removeItem(at: DiskCache.folder(account))
         }
         XCTAssertEqual(DiskCache.recentLists(account: account)[name]?.map(\.key), ["T-1"])
     }
