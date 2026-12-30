@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ReminderView: View {
     @Environment(\.colorScheme) private var scheme
-    let url: URL
+    let account: Account
     let key: String
     let summary: String
     var done: () -> Void
@@ -33,7 +33,7 @@ struct ReminderView: View {
                         .callout)
                     Spacer()
                     Button("Remove") {
-                        Notifier.cancelReminder(for: url)
+                        Notifier.cancelReminder(for: account, key: key)
                         done()
                     }
                 }
@@ -54,13 +54,13 @@ struct ReminderView: View {
         }
         .padding(12)
         .frame(width: 280)
-        .task { existing = await Notifier.reminder(for: url) }
+        .task { existing = await Notifier.reminder(for: account, key: key) }
     }
 
     private func set(_ at: Date) {
         Task {
             do {
-                try await Notifier.remind(url, key: key, summary: summary, at: at)
+                try await Notifier.remind(account, key: key, summary: summary, at: at)
                 done()
             } catch { self.error = error.localizedDescription }
         }

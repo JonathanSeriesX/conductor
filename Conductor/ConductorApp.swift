@@ -404,6 +404,17 @@ struct RootView: View {
             }
             restoreOnce()
         }
+        .onChange(of: session.accounts.map(\.id)) { old, current in
+            for id in Set(old).subtracting(current) {
+                left = left.filter { !$0.key.includes(id) }
+                guard filters.includes(id) else { continue }
+                var next = filters.excluding(id) ?? session.filters(for: .assigned) ?? ListFilters()
+                next.text = ""
+                filters = next
+                storedSelection = ""
+                remember(next)
+            }
+        }
         .onChange(of: session.isRestoring) { restoreOnce() }
         .onChange(of: filters) { old, new in
             // Another list: the preview would otherwise show an issue that is not in it. A list the window has been
@@ -536,7 +547,7 @@ struct RootView: View {
             let t = try? JSONDecoder().decode(IssueTarget.self, from: data), t != previewed,
             session.state(t.accountID) != nil
         else { return }
-        DispatchQueue.main.async { selection = [t] }
+        DispatchQueue.main.async { if session.state(t.accountID) != nil { selection = [t] } }
     }
 
     private func remember(_ f: ListFilters) {

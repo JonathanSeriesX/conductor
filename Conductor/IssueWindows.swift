@@ -35,6 +35,15 @@ import SwiftUI
 
     static func window(for target: IssueTarget) -> NSWindow? { controller(for: target)?.window }
 
+    static func forget(account id: UUID) {
+        preparing?.cancel()
+        for controller in all where controller.page.target.accountID == id {
+            controller.window.isRestorable = false
+            if controller.isOpen { controller.window.close() }
+            drop(controller)
+        }
+    }
+
     /// The windows on their way up: each waits for the one before it, so that the last one asked for ends in front.
     private(set) static var opening: Task<Void, Never>?
 
@@ -415,7 +424,8 @@ import SwiftUI
     ) {
         guard let session = IssueWindows.session,
             let data = state.decodeObject(of: NSData.self, forKey: "issue"),
-            let target = try? JSONDecoder().decode(IssueTarget.self, from: data as Data)
+            let target = try? JSONDecoder().decode(IssueTarget.self, from: data as Data),
+            Keychain.isLocked || session.accounts.contains(where: { $0.id == target.accountID })
         else { return completionHandler(nil, nil) }
         let c = IssueWindows.spare(session)
         c.isOpen = true  // a link to the same issue finds it

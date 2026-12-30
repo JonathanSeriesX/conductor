@@ -392,7 +392,7 @@ final class BoardStore {
                     state.writes.committed(key, id: issue.id)
                     landed[key] = confirmed
                 } catch {
-                    OutgoingWrites.shared.refused([key])
+                    OutgoingWrites.shared.refused([key], access: state.account.cacheAccess)
                     if !error.isCancelled { self.error = error.localizedDescription }
                 }
             }
@@ -433,7 +433,7 @@ final class BoardStore {
                 ranked = .now
             } catch {
                 issues = Self.order(issues, as: old)
-                OutgoingWrites.shared.refused([key])
+                OutgoingWrites.shared.refused([key], access: state.account.cacheAccess)
                 if !error.isCancelled { self.error = error.localizedDescription }
             }
             ranking -= 1
@@ -461,7 +461,7 @@ final class BoardStore {
             throw CancellationError()
         }
         try await client.transition(key, to: t.id)
-        Bin.shared.put(.status(old), account: client.account.id, key: key)
+        Bin.shared.put(.status(old), account: client.account, key: key)
         return t.to
     }
 }
@@ -605,7 +605,7 @@ struct BoardView: View {
                 } actions: {
                     Button("Close") { dismiss() }
                 }
-                .task { if !session.isSignedIn { dismiss() } }  // signed out of every account: nothing to show
+                .task { if !session.accounts.contains(where: { $0.id == target.accountID }) { dismiss() } }
             } else if store.isLoading || state == nil, store.issues.isEmpty {
                 ProgressView()
             } else if store.boards.isEmpty {
@@ -780,7 +780,7 @@ struct BoardView: View {
         guard let state else { return }
         _ = state.writes.enqueue(keys) {
             do { try await op() } catch {
-                OutgoingWrites.shared.refused(keys)
+                OutgoingWrites.shared.refused(keys, access: state.account.cacheAccess)
                 store.error = error.localizedDescription
             }
             for key in keys {

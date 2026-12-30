@@ -86,7 +86,7 @@ private struct GeneralSettings: View {
 private struct AccountSettings: View {
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
-    @State private var signingOut: AccountState?
+    @State private var signingOut: Account?
     @State private var changing: Account?
     @State private var expanded: UUID?
     @State private var editing = false
@@ -138,7 +138,7 @@ private struct AccountSettings: View {
                                     }
                                     Button(account.oauth == nil ? "Update Sign-In" : "Reconnect") { changing = account }
                                     Spacer(minLength: 8)
-                                    if let st { Button("Sign Out…") { signingOut = st } }
+                                    Button("Sign Out…") { signingOut = account }
                                 }
                                 .buttonStyle(.bordered)
                             }
@@ -187,21 +187,52 @@ private struct AccountSettings: View {
 }
 
 extension View {
-    /// Asks before signing out of the account it is given: the sidebar and Settings both offer Sign Out.
-    func signOutDialog(_ account: Binding<AccountState?>, session: Session) -> some View {
-        confirmationDialog(
-            "Sign out of \(account.wrappedValue?.title ?? "")?",
-            isPresented: Binding(get: { account.wrappedValue != nil }, set: { if !$0 { account.wrappedValue = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Sign Out", role: .destructive) {
-                if let st = account.wrappedValue { session.remove(st.account) }
-                account.wrappedValue = nil
+    func signOutDialog(_ account: Binding<Account?>, session: Session) -> some View {
+        modifier(SignOutDialog(account: account, session: session))
+    }
+}
+
+private struct SignOutDialog: ViewModifier {
+    @Binding var account: Account?
+    let session: Session
+    @State private var failed: Account?
+
+    private func signOut(_ selected: Account) {
+        // Let the confirmation or a previous error close before presenting another alert.
+        DispatchQueue.main.async {
+            if !session.remove(selected) { failed = selected }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            "Sign out of \(account?.label ?? "")?",
+            isPresented: Binding(get: { account != nil }, set: { if !$0 { account = nil } }),
+            titleVisibility: .visible, presenting: account
+        ) { selected in
+            Button("Sign Out", role: .destructive) { signOut(selected) }
+            Button("Cancel", role: .cancel) {}
+        } message: { selected in
+            let warning = String(
+                localized:
+                    "Signing out deletes this account’s sign-in details, cache, unsent drafts, saved filters, Bin items and reminders from this Mac. It also clears recent searches for all accounts. Nothing changes in Jira."
+            )
+            if session.accounts.contains(where: { $0.id != selected.id && $0.site == selected.site }) {
+                let shared = String(localized: "Older reminders shared by accounts on this site will also be deleted.")
+                Text(verbatim: "\(warning)\n\n\(shared)")
+            } else {
+                Text(warning)
             }
-            Button("Cancel", role: .cancel) { account.wrappedValue = nil }
-        } message: {
+        }
+        .alert(
+            "Couldn’t sign out", isPresented: Binding(get: { failed != nil }, set: { if !$0 { failed = nil } }),
+            presenting: failed
+        ) { selected in
+            Button("Retry") { signOut(selected) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
             Text(
-                "The token is removed from the Keychain. This Mac deletes the cached issues and user profiles for this account."
+                "Conductor couldn’t update the Keychain. Your account and data are still on this Mac. Check that the Keychain is unlocked and try again."
             )
         }
     }

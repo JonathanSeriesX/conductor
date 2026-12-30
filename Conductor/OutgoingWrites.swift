@@ -5,28 +5,36 @@ import AppKit
 @MainActor final class OutgoingWrites {
     static let shared = OutgoingWrites()
 
-    private var running: [Int: (names: [String], cancel: () -> Void)] = [:]
+    private struct Write {
+        let names: [String]
+        let access: Account.CacheAccess?
+        var cancel: () -> Void = {}
+    }
+    private var running: [Int: Write] = [:]
     private var sequence = 0
     /// The app is on its way out: text of a refused write goes to a draft on disk, not back to a page about to go.
     private(set) var quitting = false
     /// What Jira refused meanwhile, its alert going with the app.
-    private var refusals: [String] = []
+    private var refusals: [Write] = []
     private let defaults: UserDefaults
     private static let key = "unsentWrites"
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     /// `names`: the issues written to, as the next launch names them if it comes to that. `end` it with the id.
-    func begin(_ names: [String]) -> Int {
+    func begin(_ names: [String], access: Account.CacheAccess? = nil) -> Int {
         sequence += 1
-        running[sequence] = (names, {})
+        running[sequence] = Write(names: names, access: access)
         return sequence
     }
 
     func end(_ id: Int) { running[id] = nil }
 
-    func track<T: Sendable>(_ names: [String], _ op: @escaping @MainActor () async -> T) -> Task<T, Never> {
-        let id = begin(names)
+    func track<T: Sendable>(
+        _ names: [String], access: Account.CacheAccess? = nil,
+        _ op: @escaping @MainActor () async -> T
+    ) -> Task<T, Never> {
+        let id = begin(names, access: access)
         let task = Task {
             defer { end(id) }
             return await op()
@@ -35,7 +43,16 @@ import AppKit
         return task
     }
 
-    func refused(_ names: [String]) { if quitting { refusals += names } }
+    func refused(_ names: [String], access: Account.CacheAccess? = nil) {
+        if quitting { refusals.append(Write(names: names, access: access)) }
+    }
+
+    func cancel(_ access: Account.CacheAccess) {
+        for (id, write) in running where write.access === access {
+            write.cancel()
+            running[id] = nil
+        }
+    }
 
     /// Whether the app may go at once. If not, `reply` is called when every write has its answer, or after `limit`.
     /// Those left then are dropped as if Jira had refused them, which puts typed text in its draft. They are not sent
@@ -79,8 +96,10 @@ import AppKit
 
     private func note() {
         var names: [String] = []
-        for name in refusals + running.sorted(by: { $0.key < $1.key }).flatMap(\.value.names)
-        where !name.isEmpty && !names.contains(name) { names.append(name) }
+        for write in refusals + running.sorted(by: { $0.key < $1.key }).map(\.value)
+        where write.access?.isRemoved != true {
+            for name in write.names where !name.isEmpty && !names.contains(name) { names.append(name) }
+        }
         if names.isEmpty { defaults.removeObject(forKey: Self.key) } else { defaults.set(names, forKey: Self.key) }
     }
 

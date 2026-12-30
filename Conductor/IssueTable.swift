@@ -121,8 +121,15 @@ enum ScrollMemory {
     private static let key = "listPlaces"
     @MainActor private static var places = stored()
 
-    nonisolated static func stored() -> [Place] {
-        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([Place].self, from: $0) } ?? []
+    nonisolated static func stored(in defaults: UserDefaults = .standard) -> [Place] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Place].self, from: $0) } ?? []
+    }
+    @MainActor static func forget(account id: UUID, defaults: UserDefaults) {
+        let current = defaults === UserDefaults.standard ? places : stored(in: defaults)
+        let kept = current.filter { !$0.list.accounts.contains(id) }
+        guard kept.count != current.count else { return }
+        if defaults === UserDefaults.standard { places = kept }
+        defaults.set(try? JSONEncoder().encode(kept), forKey: key)
     }
     @MainActor static func place(_ list: ListKey) -> Place? { places.first { $0.list == list } }
     @MainActor static func keep(_ place: Place) {
@@ -832,6 +839,7 @@ extension IssueTable {
         /// left.
         @objc private func keep() {
             guard attached, !opening, let list = rowsOf, !list.typed, let p = parent, let outline,
+                list.accounts.allSatisfy({ p.session.state($0) != nil }),
                 let sv = outline.enclosingScrollView, !items.isEmpty
             else { return }
             let clip = outline.convert(sv.contentView.bounds, from: sv.contentView)

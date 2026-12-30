@@ -494,9 +494,11 @@ struct CreateIssueView: View {
         .background(ScreenFit())
         .writingToolsBehavior(.disabled)  // macOS 27 pins a Siri button beside every text view otherwise
         .navigationTitle(title)
-        // Signed out of every account, with or without a draft: there is nothing to create an issue in.
         .task(id: [session.isRestoring, session.isSignedIn]) {
             if !session.isRestoring, !session.isSignedIn { dismiss() }
+        }
+        .onChange(of: session.accounts.map(\.id)) {
+            if m.state?.account.cacheAccess.isRemoved == true { dismiss() }
         }
         .background(
             WindowEventMonitor(mask: .keyDown) { e in
@@ -513,6 +515,7 @@ struct CreateIssueView: View {
         )
         .focusSoon($summaryFocused)
         .onChange(of: draft) { _, d in
+            guard m.state?.account.cacheAccess.isRemoved != true else { return }
             if hasDraft { Drafts.shared.set(d) } else { Drafts.shared.removeCreate(request.id) }
         }
         .task {
@@ -596,7 +599,7 @@ struct CreateIssueView: View {
         addLabel()
         m.isWorking = true
         m.error = nil
-        let id = OutgoingWrites.shared.begin([String(localized: "New Issue")])  // refused or not, its draft stays
+        let id = OutgoingWrites.shared.begin([String(localized: "New Issue")], access: c.account.cacheAccess)
         Task {
             defer {
                 m.isWorking = false
@@ -604,6 +607,7 @@ struct CreateIssueView: View {
             }
             do {
                 let created = try await c.createIssue(fields: try m.payload())
+                guard !c.account.cacheAccess.isRemoved else { return }
                 UserDefaults.standard.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
                 st.writes.committed(created.key, id: created.id)  // or the lists reload before Jira's search has it
                 session.listTick += 1
@@ -614,7 +618,7 @@ struct CreateIssueView: View {
                 dismiss()
                 IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
             } catch {
-                OutgoingWrites.shared.refused([String(localized: "New Issue")])
+                OutgoingWrites.shared.refused([String(localized: "New Issue")], access: c.account.cacheAccess)
                 m.error = error.localizedDescription
             }
         }

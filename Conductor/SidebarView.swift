@@ -416,7 +416,7 @@ struct SidebarView: View {
     @State private var renaming: AccountState?
     @State private var renamingPreset: Preset?
     @State private var newTitle = ""
-    @State private var signingOut: AccountState?
+    @State private var signingOut: Account?
     @State private var updatingToken: Account?
     /// The account being dragged: shut to its header until the drag ends, so it moves as one.
     @State private var lifted: UUID?
@@ -557,7 +557,7 @@ struct SidebarView: View {
                         Button(
                             "Sign Out of \(st.title)…", systemImage: "rectangle.portrait.and.arrow.forward",
                             role: .destructive
-                        ) { signingOut = st }
+                        ) { signingOut = st.account }
                     }
                 }
             }
@@ -604,7 +604,9 @@ struct SidebarView: View {
                         Button("Refresh", systemImage: "arrow.clockwise") { Task { await session.retry(account) } }
                         Button(account.updateTokenTitle, systemImage: "key") { updatingToken = account }
                         Divider()
-                        Button("Remove Account", systemImage: "trash", role: .destructive) { session.remove(account) }
+                        Button("Sign Out…", systemImage: "rectangle.portrait.and.arrow.forward", role: .destructive) {
+                            signingOut = account
+                        }
                     }
                 }
             }

@@ -121,6 +121,7 @@ struct ChangelogPage: Codable, Sendable {
 /// The issue's history as Jira keeps it, newest first, in a window of its own like the Bin.
 struct HistoryView: View {
     let target: IssueTarget
+    @Environment(\.dismiss) private var dismiss
     @Environment(Session.self) private var session
     @State private var groups: [ChangeGroup]?
     @State private var failed = false
@@ -175,6 +176,9 @@ struct HistoryView: View {
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .background(Backdrop())
         .navigationTitle(Text("History of \(target.key)"))
+        .onChange(of: session.accounts.contains { $0.id == target.accountID }) { _, present in
+            if !present { dismiss() }
+        }
         .task {
             guard let st = session.state(target.accountID) else { return }
             let (client, key) = (st.client, target.key)

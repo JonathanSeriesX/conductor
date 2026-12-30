@@ -11876,6 +11876,100 @@
     "Conductor" : {
       "shouldTranslate" : false
     },
+    "Conductor couldn’t update the Keychain. Your account and data are still on this Mac. Check that the Keychain is unlocked and try again." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر على Conductor تحديث سلسلة المفاتيح. لا يزال حسابك وبياناتك على جهاز Mac هذا. تأكد من إلغاء قفل سلسلة المفاتيح وحاول مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor konnte den Schlüsselbund nicht aktualisieren. Dein Konto und deine Daten sind noch auf diesem Mac. Prüfe, ob der Schlüsselbund entsperrt ist, und versuche es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor no ha podido actualizar el Llavero. Tu cuenta y tus datos siguen en este Mac. Comprueba que el Llavero esté desbloqueado y vuelve a intentarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor n’a pas pu mettre à jour le trousseau. Votre compte et vos données sont toujours sur ce Mac. Vérifiez que le trousseau est déverrouillé et réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor कीचेन को अपडेट नहीं कर सका। आपका खाता और डेटा अब भी इस Mac पर हैं। सुनिश्चित करें कि कीचेन अनलॉक है और फिर से कोशिश करें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor non ha potuto aggiornare il Portachiavi. Il tuo account e i tuoi dati sono ancora su questo Mac. Verifica che il Portachiavi sia sbloccato e riprova."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductorがキーチェーンを更新できませんでした。アカウントとデータはこのMacに残っています。キーチェーンのロックが解除されていることを確認して、もう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor가 키체인을 업데이트하지 못했습니다. 계정과 데이터는 이 Mac에 그대로 남아 있습니다. 키체인이 잠금 해제되어 있는지 확인한 후 다시 시도하세요."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor nie mógł uaktualnić pęku kluczy. Twoje konto i dane nadal są na tym Macu. Sprawdź, czy pęk kluczy jest odblokowany, i spróbuj ponownie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Conductor não conseguiu atualizar as Chaves. Sua conta e seus dados continuam neste Mac. Verifique se as Chaves estão desbloqueadas e tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor не удалось обновить Связку ключей. Ваша учетная запись и данные остались на этом Mac. Убедитесь, что Связка ключей разблокирована, и повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor Anahtar Zinciri’ni güncelleyemedi. Hesabınız ve verileriniz hâlâ bu Mac’te. Anahtar Zinciri’nin kilidinin açık olduğundan emin olun ve yeniden deneyin."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor не вдалося оновити в’язку ключів. Ваш обліковий запис і дані залишилися на цьому Mac. Перевірте, чи в’язку ключів відімкнено, і повторіть спробу."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor 无法更新钥匙串。你的帐户和数据仍保留在这台 Mac 上。请确认钥匙串已解锁，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conductor 無法更新鑰匙圈。你的帳號和資料仍保留在這部 Mac 上。請確認鑰匙圈已解鎖，然後再試一次。"
+          }
+        }
+      }
+    },
     "Copied" : {
       "comment" : "Accessibility label of the tick after copying the key",
       "localizations" : {
@@ -13196,6 +13290,100 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法使用 Atlassian 登入。請再試一次。"
+          }
+        }
+      }
+    },
+    "Couldn’t sign out" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذر تسجيل الخروج"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abmelden fehlgeschlagen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se ha podido cerrar la sesión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de se déconnecter"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "साइन आउट नहीं हो सका"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile uscire"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サインアウトできませんでした"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "로그아웃할 수 없음"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie udało się wylogować"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível encerrar a sessão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось выйти"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çıkış yapılamadı"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося вийти"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法退出登录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法登出"
           }
         }
       }
@@ -27223,6 +27411,100 @@
         }
       }
     },
+    "Older reminders shared by accounts on this site will also be deleted." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "سيتم أيضًا حذف التذكيرات القديمة المشتركة بين الحسابات على هذا الموقع."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ältere Erinnerungen, die mehrere Konten auf dieser Website gemeinsam nutzen, werden ebenfalls gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "También se eliminarán los recordatorios antiguos compartidos por las cuentas de este sitio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les anciens rappels partagés entre les comptes de ce site seront également supprimés."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस साइट के खातों के बीच साझा किए गए पुराने रिमाइंडर भी हट जाएँगे।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verranno eliminati anche i vecchi promemoria condivisi tra gli account di questo sito."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このサイトのアカウント間で共有されている以前のリマインダーも削除されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 사이트의 계정 간에 공유되는 이전 미리 알림도 삭제됩니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usunięte zostaną także starsze przypomnienia wspólne dla kont w tej witrynie."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os lembretes antigos compartilhados entre as contas deste site também serão apagados."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Старые напоминания, общие для учетных записей на этом сайте, тоже будут удалены."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sitedeki hesaplar arasında paylaşılan eski anımsatıcılar da silinir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Старі нагадування, спільні для облікових записів на цьому сайті, також буде видалено."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此站点上各帐户共享的旧提醒事项也将被删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此網站上各帳號共用的舊提醒事項也會刪除。"
+          }
+        }
+      }
+    },
     "oldest first" : {
       "comment" : "Comment order on an issue page, a clickable caption after the count: “• oldest first ↑”. Lowercase.",
       "localizations" : {
@@ -31737,100 +32019,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除 %@"
-          }
-        }
-      }
-    },
-    "Remove Account" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إزالة الحساب"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Konto entfernen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eliminar cuenta"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supprimer le compte"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "खाता हटाएँ"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rimuovi account"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アカウントを削除"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "계정 제거"
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usuń konto"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remover Conta"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Удалить аккаунт"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hesabı Kaldır"
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вилучити обліковий запис"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移除账户"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移除帳號"
           }
         }
       }
@@ -36447,6 +36635,100 @@
         }
       }
     },
+    "Signing out deletes this account’s sign-in details, cache, unsent drafts, saved filters, Bin items and reminders from this Mac. It also clears recent searches for all accounts. Nothing changes in Jira." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يؤدي تسجيل الخروج إلى حذف بيانات تسجيل الدخول وذاكرة التخزين المؤقت والمسودات غير المرسلة والفلاتر المحفوظة وعناصر سلة المحذوفات والتذكيرات الخاصة بهذا الحساب من جهاز Mac هذا. كما يمحو عمليات البحث الأخيرة لجميع الحسابات. لن يتغير شيء في Jira."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Abmelden werden die Anmeldedaten, der Cache, nicht gesendete Entwürfe, gespeicherte Filter, Papierkorbinhalte und Erinnerungen dieses Kontos von diesem Mac gelöscht. Auch die letzten Suchanfragen aller Konten werden gelöscht. In Jira ändert sich nichts."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Al cerrar sesión se eliminan de este Mac los datos de inicio de sesión, la caché, los borradores sin enviar, los filtros guardados, los elementos de la Papelera y los recordatorios de esta cuenta. También se borran las búsquedas recientes de todas las cuentas. Nada cambia en Jira."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La déconnexion supprime de ce Mac les identifiants, le cache, les brouillons non envoyés, les filtres enregistrés, les éléments de la Corbeille et les rappels de ce compte. Elle efface aussi les recherches récentes de tous les comptes. Rien ne change dans Jira."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "साइन आउट करने पर इस खाते के साइन इन विवरण, कैश, बिना भेजे गए ड्राफ़्ट, सहेजे गए फ़िल्टर, बिन के आइटम और रिमाइंडर इस Mac से हट जाएँगे। सभी खातों की हाल की खोजें भी मिट जाएँगी। Jira में कुछ नहीं बदलेगा।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando esci, i dati di accesso, la cache, le bozze non inviate, i filtri salvati, gli elementi del Cestino e i promemoria di questo account vengono eliminati da questo Mac. Vengono cancellate anche le ricerche recenti di tutti gli account. In Jira non cambia nulla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サインアウトすると、このアカウントのサインイン情報、キャッシュ、未送信の下書き、保存済みフィルタ、ゴミ箱の項目、リマインダーがこのMacから削除されます。すべてのアカウントの最近の検索も消去されます。Jiraのデータは変更されません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "로그아웃하면 이 계정의 로그인 정보, 캐시, 보내지 않은 초안, 저장된 필터, 휴지통 항목 및 미리 알림이 이 Mac에서 삭제됩니다. 모든 계정의 최근 검색 기록도 지워집니다. Jira의 데이터는 변경되지 않습니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wylogowanie usunie z tego Maca dane logowania, pamięć podręczną, niewysłane wersje robocze, zapisane filtry, rzeczy w Koszu i przypomnienia tego konta. Usunie też ostatnie wyszukiwania ze wszystkich kont. W Jira nic się nie zmieni."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ao encerrar a sessão, os dados de início de sessão, o cache, os rascunhos não enviados, os filtros salvos, os itens da Lixeira e os lembretes desta conta são apagados deste Mac. As buscas recentes de todas as contas também são apagadas. Nada muda no Jira."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При выходе с этого Mac будут удалены данные для входа, кэш, неотправленные черновики, сохраненные фильтры, содержимое Корзины и напоминания этой учетной записи. Недавние запросы всех учетных записей также будут удалены. В Jira ничего не изменится."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Çıkış yaptığınızda bu hesabın giriş bilgileri, önbelleği, gönderilmemiş taslakları, kayıtlı filtreleri, Çöp Sepeti’ndeki öğeleri ve anımsatıcıları bu Mac’ten silinir. Tüm hesapların son aramaları da temizlenir. Jira’da hiçbir şey değişmez."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Після виходу з цього Mac буде видалено дані для входу, кеш, ненадіслані чернетки, збережені фільтри, вміст Кошика й нагадування цього облікового запису. Нещодавні пошуки всіх облікових записів також буде очищено. У Jira нічого не зміниться."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出登录将从这台 Mac 上删除此帐户的登录信息、缓存、未发送的草稿、已存储的筛选器、废纸篓中的项目和提醒事项。所有帐户的最近搜索记录也会被清除。Jira 中的数据不会更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登出會從這部 Mac 刪除此帳號的登入資訊、快取、尚未送出的草稿、已儲存的篩選條件、垃圾桶中的項目和提醒事項。所有帳號的最近搜尋記錄也會清除。Jira 中的資料不會變更。"
+          }
+        }
+      }
+    },
     "Site" : {
       "localizations" : {
         "ar" : {
@@ -39098,100 +39380,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "該專案可能已被刪除，或者你不再有存取權限。"
-          }
-        }
-      }
-    },
-    "The token is removed from the Keychain. This Mac deletes the cached issues and user profiles for this account." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تتم إزالة الرمز من سلسلة المفاتيح. تُحذف المشكلات وملفات تعريف المستخدمين المخزنة مؤقتًا لهذا الحساب من جهاز Mac هذا."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das Token wird aus dem Schlüsselbund entfernt. Die zwischengespeicherten Vorgänge und Benutzerprofile dieses Kontos werden von diesem Mac gelöscht."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El token se elimina del Llavero. Las incidencias y los perfiles de usuario de esta cuenta almacenados en caché se eliminan de este Mac."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le jeton est supprimé du trousseau. Les tickets et les profils utilisateur mis en cache pour ce compte sont supprimés de ce Mac."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "टोकन कीचेन से हटा दिया जाता है। इस खाते के लिए कैश किए गए इश्यू और उपयोगकर्ता प्रोफ़ाइल इस Mac से हटा दिए जाते हैं।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il token viene rimosso dal Portachiavi. I ticket e i profili utente nella cache di questo account vengono eliminati da questo Mac."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "トークンはキーチェーンから削除されます。このアカウント用にキャッシュされた課題とユーザープロファイルは、このMacから削除されます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "토큰이 키체인에서 제거됩니다. 이 계정에 대해 캐시된 이슈와 사용자 프로필이 이 Mac에서 삭제됩니다."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Token zostanie usunięty z pęku kluczy. Zgłoszenia i profile użytkowników zapisane w pamięci podręcznej tego konta zostaną usunięte z tego Maca."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "O token é removido das Chaves. Os itens e perfis de usuário armazenados em cache para esta conta são apagados deste Mac."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Токен будет удален из Связки ключей. Кэшированные задачи и профили пользователей этой учетной записи будут удалены с этого Mac."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Belirteç Anahtar Zinciri'nden kaldırılır. Bu hesap için önbelleğe alınan konular ve kullanıcı profilleri bu Mac’ten silinir."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Токен буде вилучено з в’язки. Кешовані задачі та профілі користувачів цього облікового запису буде видалено з цього Mac."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "令牌将从钥匙串中移除。此帐户缓存的事务和用户个人资料将从这台 Mac 上删除。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "權杖會從鑰匙圈中移除。此帳號快取的問題和使用者個人檔案會從這部 Mac 刪除。"
           }
         }
       }

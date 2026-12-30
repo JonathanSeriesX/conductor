@@ -747,9 +747,11 @@ final class ComposerLongTextTests: XCTestCase {
     /// The comment box as the issue page holds it.
     private struct CommentBox: View {
         let target: IssueTarget
+        var access = Account.CacheAccess()
         var body: some View {
             CommentComposer(
-                target: target, disabled: false, focusRequest: 0, uploadImage: { _, _ in throw CancellationError() },
+                target: target, access: access, disabled: false, focusRequest: 0,
+                uploadImage: { _, _ in throw CancellationError() },
                 send: { _ in Task { false } })
         }
     }
@@ -1033,6 +1035,25 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertEqual(next.string, "")
         XCTAssertEqual(Drafts.shared[one].comment, "")
         XCTAssertEqual(Drafts.shared[two].comment, "")
+    }
+
+    @MainActor func testAClosingCommentBoxCannotRecreateASignedOutDraft() throws {
+        let user = Account(site: URL(string: "https://drafts.invalid")!, email: UUID().uuidString, token: "")
+        let target = IssueTarget(accountID: user.id, key: "QA-14")
+        let session = Session(accounts: [user])
+        let screen = Screen()
+        defer {
+            screen.window.close()
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+        screen.show(CommentBox(target: target, access: user.cacheAccess))
+        try screen.type("private")
+        XCTAssertEqual(Drafts.shared[target].comment, "private")
+        XCTAssertTrue(session.remove(user) { $0.isEmpty })
+        // A final text callback lands before SwiftUI has taken the view off screen.
+        try screen.type("late")
+        screen.show(EmptyView())
+        XCTAssertNil(Drafts.shared.issues[target])
     }
 
     /// A comment being typed is in its issue's draft for whoever reads it, and never in the next issue's.

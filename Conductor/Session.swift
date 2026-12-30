@@ -8,6 +8,19 @@ struct IssueTarget: Hashable, Codable, Sendable {
     let key: String
 }
 
+extension ListFilters {
+    /// Keep a saved list's remaining accounts. An empty subset must never become All Accounts.
+    func excluding(_ id: UUID) -> Self? {
+        guard account != id else { return nil }
+        guard var subset = accounts, subset.remove(id) != nil else { return self }
+        guard !subset.isEmpty else { return nil }
+        var result = self
+        result.accounts = subset.count == 1 ? nil : subset
+        if subset.count == 1 { result.account = subset.first }
+        return result
+    }
+}
+
 /// Shared by the preview, issue windows and selection menus of one account. Reserve the place in
 /// line in the event handler itself. Only overlapping issues wait, never a refresh or an upload.
 @MainActor final class IssueWrites {
@@ -48,7 +61,7 @@ struct IssueTarget: Hashable, Codable, Sendable {
         let before = keys.compactMap { tails[$0]?.task }
         sequence += 1
         let id = sequence
-        let task = outgoing.track(keys) { [self] in
+        let task = outgoing.track(keys, access: access) { [self] in
             for earlier in before { await earlier.value }
             let result = await op()
             for key in keys where tails[key]?.id == id { tails[key] = nil }
@@ -64,7 +77,12 @@ struct IssueTarget: Hashable, Codable, Sendable {
     typealias Patch = (inout Issue) -> Void
     private let settled: (String, Patch) -> Void
     private let outgoing: OutgoingWrites
-    init(outgoing: OutgoingWrites = .shared, settled: @escaping (String, Patch) -> Void = { _, _ in }) {
+    private let access: Account.CacheAccess?
+    init(
+        outgoing: OutgoingWrites = .shared, access: Account.CacheAccess? = nil,
+        settled: @escaping (String, Patch) -> Void = { _, _ in }
+    ) {
+        self.access = access
         (self.outgoing, self.settled) = (outgoing, settled)
     }
 
@@ -344,8 +362,8 @@ final class AccountState: Identifiable {
         let last: Warmed? = await DiskCache.loadAsync(account: account, name: warmedFile)
         guard isCurrent(version) else { return }
         // The week counts from when the whole scope last went to Spotlight, a date the index's removal takes along.
-        let stamp = Spotlight.wholeKey(host)
-        let recent = Date().timeIntervalSinceReferenceDate - UserDefaults.standard.double(forKey: stamp) < 7 * 86400
+        let stamp = Spotlight.wholeKey(id.uuidString)
+        let recent = Date().timeIntervalSinceReferenceDate - defaults.double(forKey: stamp) < 7 * 86400
         let until = last.flatMap { $0.jql == jql && recent ? $0.newest : nil }
         var seen = 0
         var token: String?
@@ -365,7 +383,7 @@ final class AccountState: Identifiable {
             guard isCurrent(version) else { return }
             // One not fetched, or its thread not whole, is still to fetch: the next pass must reach it again.
             if stale.contains(where: { prefetched[$0.key] != $0.fields.updated }) { complete = false }
-            Spotlight.index(fresh, host: host)
+            Spotlight.index(fresh, account: account)
             issues += fresh
             for i in page.issues where !stale.contains(where: { $0.key == i.key }) { issues.append(i) }
             seen += page.issues.count
@@ -377,8 +395,12 @@ final class AccountState: Identifiable {
         guard isCurrent(version) else { return }
         if complete {
             if until == nil {
-                Spotlight.index(issues, host: host)
-                UserDefaults.standard.set(Date().timeIntervalSinceReferenceDate, forKey: stamp)
+                Spotlight.index(issues, account: account)
+                // Retire the shared index after the first complete pass in the account's own domain.
+                if defaults.object(forKey: Spotlight.wholeKey(host)) != nil {
+                    Spotlight.forget(host: host, defaults: defaults)
+                }
+                defaults.set(Date().timeIntervalSinceReferenceDate, forKey: stamp)
             }
             let newest = issues.compactMap(\.fields.updated).max() ?? .distantPast
             DiskCache.saveAsync(
@@ -517,19 +539,25 @@ final class AccountState: Identifiable {
     /// few seconds and changes nothing on screen, so it must not grow and shrink the sidebar under every launch.
     private(set) var warmIsFirst = false
 
-    init(account: Account) {
+    private let defaults: UserDefaults
+
+    init(account: Account, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         id = account.id
-        writes = IssueWrites { [id = account.id] key, confirmed in
+        writes = IssueWrites(access: account.cacheAccess) {
+            [id = account.id, access = account.cacheAccess] key, confirmed in
+            guard !access.isRemoved else { return }
             IssueDetailStore.patchRecent(IssueTarget(accountID: id, key: key), confirmed)
         }
         client = JiraClient(account: account)
-        customTitle = UserDefaults.standard.string(forKey: "accountTitle.\(account.id)") ?? ""
-        colorName = UserDefaults.standard.string(forKey: "accountColor.\(account.id)") ?? ""
+        customTitle = defaults.string(forKey: "accountTitle.\(account.id)") ?? ""
+        colorName = defaults.string(forKey: "accountColor.\(account.id)") ?? ""
     }
 
     func setColor(_ name: String) {
+        guard !signedOut else { return }
         colorName = name
-        UserDefaults.standard.set(name, forKey: "accountColor.\(id)")
+        defaults.set(name, forKey: "accountColor.\(id)")
     }
 
     /// Puts what the last session knew in place. True when enough is there to show the account at once.
@@ -873,13 +901,15 @@ final class AccountState: Identifiable {
     }
 
     func rename(_ title: String) {
+        guard !signedOut else { return }
         customTitle = title.trimmingCharacters(in: .whitespaces)
-        UserDefaults.standard.set(customTitle, forKey: "accountTitle.\(id)")
+        defaults.set(customTitle, forKey: "accountTitle.\(id)")
     }
 }
 
 @MainActor @Observable
 final class Session {
+    let defaults: UserDefaults
     /// Accounts that signed in. `stored` is the Keychain truth; an account that is offline stays stored but has no state.
     private(set) var states: [AccountState] = []
     private(set) var stored: [Account] = []
@@ -931,7 +961,7 @@ final class Session {
     }
     /// What the list window showed last, so one opened afresh (⌘0) continues there. A launch starts from the window's
     /// at quit, if one was open; with none the "Open at launch" setting decides.
-    @ObservationIgnored var lastFilters = storedList.flatMap { try? JSONDecoder().decode(ListFilters.self, from: $0) }
+    @ObservationIgnored var lastFilters: ListFilters?
     /// The list of the main window while it is open, known before the system hands the window's own state back.
     static var storedList: Data? {
         get { UserDefaults.standard.data(forKey: "lastList") }
@@ -969,8 +999,16 @@ final class Session {
 
     /// Accounts and their caches are read before the first frame, so the window opens showing the last session's
     /// sidebar and list rather than a spinner; the network checks them afterwards in `restore`.
-    init(accounts: [Account]? = nil) {
+    init(accounts: [Account]? = nil, defaults: UserDefaults = .standard) {
         LaunchProbe.once("session.init")
+        self.defaults = defaults
+        lastFilters = defaults.data(forKey: "lastList").flatMap {
+            try? JSONDecoder().decode(ListFilters.self, from: $0)
+        }
+        customPresets =
+            (try? JSONDecoder().decode(
+                [CustomPreset].self, from: defaults.data(forKey: "customPresets") ?? Data())) ?? []
+        hiddenPresets = Set(defaults.stringArray(forKey: "hiddenPresets") ?? [])
         stored = accounts ?? Self.launchAccounts.take() ?? Keychain.load()
         LaunchProbe.once("keychain.read")
         #if DEBUG
@@ -1106,7 +1144,7 @@ final class Session {
         }
         for (account, c) in zip(accounts, cached.withLock { $0 }) {
             observeGrant(account)
-            let st = AccountState(account: account)
+            let st = AccountState(account: account, defaults: defaults)
             if let c, st.apply(c) { attach(st) }
             connecting.append(st)
         }
@@ -1118,7 +1156,9 @@ final class Session {
     @ObservationIgnored private var accountChanges: [UUID: UUID] = [:]
 
     private func isCurrent(_ account: Account, since change: UUID?, checking st: AccountState? = nil) -> Bool {
-        guard !Task.isCancelled, accountChanges[account.id] == change, stored.contains(account) else { return false }
+        guard !Task.isCancelled, !account.cacheAccess.isRemoved, accountChanges[account.id] == change,
+            stored.contains(account)
+        else { return false }
         if let st, let attached = state(account.id) { return attached === st }
         return true
     }
@@ -1240,6 +1280,8 @@ final class Session {
     @discardableResult
     func add(_ account: Account, replacing: Account? = nil) async throws -> AccountState {
         var account = account
+        guard replacing?.cacheAccess.isRemoved != true else { throw CancellationError() }
+        if account.cacheAccess.isRemoved { account.cacheAccess = Account.CacheAccess() }
         let changes = accountChanges
         let checked = try await AccountState.Check(JiraClient(account: account))
         if !account.isServer {
@@ -1250,7 +1292,7 @@ final class Session {
             account.id = twin.id
         }
         let old = stored.first { $0.id == account.id }
-        account.cacheAccess = old?.cacheAccess ?? Account.CacheAccess()
+        if let old { account.cacheAccess = old.cacheAccess }
         if let old, old.site != account.site || old.email != account.email {
             await DiskCache.drained()
         }
@@ -1268,7 +1310,7 @@ final class Session {
         guard Keychain.save(next) else { throw OAuth.Failure.save }
         stored = next
         observeGrant(account)
-        let st = state(account.id) ?? AccountState(account: account)
+        let st = state(account.id) ?? AccountState(account: account, defaults: defaults)
         let previous = old ?? st.account
         accountChanges[account.id] = UUID()
         Notifier.shared.reset(account.id, signedInAt: Date())
@@ -1289,7 +1331,7 @@ final class Session {
         // a site removed while this task was queued or waiting on the network.
         let change = accountChanges[account.id]
         guard isCurrent(account, since: change) else { return }
-        let st = state(account.id) ?? AccountState(account: account)
+        let st = state(account.id) ?? AccountState(account: account, defaults: defaults)
         func current() -> Bool { isCurrent(account, since: change, checking: st) }
         do {
             try await st.load(while: current)
@@ -1304,35 +1346,101 @@ final class Session {
         }
     }
 
-    func remove(_ account: Account) {
-        let current = stored.first { $0.id == account.id } ?? account
+    /// The Keychain holds one item for all accounts. Change it first so a locked Keychain leaves
+    /// everything, including drafts and unsent edits, in place for another attempt.
+    @discardableResult
+    func remove(_ account: Account, save: @MainActor ([Account]) -> Bool = Keychain.save) -> Bool {
+        guard let current = stored.first(where: { $0.id == account.id }),
+            current.cacheAccess === account.cacheAccess
+        else { return true }  // a stale dialog must not remove a later sign-in
+        let next = stored.filter { $0.id != current.id }
+        guard save(next) else { return false }
+        stored = next
         let st = state(account.id)
         let hosts = [current.site.host(), st?.baseURL?.host()].compactMap { $0?.lowercased() }
         // A bare key may have belonged to the account that just signed out.
         unresolvedLinks.removeAll { $0.host.map { hosts.contains($0.lowercased()) } ?? true }
         pendingOpens?.removeAll { $0.accountID == account.id }
         accountChanges[account.id] = UUID()
-        Notifier.shared.reset(account.id)
         connecting.removeAll { $0.id == account.id }
         st?.signOut()
         DiskCache.remove(current)
+        OutgoingWrites.shared.cancel(current.cacheAccess)
+        Notifier.shared.forget(current)
         IssueDetailStore.forget(account: account.id)
         Self.wholes.withLock { $0[account.id] = nil }
         states.removeAll { $0.id == account.id }
-        stored.removeAll { $0.id == account.id }
         unreachable[account.id] = nil
         if stored.isEmpty { isRestoring = false }
-        if let host = current.site.host() { forget(host: host) }
-        Keychain.save(stored)
+        if windowOpened?.target.accountID == current.id { windowOpened = nil }
+        if launchPreview?.accountID == current.id { launchPreview = nil }
+        if navigationRequest?.includes(current.id) == true { navigationRequest = nil }
+        if lastFilters?.includes(current.id) == true { lastFilters = nil }
+        writeTicks.removeAll()
+        // Close editors before purging their last drafts.
+        if IssueWindows.session === self { IssueWindows.forget(account: current.id) }
+        Drafts.shared.forget(account: current.id)
+        Bin.shared.forget(account: current.id)
+        forgetPreferences(current.id)
+        forget(host: current.site.host() ?? "", removing: current.id)
+        return true
+    }
+
+    private func forgetPreferences(_ id: UUID) {
+        defaults.removeObject(forKey: "accountTitle.\(id)")
+        defaults.removeObject(forKey: "accountColor.\(id)")
+        if customPresets.contains(where: { $0.filters.account == id || $0.filters.accounts?.contains(id) == true }) {
+            customPresets = customPresets.compactMap { preset in
+                guard let filters = preset.filters.excluding(id) else { return nil }
+                return CustomPreset(id: preset.id, name: preset.name, filters: filters)
+            }
+            savePresets()
+        }
+        let kept = hiddenPresets.filter { !$0.hasPrefix("\(id):") }
+        if kept != hiddenPresets {
+            hiddenPresets = kept
+            defaults.set(Array(kept).sorted(), forKey: "hiddenPresets")
+        }
+        defaults.removeObject(forKey: "allProjectsExpanded.\(id)")
+        if defaults.string(forKey: "lastCreateProject")?.hasPrefix("\(id)|") == true {
+            defaults.removeObject(forKey: "lastCreateProject")
+        }
+        if let folded = defaults.stringArray(forKey: "collapsedEpics"),
+            folded.contains(where: { $0.hasPrefix("\(id)|") })
+        {
+            defaults.set(folded.filter { !$0.hasPrefix("\(id)|") }, forKey: "collapsedEpics")
+        }
+        if let data = defaults.data(forKey: "lastIssueWindows"),
+            let targets = try? JSONDecoder().decode([IssueTarget].self, from: data),
+            targets.contains(where: { $0.accountID == id })
+        {
+            defaults.set(try? JSONEncoder().encode(targets.filter { $0.accountID != id }), forKey: "lastIssueWindows")
+        }
+        ScrollMemory.forget(account: id, defaults: defaults)
+        // The test host shares the installed app's preferences. Only a separate suite can clear shared history there.
+        guard
+            defaults !== UserDefaults.standard
+                || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        else { return }
+        if let data = defaults.data(forKey: "lastList"),
+            (try? JSONDecoder().decode(ListFilters.self, from: data))?.includes(id) != false
+        {
+            defaults.removeObject(forKey: "lastList")
+        }
+        // Older per-issue preferences and searches have keys but no account or site.
+        clearRecentSearches()
+        defaults.removeObject(forKey: "unsentWrites")
+        defaults.removeObject(forKey: "foldedSections")
+        defaults.removeObject(forKey: "childSorts")
     }
 
     /// A host no account uses (one removed or given a new site, or a site that failed to sign in): its Spotlight
     /// results open nothing, and its offline flag, which only a reply from it clears, kept Working Offline up for
     /// good. Cleared as a reply would, so a request still out to it is old news.
-    func forget(host: String) {
-        guard !stored.contains(where: { $0.site.host() == host }) else { return }
-        Spotlight.forget(host: host)
-        Connectivity.shared.reportSuccess(host: host)
+    func forget(host: String, removing account: UUID? = nil) {
+        let inUse = stored.contains(where: { $0.site.host() == host })
+        if !inUse || account != nil { Spotlight.forget(host: host, account: account, defaults: defaults) }
+        if !inUse { Connectivity.shared.reportSuccess(host: host) }
     }
 
     /// The sidebar's drag: reorders the live accounts and saves the order with them.
@@ -1400,11 +1508,9 @@ final class Session {
     // MARK: Sidebar presets
 
     /// Filters the user saved from the list, shown in the sidebar under their account (or All Accounts).
-    private(set) var customPresets: [CustomPreset] =
-        (try? JSONDecoder().decode(
-            [CustomPreset].self, from: UserDefaults.standard.data(forKey: "customPresets") ?? Data())) ?? []
+    private(set) var customPresets: [CustomPreset]
     /// Built-in entries the user hid; Settings brings them all back.
-    private(set) var hiddenPresets: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hiddenPresets") ?? [])
+    private(set) var hiddenPresets: Set<String>
 
     /// The list a Go menu shortcut opens: unified when several accounts are signed in.
     func filters(for smart: Smart) -> ListFilters? {
@@ -1511,31 +1617,31 @@ final class Session {
 
     func hidePreset(_ id: String) {
         hiddenPresets.insert(id)
-        UserDefaults.standard.set(Array(hiddenPresets).sorted(), forKey: "hiddenPresets")
+        defaults.set(Array(hiddenPresets).sorted(), forKey: "hiddenPresets")
     }
 
     func showHiddenPresets() {
         hiddenPresets = []
-        UserDefaults.standard.removeObject(forKey: "hiddenPresets")
+        defaults.removeObject(forKey: "hiddenPresets")
     }
 
     private func savePresets() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(customPresets), forKey: "customPresets")
+        defaults.set(try? JSONEncoder().encode(customPresets), forKey: "customPresets")
     }
 
     // MARK: Recent searches
 
-    var recentSearches: [String] { UserDefaults.standard.stringArray(forKey: "recentSearches") ?? [] }
+    var recentSearches: [String] { defaults.stringArray(forKey: "recentSearches") ?? [] }
 
     func recordSearch(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.count > 1 else { return }
         var list = recentSearches.filter { $0 != t }
         list.insert(t, at: 0)
-        UserDefaults.standard.set(Array(list.prefix(10)), forKey: "recentSearches")
+        defaults.set(Array(list.prefix(10)), forKey: "recentSearches")
     }
 
-    func clearRecentSearches() { UserDefaults.standard.removeObject(forKey: "recentSearches") }
+    func clearRecentSearches() { defaults.removeObject(forKey: "recentSearches") }
 
     // MARK: Deep links
 
@@ -1614,11 +1720,16 @@ final class Session {
         return states.first { st in st.projects.contains { $0.key == project } } ?? (allowFallback ? states.first : nil)
     }
 
-    /// Spotlight results carry "host|KEY".
+    /// A shared site's other accounts may have no access to this result. Only old items name a host.
     func open(spotlightID: String) {
         let parts = spotlightID.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
-        openLinkedIssue(parts[1], host: parts[0])
+        if let id = UUID(uuidString: parts[0]) {
+            guard stored.contains(where: { $0.id == id }) else { return }
+            open(IssueTarget(accountID: id, key: parts[1]))
+        } else {
+            openLinkedIssue(parts[1], host: parts[0])
+        }
     }
 
     /// "…/browse/ES-123", "…/jira/software/…/issues/ES-123" (or core) or "…?selectedIssue=ES-123" → "ES-123";

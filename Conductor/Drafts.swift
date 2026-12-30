@@ -174,6 +174,30 @@ final class Drafts {
         createWriter.save(creates)
     }
 
+    func forget(account id: UUID) {
+        Composer.handOverTyping()
+        guard
+            issues.keys.contains(where: { $0.accountID == id })
+                || creates.contains(where: { $0.accountID == id || $0.request.accountID == id })
+        else { return }
+        sending = sending.filter { $0.accountID != id }
+        issues = issues.filter { $0.key.accountID != id }
+        creates = creates.compactMap { draft in
+            guard (draft.accountID ?? draft.request.accountID) != id else { return nil }
+            // The project picker may have moved this draft to another account.
+            guard draft.request.accountID == id else { return draft }
+            var kept = draft
+            kept.request = CreateRequest(id: draft.id, accountID: draft.accountID, projectKey: draft.projectKey)
+            kept.lossyClone = nil
+            return kept
+        }
+        // A keystroke or an earlier save may still be on the writer's queue.
+        issueWriter.save(issues)
+        createWriter.save(creates)
+        issueWriter.flush()
+        createWriter.flush()
+    }
+
     private static func load<T: Decodable>(_ key: String) -> T? {
         UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }

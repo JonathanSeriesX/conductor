@@ -190,11 +190,18 @@ struct JiraClient: Sendable {
     private func perform(_ original: URLRequest, session: URLSession = .shared, delegate: StopAtRedirect? = nil)
         async throws -> (Data, URLResponse)
     {
+        // A write may have waited in the queue, for a token refresh or for the rate limiter during sign-out.
+        func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+            guard !account.cacheAccess.isRemoved else { throw CancellationError() }
+            let result = try await session.data(for: request, delegate: delegate)
+            guard !account.cacheAccess.isRemoved else { throw CancellationError() }
+            return result
+        }
         var request = original
         let url = original.url!
         guard let grant = account.oauth else {
             if url.host == account.site.host { request.setValue(authHeader, forHTTPHeaderField: "Authorization") }
-            return try await session.data(for: request, delegate: delegate)
+            return try await send(request)
         }
         let prefix = "/ex/jira/" + grant.cloudID.uuidString.lowercased()
         if var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -209,18 +216,19 @@ struct JiraClient: Sendable {
         guard let target = request.url, target.scheme == "https", target.host() == OAuth.api.host(),
             target.port == nil, target.user == nil, target.password == nil,
             target.standardized.path.hasPrefix(prefix + "/rest/")
-        else { return try await session.data(for: original, delegate: delegate) }
+        else { return try await send(original) }
 
+        guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         let access = try await grant.access()
         try Task.checkCancellation()
         request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
-        let first = try await session.data(for: request, delegate: delegate)
+        let first = try await send(request)
         guard (first.1 as? HTTPURLResponse)?.statusCode == 401 else { return first }
         // Only a definitive rejection can replay a write. Other requests may have rotated this pair already.
         let fresh = try await grant.access(replacing: access)
         try Task.checkCancellation()
         request.setValue("Bearer " + fresh, forHTTPHeaderField: "Authorization")
-        let retry = try await session.data(for: request, delegate: delegate)
+        let retry = try await send(request)
         if (retry.1 as? HTTPURLResponse)?.statusCode == 401 {
             throw JiraError(status: 401, data: retry.0, oauth: true)
         }
@@ -789,6 +797,7 @@ struct JiraClient: Sendable {
         }
         // Merged, not replaced: pages named at once (a prefetch completes eight) would drop each other's names.
         let all = account.cacheAccess.mentions.withLock { [names] in
+            guard !account.cacheAccess.isRemoved else { return $0.names }
             $0.names.merge(names) { _, new in new }
             return $0.names
         }
@@ -803,7 +812,9 @@ struct JiraClient: Sendable {
     func knowing(_ people: [JiraUser]) {
         guard server else { return }
         let names = Dictionary(people.map { ($0.accountId, $0.displayName) }) { first, _ in first }
-        account.cacheAccess.mentions.withLock { $0.names.merge(names) { _, new in new } }
+        account.cacheAccess.mentions.withLock {
+            if !account.cacheAccess.isRemoved { $0.names.merge(names) { _, new in new } }
+        }
     }
 
     /// Server: each issue's epic, read from its epic-link field as a bare key, gets its summary, status and type,

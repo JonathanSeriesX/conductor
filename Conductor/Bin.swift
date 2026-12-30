@@ -116,6 +116,7 @@ final class Bin {
     nonisolated private static let dir = URL.applicationSupportDirectory.appending(
         path: "Conductor/bin", directoryHint: .isDirectory)
     nonisolated private static let file = dir.appending(path: "items.json")
+    private let directory: URL
 
     /// Writes an attachment's bytes beside the list and names the file for `.attachment`.
     nonisolated static func store(_ data: Data, _ name: String) -> String {
@@ -125,22 +126,31 @@ final class Bin {
         return file
     }
 
+    /// A deletion can finish after sign-out, even after the same account has been added again.
+    func put(_ kind: BinItem.Kind, account: Account, key: String) {
+        guard !account.cacheAccess.isRemoved else {
+            discard(kind)
+            return
+        }
+        put(kind, account: account.id, key: key)
+    }
+
     func put(_ kind: BinItem.Kind, account: UUID?, key: String) {
         items.insert(BinItem(id: UUID(), date: .now, accountID: account, key: key, kind: kind), at: 0)
-        for old in items.dropFirst(100) { discard(old) }
+        for old in items.dropFirst(100) { discard(old.kind) }
         items = Array(items.prefix(100))
         save()
     }
 
     func remove(_ item: BinItem) {
-        discard(item)
+        discard(item.kind)
         items.removeAll { $0.id == item.id }
         save()
     }
 
     /// All it shows: Jira may yet refuse one on its way, and it comes back here.
     func empty() {
-        for i in shown { discard(i) }
+        for i in shown { discard(i.kind) }
         items.removeAll { !restoring.contains($0.id) }
         save()
     }
@@ -149,14 +159,17 @@ final class Bin {
     /// place if Jira refuses it.
     func restore(_ item: BinItem, session: Session) -> Task<Void, any Error> {
         restoring.insert(item.id)
-        let id = OutgoingWrites.shared.begin([item.key])
+        let access = item.accountID.flatMap(session.state)?.account.cacheAccess
+        let id = OutgoingWrites.shared.begin([item.key], access: access)
         return Task {
             defer {
                 restoring.remove(item.id)
                 OutgoingWrites.shared.end(id)
             }
-            do { try await send(item, session: session) } catch {
-                OutgoingWrites.shared.refused([item.key])
+            // Sign-out may have removed the item or narrowed a shared preset before this task ran.
+            guard let current = items.first(where: { $0.id == item.id }) else { return }
+            do { try await send(current, session: session) } catch {
+                OutgoingWrites.shared.refused([item.key], access: access)
                 throw error
             }
         }
@@ -176,7 +189,7 @@ final class Bin {
         case .comment(let body): try await c.addComment(item.key, body: body)
         case .attachment(let name, let file):
             try await c.uploadAttachment(
-                item.key, data: try Data(contentsOf: Self.dir.appending(path: file)), filename: name)
+                item.key, data: try Data(contentsOf: directory.appending(path: file)), filename: name)
         case .link(let type, let from, let to): try await c.link(type: type, from: from, to: to)
         case .worklog(let seconds, let comment, let started):
             try await c.addWorklog(
@@ -197,15 +210,40 @@ final class Bin {
         session.touched(item.key)
     }
 
-    private func discard(_ item: BinItem) {
-        if case .attachment(_, let file) = item.kind {
-            try? FileManager.default.removeItem(at: Self.dir.appending(path: file))
+    private func discard(_ kind: BinItem.Kind) {
+        if case .attachment(_, let file) = kind {
+            try? FileManager.default.removeItem(at: directory.appending(path: file))
         }
+    }
+
+    func forget(account id: UUID) {
+        guard
+            items.contains(where: {
+                if case .preset(let p) = $0.kind {
+                    return p.filters.account == id || p.filters.accounts?.contains(id) == true
+                }
+                return $0.accountID == id
+            })
+        else { return }
+        items = items.compactMap { item in
+            if case .preset(var p) = item.kind {
+                guard let filters = p.filters.excluding(id) else { return nil }
+                p.filters = filters
+                return BinItem(
+                    id: item.id, date: item.date, accountID: filters.account, key: item.key, kind: .preset(p))
+            }
+            guard item.accountID == id else { return item }
+            discard(item.kind)
+            return nil
+        }
+        save()
+        writer.flush()
     }
 
     private let writer: SnapshotWriter<[BinItem]>
 
     init(file: URL = Bin.file) {
+        directory = file.deletingLastPathComponent()
         items = (try? JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file))) ?? []
         writer = SnapshotWriter(file: file)
         // Quitting writes what is still waiting, before the app goes.

@@ -128,6 +128,34 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(session.windowOpened?.target, target)
     }
 
+    func testSpotlightOpensOnlyItsOwnAccountAndSignOutClosesOnlyItsWindows() async throws {
+        let first = account("shared")
+        let other = account("shared")
+        let session = Session(accounts: [first, other])
+        restoredWindows()
+        attach(first, to: session)
+        attach(other, to: session)
+        let mine = IssueTarget(accountID: first.id, key: "QA-26")
+        let theirs = IssueTarget(accountID: other.id, key: mine.key)
+        let oldLink = Spotlight.identifier(mine.key, account: first)
+        session.open(spotlightID: Spotlight.identifier(theirs.key, account: other))
+        await IssueWindows.opening?.value
+        let kept = try XCTUnwrap(IssueWindows.window(for: theirs))
+        XCTAssertNil(IssueWindows.window(for: mine))
+        session.open(spotlightID: oldLink)
+        await IssueWindows.opening?.value
+        let closed = try XCTUnwrap(IssueWindows.window(for: mine))
+        XCTAssertTrue(closed.isVisible)
+        XCTAssertTrue(session.remove(first) { $0 == [other] })
+        session.open(spotlightID: oldLink)
+        await IssueWindows.opening?.value
+        XCTAssertFalse(closed.isVisible)
+        XCTAssertNil(IssueWindows.window(for: mine))
+        XCTAssertTrue(kept.isVisible)
+        XCTAssertTrue(IssueWindows.window(for: theirs) === kept)
+        XCTAssertNil(session.windowOpened)
+    }
+
     func testBareLinkWaitsForItsProjectWhenAnotherAccountIsCached() async throws {
         let other = account("cached")
         let right = account("uncached")

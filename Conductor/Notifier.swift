@@ -78,6 +78,46 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         windows[id] = date.map(PollWindow.init)
     }
 
+    /// An add can still be in flight when sign-out enumerates notifications. Finish it first, and
+    /// hold additions from a new sign-in until the old one's requests are gone.
+    private static var writing: Task<Void, Error>?
+    @discardableResult private static func write(_ operation: @escaping @MainActor () async throws -> Void)
+        -> Task<Void, Error>
+    {
+        let task = Task { [writing] in
+            _ = await writing?.result
+            try await operation()
+        }
+        writing = task
+        return task
+    }
+
+    static func belongs(_ request: UNNotificationRequest, to account: Account) -> Bool {
+        let info = request.content.userInfo
+        if let id = info["accountID"] as? String { return UUID(uuidString: id) == account.id }
+        // Older reminders only identify the site. They cannot safely outlive either login on that site.
+        guard let raw = info["url"] as? String, let url = URL(string: raw) else { return false }
+        return JiraClient(account: account).browseURL(url.lastPathComponent) == url
+    }
+
+    func forget(_ account: Account) {
+        reset(account.id)
+        if session?.accounts.contains(where: { $0.site == account.site }) != true {
+            announced = announced.filter { $0.site != account.site }
+        }
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let cleanup = Self.write {
+            let center = UNUserNotificationCenter.current()
+            let pending = await center.pendingNotificationRequests()
+            let ids = pending.filter { Self.belongs($0, to: account) }.map(\.identifier)
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            let delivered = await center.deliveredNotifications()
+            let shown = delivered.map(\.request).filter { Self.belongs($0, to: account) }.map(\.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: shown)
+        }
+        _ = OutgoingWrites.shared.track([]) { _ = await cleanup.result }
+    }
+
     func poll(_ account: Account, at now: Date, deliver: (Notice) -> Void) async {
         guard !Task.isCancelled else { return }
         guard let window = windows[account.id] else {
@@ -193,8 +233,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             "url": notice.url.absoluteString, "accountID": notice.target.accountID.uuidString,
             "issueKey": notice.target.key,
         ]
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        Self.write { try await UNUserNotificationCenter.current().add(request) }
         if !NSApp.isActive {
             unread += 1
             NSApp.dockTile.badgeLabel = "\(unread)"
@@ -208,10 +248,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Reminders
 
-    private static func reminderID(_ url: URL) -> String { "remind|" + url.absoluteString }
+    static func reminderID(_ account: Account, key: String) -> String { "remind|\(account.id)|\(key)" }
+    private static func legacyID(_ account: Account, key: String) -> String {
+        "remind|" + JiraClient(account: account).browseURL(key).absoluteString
+    }
 
     /// One reminder per issue: setting another replaces it. Clicking the banner opens the issue.
-    static func remind(_ url: URL, key: String, summary: String, at date: Date) async throws {
+    static func remind(_ account: Account, key: String, summary: String, at date: Date) async throws {
+        guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         let center = UNUserNotificationCenter.current()
         guard try await center.requestAuthorization(options: [.alert, .sound]) else {
             throw CocoaError(
@@ -226,22 +270,36 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.title = String(localized: "Reminder: \(key)")
         content.body = summary
         content.sound = .default
-        content.userInfo = ["url": url.absoluteString]
+        content.userInfo = [
+            "url": JiraClient(account: account).browseURL(key).absoluteString,
+            "accountID": account.id.uuidString, "issueKey": key,
+        ]
         let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        try await center.add(
-            UNNotificationRequest(
-                identifier: reminderID(url), content: content,
-                trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)))
+        let request = UNNotificationRequest(
+            identifier: reminderID(account, key: key), content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+        try await write {
+            guard !account.cacheAccess.isRemoved else { throw CancellationError() }
+            try await center.add(request)
+            center.removePendingNotificationRequests(withIdentifiers: [legacyID(account, key: key)])
+        }.value
     }
 
-    static func reminder(for url: URL) async -> Date? {
+    static func reminder(for account: Account, key: String) async -> Date? {
+        _ = await writing?.result
+        guard !account.cacheAccess.isRemoved else { return nil }
+        let ids = [reminderID(account, key: key), legacyID(account, key: key)]
         let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
-        return (pending.first { $0.identifier == reminderID(url) }?.trigger as? UNCalendarNotificationTrigger)?
+        return (pending.first { ids.contains($0.identifier) }?.trigger as? UNCalendarNotificationTrigger)?
             .nextTriggerDate()
     }
 
-    static func cancelReminder(for url: URL) {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [reminderID(url)])
+    static func cancelReminder(for account: Account, key: String) {
+        write {
+            guard !account.cacheAccess.isRemoved else { return }
+            let ids = [reminderID(account, key: key), legacyID(account, key: key)]
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        }
     }
 
     nonisolated func userNotificationCenter(

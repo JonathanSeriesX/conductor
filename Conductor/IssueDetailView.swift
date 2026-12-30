@@ -437,7 +437,7 @@ final class IssueDetailStore {
             shown += 1
             LaunchProbe.once("issue.fresh")
             DiskCache.saveAsync(fresh, account: state.account, name: "issue-\(key)")
-            Spotlight.index([fresh], host: state.host)
+            Spotlight.index([fresh], account: state.account)
             if let moves {
                 update(\.transitions, moves)
                 state.learnTransitions(moves, of: fresh)
@@ -460,7 +460,7 @@ final class IssueDetailStore {
             if error is JiraClient.IssueNotFound {
                 gone = true
                 issue = nil
-                Spotlight.remove(key, host: state.host)
+                Spotlight.remove(key, account: state.account)
                 return
             }
             // Nobody is looking at a closed window's page, and its alert would bring the window back.
@@ -573,8 +573,9 @@ final class IssueDetailStore {
 
     /// Jira refused a write: said on the page, by the issue's key when it has moved on to another; its window closed
     /// meanwhile, on the window in front.
-    func refused(_ target: IssueTarget, _ error: any Error) {
-        OutgoingWrites.shared.refused([target.key])
+    func refused(_ target: IssueTarget, _ error: any Error, access: Account.CacheAccess) {
+        guard !access.isRemoved else { return }
+        OutgoingWrites.shared.refused([target.key], access: access)
         let named = "\(target.key) — \(error.localizedDescription)"
         if paused {
             IssueWindows.report(named)
@@ -607,7 +608,7 @@ final class IssueDetailStore {
                 self.changed.insert(target)
                 ok = true
             } catch {
-                if !error.isCancelled { self.refused(target, error) }
+                if !error.isCancelled { self.refused(target, error, access: client.account.cacheAccess) }
                 ok = false
             }
             finish(ok)
@@ -619,7 +620,9 @@ final class IssueDetailStore {
             }
             return ok
         }
-        return ordered ? state.writes.enqueue([key], write) : OutgoingWrites.shared.track([key], write)
+        return ordered
+            ? state.writes.enqueue([key], write)
+            : OutgoingWrites.shared.track([key], access: client.account.cacheAccess, write)
     }
 }
 
@@ -927,6 +930,7 @@ private struct IssuePage: View, @MainActor Equatable {
     }
 
     private func stash() {
+        guard jira?.account.cacheAccess.isRemoved == false else { return }
         Drafts.shared.update(target) {
             $0.description = ui.descriptionDraft
             $0.descriptionMentions = ui.descriptionMentions
@@ -1736,13 +1740,12 @@ private struct IssuePage: View, @MainActor Equatable {
                         Divider()
                         Button("Delete", systemImage: "trash", role: .destructive) {
                             // The bytes first, so the Bin can upload them again.
-                            let account = target.accountID
                             remove(\.fields.attachment, a.id, ordered: false) { c in
                                 let data = try await c.data(for: a.content)
                                 try await c.deleteAttachment(id: a.id)
                                 await Bin.shared.put(
                                     .attachment(filename: a.filename, file: Bin.store(data, a.filename)),
-                                    account: account, key: key)
+                                    account: c.account, key: key)
                             }
                         }
                     }
@@ -1838,12 +1841,12 @@ private struct IssuePage: View, @MainActor Equatable {
                                 Button("Remove Link", systemImage: "link.badge.minus", role: .destructive) {
                                     // `link(type:from:to:)` reads "from <outward> to": this issue is `from`
                                     // when its side of the link carries the outward wording.
-                                    let account = target.accountID
                                     let (from, to) = link.outwardIssue != nil ? (key, o.key) : (o.key, key)
                                     remove(\.fields.issuelinks, link.id) {
                                         try await $0.deleteLink(id: link.id)
                                         await Bin.shared.put(
-                                            .link(type: link.type.name, from: from, to: to), account: account, key: key)
+                                            .link(type: link.type.name, from: from, to: to), account: $0.account,
+                                            key: key)
                                     }
                                 }
                             }
@@ -1911,12 +1914,11 @@ private struct IssuePage: View, @MainActor Equatable {
             Spacer()
             if w.author?.accountId == jira?.me?.accountId {
                 DeleteButton(help: "Delete work log") {
-                    let account = target.accountID
                     remove(\.logs, w.id) {
                         try await $0.deleteWorklog(key, id: w.id)
                         await Bin.shared.put(
                             .worklog(seconds: w.timeSpentSeconds, comment: w.comment, started: w.started),
-                            account: account, key: key)
+                            account: $0.account, key: key)
                     }
                 }
             }
@@ -2005,7 +2007,11 @@ private struct IssuePage: View, @MainActor Equatable {
                         Button("Save") { saveCommentEdit(c) }.glassButton(prominent: true)
                             .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             .disabled(ui.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }), keep: { draft in Drafts.shared.keep(target) { $0.edit = draft } }, floatingSuggestions: false
+                    }),
+                keep: { draft in
+                    guard jira?.account.cacheAccess.isRemoved == false else { return }
+                    Drafts.shared.keep(target) { $0.edit = draft }
+                }, floatingSuggestions: false
             )
             .focusSoon(focus, if: !ui.broughtBack.contains(.comment))
             .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.comment) } }
@@ -2068,15 +2074,18 @@ private struct IssuePage: View, @MainActor Equatable {
         }
     }
 
-    private var commentComposer: some View {
-        CommentComposer(
-            target: target, disabled: !live || ui.editingCommentID != nil, focusRequest: ui.commentRequest,
-            uploadImage: uploadPasted
-        ) { doc in
-            postComment(doc)
+    @ViewBuilder private var commentComposer: some View {
+        if let access = jira?.account.cacheAccess {
+            CommentComposer(
+                target: target, access: access, disabled: !live || ui.editingCommentID != nil,
+                focusRequest: ui.commentRequest,
+                uploadImage: uploadPasted
+            ) { doc in
+                postComment(doc)
+            }
+            .id(ObjectIdentifier(store))  // reads its draft afresh: written elsewhere since, for the same issue
+            .pageTarget(PageTarget.composer, in: pageReveal)
         }
-        .id(ObjectIdentifier(store))  // reads its draft afresh: written elsewhere since, for the same issue
-        .pageTarget(PageTarget.composer, in: pageReveal)
     }
 
     // MARK: Toolbar
@@ -2227,8 +2236,8 @@ private struct IssuePage: View, @MainActor Equatable {
             .help("Remind me (⌥⌘R)")
             .disabled(!store.hasIssue)
             .popover(isPresented: $ui.showRemind, arrowEdge: .bottom) {
-                if let url = jira?.client.browseURL(key) {
-                    ReminderView(url: url, key: key, summary: store.hasIssue ? shown.summary : "") {
+                if let jira {
+                    ReminderView(account: jira.account, key: key, summary: store.hasIssue ? shown.summary : "") {
                         ui.showRemind = false
                     }
                 }
@@ -2478,10 +2487,9 @@ private struct IssuePage: View, @MainActor Equatable {
         guard let t = store.transitions.first(where: { $0.id == id }), let old = store.issue?.fields.status else {
             return
         }
-        let account = target.accountID
         optimistic(\.status, t.to) {
             try await $0.transition(key, to: id)
-            await Bin.shared.put(.status(old), account: account, key: key)
+            await Bin.shared.put(.status(old), account: $0.account, key: key)
         }
     }
 
@@ -2489,7 +2497,6 @@ private struct IssuePage: View, @MainActor Equatable {
     private func setParent(_ new: String?) {
         let old = store.issue?.fields.parent?.key
         let subtask = store.issue?.fields.issuetype.isSubtask == true
-        let account = target.accountID
         let parent = new.map { key in
             let cached = jira?.peek[key]
             let fields = cached?.fields
@@ -2500,7 +2507,7 @@ private struct IssuePage: View, @MainActor Equatable {
         }
         optimistic(\.parent, parent) {
             try await $0.editIssue(key, fields: $0.parentFields(new, subtask: subtask))
-            await Bin.shared.put(.parent(old), account: account, key: key)
+            await Bin.shared.put(.parent(old), account: $0.account, key: key)
         }
     }
 
@@ -2574,7 +2581,7 @@ private struct IssuePage: View, @MainActor Equatable {
         Task {
             // Reopened only where it was written: the store knows which issue the page is on now, `self.key` (this
             // copy of the view's) only which it was on.
-            guard !(await write.value) else { return }
+            guard !(await write.value), jira?.account.cacheAccess.isRemoved == false else { return }
             let shown = store.key == key && store.account == target.accountID && !store.paused
             if shown, ui.summaryDraft != nil || ui.summarySession != session { return }
             Drafts.shared.update(target) { $0.summary = draft }
@@ -2603,8 +2610,9 @@ private struct IssuePage: View, @MainActor Equatable {
                 session.touched(key)
             } catch {
                 if let undo = finish(false) { session.announce([old], change: undo) }
+                guard !state.account.cacheAccess.isRemoved else { return }
                 Drafts.shared.update(old) { $0.summary = draft }
-                if !error.isCancelled { store.refused(old, error) }
+                if !error.isCancelled { store.refused(old, error, access: state.account.cacheAccess) }
             }
         }
     }
@@ -2671,7 +2679,7 @@ private struct IssuePage: View, @MainActor Equatable {
             // Back in its issue's editor, kept on disk, as the page may show another issue by now. One opened there
             // since keeps its text; the closed one's stash may not have caught up and still hold this very draft.
             let open = Drafts.shared[t].description
-            guard !saved, open == nil || open == draft else { return }
+            guard !saved, jira?.account.cacheAccess.isRemoved == false, open == nil || open == draft else { return }
             Drafts.shared.update(t) {
                 ($0.description, $0.descriptionMentions, $0.descriptionOriginal) = (draft, mentions, original)
             }
@@ -2706,7 +2714,7 @@ private struct IssuePage: View, @MainActor Equatable {
 
     /// Keep a draft with its parent when moving to another thread or issue.
     private func keepReply(on issue: IssueTarget) {
-        guard let root = ui.replyingTo else { return }
+        guard let root = ui.replyingTo, session.state(issue.accountID) != nil else { return }
         Composer.handOverTyping()
         guard !ui.replyDraft.isEmpty else { return }
         Drafts.shared.update(issue) {
@@ -2742,7 +2750,7 @@ private struct IssuePage: View, @MainActor Equatable {
         cancelReply()
         Task {
             defer { ui.sendingReplies.remove(t) }
-            guard !(await write.value) else { return }
+            guard !(await write.value), jira?.account.cacheAccess.isRemoved == false else { return }
             Composer.handOverTyping()
             if store.key == t.key, store.account == t.accountID, !store.paused, !OutgoingWrites.shared.quitting,
                 ui.editingCommentID == nil, ui.replyingTo == nil || ui.replyingTo == root,
@@ -2767,10 +2775,9 @@ private struct IssuePage: View, @MainActor Equatable {
     private func deleteComment(_ c: Comment) {
         guard !PendingID.holds(c.id) else { return }
         if c.id == ui.replyingTo { cancelReply() }  // its thread may go with it
-        let account = target.accountID
         remove(\.thread, c.id) {
             try await $0.deleteComment(key, id: c.id)
-            await Bin.shared.put(.comment(c.body), account: account, key: key)
+            await Bin.shared.put(.comment(c.body), account: $0.account, key: key)
         }
     }
 
@@ -2789,7 +2796,8 @@ private struct IssuePage: View, @MainActor Equatable {
             let saved = await write.value
             // As a failed description save: an editor opened there since keeps its text.
             let open = Drafts.shared[t]
-            guard !saved, open.editingComment == nil || open.edit == draft else { return }
+            guard !saved, jira?.account.cacheAccess.isRemoved == false, open.editingComment == nil || open.edit == draft
+            else { return }
             Drafts.shared.update(t) {
                 ($0.editingComment, $0.edit, $0.editMentions, $0.editOriginal) = (c.id, draft, mentions, original)
             }
@@ -2853,7 +2861,7 @@ private struct IssuePage: View, @MainActor Equatable {
     /// For composers: the pasted image becomes an attachment, and the draft links to it.
     private func uploadPasted(_ data: Data, _ name: String) async throws -> URL {
         guard let jira else { throw CancellationError() }
-        let id = OutgoingWrites.shared.begin([key])
+        let id = OutgoingWrites.shared.begin([key], access: jira.account.cacheAccess)
         let uploaded: [Attachment]
         do {
             defer { OutgoingWrites.shared.end(id) }
@@ -2871,6 +2879,7 @@ private struct IssuePage: View, @MainActor Equatable {
 /// Owns the comment draft, so each keystroke re-evaluates this small view and not the whole issue page.
 struct CommentComposer: View {
     let target: IssueTarget
+    let access: Account.CacheAccess
     let disabled: Bool
     let focusRequest: Int
     let uploadImage: (Data, String) async throws -> URL
@@ -2899,6 +2908,7 @@ struct CommentComposer: View {
                         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
                             || Drafts.shared.sending.contains(target))),
             keep: { draft in
+                guard !access.isRemoved else { return }
                 used()
                 Drafts.shared.keep(target) { $0.comment = draft }
             }, onUse: used, sent: sent
@@ -2910,6 +2920,7 @@ struct CommentComposer: View {
         .onChange(of: target) { _, new in load(new) }
         .onChange(of: Drafts.shared.sending.contains(target)) { _, sending in if !sending { load(target) } }
         .onChange(of: text) {
+            guard !access.isRemoved else { return }
             Drafts.shared.update(target) {
                 $0.comment = text
                 $0.commentMentions = mentions
@@ -2929,7 +2940,9 @@ struct CommentComposer: View {
     private func post() {
         Composer.handOverTyping()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, !disabled, !Drafts.shared.sending.contains(target) else { return }
+        guard !access.isRemoved,
+            !body.isEmpty, !disabled, !Drafts.shared.sending.contains(target)
+        else { return }
         let (t, named) = (target, mentions)
         Drafts.shared.send(t, text: text, mentions: named)
         let write = send(ADFNode.document(markdown: body, mentions: named))
@@ -2939,7 +2952,10 @@ struct CommentComposer: View {
             focused = false
             NSApp.keyWindow?.focusList()
         }
-        Task { Drafts.shared.sent(t, ok: await write.value) }
+        Task {
+            let saved = await write.value
+            if !access.isRemoved { Drafts.shared.sent(t, ok: saved) }
+        }
     }
 }
 

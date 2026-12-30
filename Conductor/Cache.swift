@@ -85,7 +85,9 @@ enum DiskCache {
     private static let hex = Array("0123456789abcdef".utf8)
 
     static func load<T: Decodable>(_ type: T.Type = T.self, account: Account, name: String) -> T? {
-        guard let data = try? Data(contentsOf: file(account, name)) else { return nil }
+        guard !account.cacheAccess.isRemoved, let data = try? Data(contentsOf: file(account, name)),
+            !account.cacheAccess.isRemoved
+        else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
@@ -190,7 +192,7 @@ enum DiskCache {
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(Spotlight.wholeKey("")) {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        try? await CSSearchableIndex.default().deleteAllSearchableItems()
+        await Spotlight.clear()
     }
 
     // MARK: Images
@@ -307,11 +309,31 @@ enum DiskCache {
 }
 
 /// Spotlight knows every issue the app has seen: search "ES-123" or a summary from anywhere and land in Conductor.
-enum Spotlight {
+@MainActor enum Spotlight {
+    /// Keep a slow index write ahead of the deletion on sign-out, and that deletion ahead of a fresh sign-in.
+    private static var pending: Task<Void, Never>?
+    private static func submit(_ operation: @escaping @Sendable () async throws -> Void) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        pending = Task.detached(priority: .utility) { [pending] in
+            await pending?.value
+            do { try await operation() } catch { NSLog("Spotlight update failed: %@", error.localizedDescription) }
+        }
+    }
+
+    static func clear() async {
+        submit { try await CSSearchableIndex.default().deleteAllSearchableItems() }
+        await pending?.value
+    }
+
+    nonisolated static func identifier(_ key: String, account: Account) -> String {
+        "\(account.id.uuidString)|\(key)"
+    }
+
     /// Builds and submits the items on a background thread: a list fetch or the warm pass hands over hundreds.
-    static func index(_ issues: [Issue], host: String) {
+    static func index(_ issues: [Issue], account: Account) {
         guard !issues.isEmpty else { return }
-        Task.detached(priority: .utility) {
+        submit {
+            guard !account.cacheAccess.isRemoved else { return }
             let items = issues.map { issue -> CSSearchableItem in
                 let a = CSSearchableItemAttributeSet(contentType: .text)
                 a.title = "\(issue.key)  \(issue.fields.summary)"
@@ -321,25 +343,30 @@ enum Spotlight {
                 a.keywords = [issue.key, issue.fields.project?.key ?? "", issue.fields.issuetype.name]
                 a.identifier = issue.key
                 let item = CSSearchableItem(
-                    uniqueIdentifier: "\(host)|\(issue.key)", domainIdentifier: host, attributeSet: a)
+                    uniqueIdentifier: identifier(issue.key, account: account), domainIdentifier: account.id.uuidString,
+                    attributeSet: a)
                 item.expirationDate = .distantFuture
                 return item
             }
-            try? await CSSearchableIndex.default().indexSearchableItems(items)
+            try await CSSearchableIndex.default().indexSearchableItems(items)
         }
     }
 
-    /// Where the date is kept on which a site's whole warm scope last went to the index (see `AccountState.warm`):
-    /// gone with the site's items, so the pass after sends them all again.
-    static func wholeKey(_ host: String) -> String { "spotlightWhole|\(host)" }
+    /// The last full pass, separately for each login. Old host-only stamps cannot skip the first per-login pass.
+    nonisolated static func wholeKey(_ domain: String) -> String { "spotlightWhole|\(domain)" }
 
     /// An issue Jira no longer has (a 404 on opening it): Spotlight went on offering it (CON-346).
-    static func remove(_ key: String, host: String) {
-        CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: ["\(host)|\(key)"])
+    static func remove(_ key: String, account: Account) {
+        guard !account.cacheAccess.isRemoved else { return }
+        let items = [identifier(key, account: account), "\(account.site.host() ?? "")|\(key)"]
+        submit { try await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: items) }
     }
 
-    static func forget(host: String) {
-        UserDefaults.standard.removeObject(forKey: wholeKey(host))
-        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [host])
+    static func forget(host: String, account: UUID? = nil, defaults: UserDefaults = .standard) {
+        // Legacy results belonged to the whole site. A second account there may not see the same issues.
+        let domains = [host, account?.uuidString].compactMap { $0 }
+        for domain in domains { defaults.removeObject(forKey: wholeKey(domain)) }
+        submit { try await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: domains) }
+        if let pending { _ = OutgoingWrites.shared.track([]) { await pending.value } }
     }
 }

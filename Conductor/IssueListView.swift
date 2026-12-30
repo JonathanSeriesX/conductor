@@ -315,7 +315,7 @@ final class IssueListStore {
         state.warmTransitions(page.issues)
         if cache {
             if nextPageToken == nil, remembers { remember(page.issues, jql: jql, state: state) }
-            Spotlight.index(changed, host: state.host)
+            Spotlight.index(changed, account: state.account)
         }
         return page
     }
@@ -1723,7 +1723,7 @@ struct IssueListView: View {
         store.begin(rows.map(\.target))
         _ = state.writes.enqueue(rows.map(\.issue.key)) {
             do { try await op() } catch {
-                OutgoingWrites.shared.refused(rows.map(\.issue.key))
+                OutgoingWrites.shared.refused(rows.map(\.issue.key), access: state.account.cacheAccess)
                 store.error = error.localizedDescription
             }
             for row in rows {
@@ -2713,10 +2713,9 @@ struct IssueMenu: View {
                             get: { t.to.id == issues.first?.fields.status.id },
                             set: { on in
                                 guard on else { return }
-                                let account = state.id
                                 edit(issues, \.fields.status, to: { _ in t.to }) { client, key, old in
                                     try await client.transition(key, to: t.id)
-                                    await Bin.shared.put(.status(old), account: account, key: key)
+                                    await Bin.shared.put(.status(old), account: client.account, key: key)
                                 }
                             })
                     ) { Text(t.name) }

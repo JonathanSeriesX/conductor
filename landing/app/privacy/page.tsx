@@ -18,10 +18,16 @@ export default function Privacy() {
       <h2>On your Mac</h2>
       <p>
         Conductor keeps your sign-in details in the macOS Keychain. It caches
-        copies of tickets and attachments so they open quickly next time.
-        Spotlight indexes ticket details, including keys and titles, so you can
-        find tickets without opening Conductor. Removing an account deletes its
-        saved sign-in details and its cache.
+        tickets, attachments and user profiles for quick access. Spotlight
+        indexes ticket details, including keys and titles, so you can find
+        tickets without opening Conductor.
+      </p>
+      <p>
+        Signing out removes that account’s sign-in details, cache, drafts, saved
+        filters, Bin items, reminders and notifications from this Mac. It also
+        clears recent searches for all accounts and older reminders shared by
+        accounts on the same site. Other accounts keep their shared filters.
+        Nothing changes in Jira or in files you saved separately.
       </p>
 
       <h2>Over the network</h2>

@@ -303,7 +303,9 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         let file = attachment(first)
         let url = file.content
         let target = IssueTarget(accountID: first.id, key: "QA-1")
+        let kept = IssueTarget(accountID: other.id, key: target.key)
         Drafts.shared.keep(target) { $0.comment = "unsent" }
+        Drafts.shared.keep(kept) { $0.comment = "other" }
         defer { Drafts.shared.keep(target) { $0 = IssueDraft() } }
 
         func icon(_ size: Int) -> Data {
@@ -338,7 +340,9 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(DiskCache.imageDataNow(for: url, account: other), icon(22))
         XCTAssertEqual(try Data(contentsOf: remaining), icon(22))
         XCTAssertEqual(try Data(contentsOf: export), icon(16))
-        XCTAssertEqual(Drafts.shared[target].comment, "unsent")
+        XCTAssertNil(Drafts.shared.issues[target])
+        XCTAssertTrue(Drafts.shared[target].isEmpty)
+        XCTAssertEqual(Drafts.shared[kept].comment, "other")
     }
 
     func testLegacyMediaCleanupKeepsCurrentAccountsAndUnrelatedFiles() async throws {
@@ -600,7 +604,7 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         AccountLifecycleStub.release(route, displayName: "Old response")
         await restore.value
         await DiskCache.drained()
-        let cached: JiraUser? = DiskCache.load(account: account, name: "me")
+        let cached: JiraUser? = DiskCache.load(account: st.account, name: "me")
         XCTAssertEqual(cached?.displayName, "valid")
         XCTAssertTrue(session.state(account.id) === st)
         XCTAssertNil(st.error)
