@@ -950,6 +950,17 @@ final class Session {
     }
     var focusSearchRequested = false
     var reloadTick = 0
+    let recoveredInBackground = PassthroughSubject<Void, Never>()
+
+    private func recovered(automatic: Bool) {
+        // A token site's automatic recovery must not wake OAuth pages on a different site.
+        if automatic, !NSApp.isActive, states.contains(where: { $0.account.oauth != nil }) {
+            recoveredInBackground.send()
+        } else {
+            reloadTick += 1
+        }
+    }
+
     /// The user's own refreshes (⌘R, the Refresh button, a pull): VoiceOver hears what one changed in the list.
     @ObservationIgnored var refreshesAsked = 0
     /// Bumped after any write to an issue, so every list redraws with the change; issue pages reload themselves.
@@ -1375,7 +1386,7 @@ final class Session {
         return st
     }
 
-    func retry(_ account: Account) async {
+    func retry(_ account: Account, automatic: Bool = false) async {
         // Retry verifies an existing account. It must never save credentials or add back
         // a site removed while this task was queued or waiting on the network.
         let change = accountChanges[account.id]
@@ -1387,7 +1398,7 @@ final class Session {
             guard current() else { return }
             attach(st)
             unreachable[account.id] = nil
-            reloadTick += 1
+            recovered(automatic: automatic)
         } catch {
             if current() {
                 if state(account.id) === st { st.error = error } else { unreachable[account.id] = error }
@@ -1522,24 +1533,27 @@ final class Session {
     /// (only a check that passes clears the sidebar's error mark) and an unreachable one signs in again. Healthy
     /// accounts are left alone, or one dead site would re-sync every other one every 20 s. When something comes back,
     /// every list and open issue reloads.
-    func reconnect() async {
+    func reconnect(automatic: Bool = false) async {
         let offline = Connectivity.shared.isOffline
+        func eligible(_ account: Account) -> Bool { !automatic || account.oauth == nil || NSApp.isActive }
         // A site whose read failed after its check passed counts too: nothing else asks it again, so its flag, and
         // Working Offline, stayed up for good once it was back.
         let failed = Set(
             states.filter { $0.error != nil || Connectivity.shared.offlineHosts.contains($0.host) }.map(\.id))
-        let tasks = states.filter { failed.contains($0.id) }.map { st in
+        let tasks = states.filter { failed.contains($0.id) && eligible($0.account) }.map { st in
             Task { @MainActor in
                 do { try await st.load() } catch { if !error.isCancelled { st.error = error } }
             }
         }
         for t in tasks { await t.value }
-        for account in accounts where unreachable[account.id] != nil { await retry(account) }
+        for account in accounts where unreachable[account.id] != nil && eligible(account) {
+            await retry(account, automatic: automatic)
+        }
         // Only once something came back: a site that keeps failing must not reload every page every 20 s.
         if !Connectivity.shared.isOffline,
             offline || states.contains(where: { failed.contains($0.id) && $0.error == nil })
         {
-            reloadTick += 1
+            recovered(automatic: automatic)
         }
     }
 
@@ -1549,8 +1563,10 @@ final class Session {
         Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
-                for st in states { st.refreshPeople() }
-                if Connectivity.shared.isOffline || states.contains(where: { $0.error != nil }) { await reconnect() }
+                for st in states where st.account.oauth == nil || NSApp.isActive { st.refreshPeople() }
+                if Connectivity.shared.isOffline || states.contains(where: { $0.error != nil }) {
+                    await reconnect(automatic: true)
+                }
             }
         }
     }

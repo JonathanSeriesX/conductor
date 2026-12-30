@@ -3081,25 +3081,31 @@ private struct PageLoader: View {
             // task; its scene comes back from .background, and the page refreshes itself as Refresh Issue does.
             // A new window's scene comes up from .background too, its own load already asking: not a second time.
             .onChange(of: scenePhase) { old, new in
-                if old == .background, new != .background, store.issue != nil, store.asking != target, let jira {
+                if old == .background, new != .background, store.issue != nil, store.asking != target, let jira,
+                    jira.account.oauth == nil
+                {
                     Task { await store.load(jira, key: target.key) }
                 }
             }
-            // A change made outside the app (CON-452): Jira is asked as the app comes back, and every minute it stays
-            // in front. One task for both, so the minute starts again after a return, a Refresh or a write.
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                returns += 1
-            }
+            // OAuth checks only on return. Other sign-ins also check every minute in the foreground.
+            .modifier(
+                WindowRefresh(surface: .issue, hasOAuth: jira?.account.oauth != nil) { scope in
+                    if let jira, scope.includes(jira.account), !store.paused { returns += 1 }
+                }
+            )
             .task(id: [loadID, "\(ObjectIdentifier(store))", "\(returns)"]) {
                 guard loadID != nil, let jira else { return }
                 var back = returns != answered
                 answered = returns
                 while !Task.isCancelled {
                     if !back {
+                        if jira.account.oauth != nil { return }
                         try? await Task.sleep(for: .seconds(60))
                         if Task.isCancelled { return }
                     }
-                    if back || NSApp.isActive, !Connectivity.shared.offlineHosts.contains(jira.host) {
+                    if (back && jira.account.oauth == nil) || NSApp.isActive,
+                        !Connectivity.shared.offlineHosts.contains(jira.host)
+                    {
                         await store.check(jira, key: target.key, children: back)
                     }
                     back = false

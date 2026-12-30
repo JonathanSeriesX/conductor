@@ -482,7 +482,19 @@ final class IssueListStore {
     /// again it asked every site for its first page twice and showed the fresh rows that much later.
     /// `refresh`: a number that changes when the user asks for a refresh. VoiceOver hears what such a load changed,
     /// and nothing of the reloads that follow a write, which has its own sentence.
-    func load(_ f: ListFilters, accounts: [AccountState], request: AnyHashable? = nil, refresh: Int = 0) async {
+    func load(
+        _ f: ListFilters, accounts: [AccountState], request: AnyHashable? = nil, refresh: Int = 0,
+        automatic: WindowRefresh.Scope? = nil
+    ) async {
+        // A unified list keeps every account's pages. Only the accounts due on this tick go to Jira.
+        let states = accounts.filter { f.includes($0.id) }
+        let due = Set(states.filter { automatic?.includes($0.account) ?? true }.map(\.id))
+        if automatic != nil {
+            // A load already in flight is as fresh as a new one. Do not restart it on activation at launch.
+            guard !isLoading, shown == f, query != nil, !due.isEmpty,
+                shownKey?.accounts == states.map(\.id)
+            else { return }
+        }
         let request = request.map { AnyHashable([$0, AnyHashable(accounts.map(\.id))]) }
         if let request, request == asked { return }
         let wanted = refresh != refreshSeen
@@ -508,7 +520,6 @@ final class IssueListStore {
             isLoading = false
             return
         }
-        let states = accounts.filter { f.includes($0.id) }
         let queries: [(AccountState, String)] = states.map { ($0, f.jql) }
         // Typed searches are not cached: they change with every keystroke and would litter the disk.
         let cacheable = f.text.isEmpty
@@ -625,7 +636,7 @@ final class IssueListStore {
         let restore = opening || restored != queryKey
         query = (f.jql, f.jqlParts, cacheable)
         total = initialCount
-        Task { await countIssues(queries, gen: gen, cache: cacheable) }
+        Task { await countIssues(queries, gen: gen, cache: cacheable, due: due) }
         let started = Date()
         let whole =
             restore && cacheable && !sorted
@@ -633,7 +644,13 @@ final class IssueListStore {
                 await restoreWhole(queries, gen: gen)
                 if gen == generation { restored = queryKey }
             } : nil
-        let tasks = pages.filter { !sorted || !$0.value.syncs }.keys.map { id in
+        // A whole OAuth list longer than one page already has a baseline. Its key sweep and delta
+        // cover the first 50 rows too. Downloading them first paid for those issues twice.
+        let syncOnly = due.filter { id in
+            guard automatic != nil, let page = pages[id], page.state.account.oauth != nil else { return false }
+            return page.full && page.since != nil && (page.more || page.rows.count > 50)
+        }
+        let tasks = due.subtracting(syncOnly).filter { !sorted || pages[$0]?.syncs != true }.map { id in
             Task { @MainActor in try await self.fetchPage(id, gen: gen, first: true) }
         }
         for t in tasks {
@@ -652,18 +669,25 @@ final class IssueListStore {
         }
         await whole?.value
         guard gen == generation else { return }
-        if cacheable { Self.prefetchDetails(rows) }
-        await fill(gen: gen, started: started)
+        if cacheable {
+            Self.prefetchDetails(rows.prefix(50).filter { due.contains($0.state.id) })
+        }
+        await fill(gen: gen, started: started, due: due, syncOnly: syncOnly)
         guard gen == generation else { return }
         if let before, !Self.same(before, rows) { Speech.refreshed(rows.count) }
         isLoading = false
         endPending = false  // a site that failed on the way: the spinner goes, the list stays where it is
-        if let lastShown, lastShown == rows.last?.id { loadMore() }
+        if automatic == nil || due.count == states.count, let lastShown, lastShown == rows.last?.id { loadMore() }
     }
 
     /// One count request per account, in parallel with the page fetch; a failed site leaves the last count standing.
-    private func countIssues(_ queries: [(AccountState, String)], gen: Int, cache: Bool) async {
-        let tasks = queries.map { st, jql in Task { try? await st.client.approximateCount(jql: jql) } }
+    private func countIssues(_ queries: [(AccountState, String)], gen: Int, cache: Bool, due: Set<UUID>) async {
+        let tasks = queries.map { st, jql in
+            Task {
+                if !due.contains(st.id) { return st.listCounts[Self.countName(jql)] }
+                return try? await st.client.approximateCount(jql: jql)
+            }
+        }
         var (sum, failed) = (0, false)
         for ((st, jql), t) in zip(queries, tasks) {
             // The total stands, but the sites after the failed one still keep their counts.
@@ -671,7 +695,7 @@ final class IssueListStore {
                 failed = true
                 continue
             }
-            if cache {
+            if cache, due.contains(st.id) {
                 st.listCounts[Self.countName(jql)] = c
                 DiskCache.saveAsync(st.listCounts, account: st.account, name: "listCounts")
             }
@@ -757,10 +781,18 @@ final class IssueListStore {
     /// The pages go on screen when the list is whole, or as they come while the reader is at the end of the rows
     /// showing: each time, the rows are merged, nested and compared whole, which a page of rows per second of a long
     /// Cloud list made a stall a second. End waits for the last one, on the spinner.
-    private func fill(gen: Int, started: Date) async {
+    private func fill(gen: Int, started: Date, due: Set<UUID>, syncOnly: Set<UUID>) async {
         isLoadingMore = true
         defer { if gen == generation { isLoadingMore = false } }
-        let tasks = pages.keys.map { id in Task { @MainActor in await self.fill(id, gen: gen, started: started) } }
+        let tasks = due.map { id in
+            Task { @MainActor in
+                if syncOnly.contains(id) {
+                    await self.sync(id, gen: gen, started: started)
+                } else {
+                    await self.fill(id, gen: gen, started: started)
+                }
+            }
+        }
         for t in tasks { await t.value }
         if gen == generation, unshown { show(merged()) }  // a site that failed on the way
     }
@@ -1220,15 +1252,12 @@ struct IssueListView: View {
         filters.account.flatMap(session.state) ?? session.states.first { filters.includes($0.id) }
             ?? session.states.first
     }
-    /// Ticks when the app comes to the front or every few minutes, so the list never sits stale for long.
-    @State private var refreshTick = 0
     private var waitingForSearch: Bool { !filters.text.isEmpty && filters.text != debouncedText }
 
     /// Keep a background refresh from rebuilding the toolbar, search field and filters.
     private struct ListLoad: ViewModifier {
         let filters: ListFilters
         let store: IssueListStore
-        let refresh: Int
         @Binding var debouncedText: String
         @Environment(Session.self) private var session
 
@@ -1236,11 +1265,10 @@ struct IssueListView: View {
             let filters: ListFilters
             let reload: Int
             let list: Int
-            let refresh: Int
         }
 
         func body(content: Content) -> some View {
-            let key = LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick, refresh: refresh)
+            let key = LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick)
             content.task(id: key) {
                 // Only typing waits. A chip, refresh or write with the same search goes straight to Jira.
                 if !filters.text.isEmpty && filters.text != debouncedText {
@@ -1248,9 +1276,18 @@ struct IssueListView: View {
                 }
                 guard !Task.isCancelled else { return }
                 debouncedText = filters.text
-                // Not the reload after a write, every three minutes or on coming back to the app.
                 await store.load(filters, accounts: session.states, request: key, refresh: session.refreshesAsked)
             }
+            .modifier(
+                WindowRefresh(
+                    surface: .list,
+                    hasOAuth: session.states.contains { filters.includes($0.id) && $0.account.oauth != nil }
+                ) { scope in
+                    Task {
+                        await store.load(
+                            filters, accounts: session.states, refresh: session.refreshesAsked, automatic: scope)
+                    }
+                })
         }
     }
 
@@ -1373,20 +1410,10 @@ struct IssueListView: View {
             }
         }
         .onDisappear { store.stopLoading() }
-        .modifier(ListLoad(filters: filters, store: store, refresh: refreshTick, debouncedText: $debouncedText))
+        .modifier(ListLoad(filters: filters, store: store, debouncedText: $debouncedText))
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
         .task(id: SuggestionsKey(text: filters.text, focused: searchFocused, accounts: searchAccounts)) {
             await updateSuggestions()
-        }
-        .task {
-            // ponytail: a fixed 3-minute reload; a per-list "updated since" poll would be lighter if it ever matters.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(180))
-                refresh()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refresh()
         }
         // Another list (a sidebar click, a chip): the search field lets the keyboard go, whatever it held. Text
         // typed or cleared in it is the same list, and keeps it there.
@@ -1553,10 +1580,6 @@ struct IssueListView: View {
     private var suggestionRows: some View {
         ForEach(suggestions, id: \.completion) { s in Text(s.display).searchCompletion(s.completion) }
     }
-
-    /// A load already in flight is as fresh as a new one would be; restarting it (the app activating at launch
-    /// did) would only throw its answer away.
-    private func refresh() { if !store.isLoading { refreshTick += 1 } }
 
     /// Keep a restored selection. Otherwise start at the top of the visible rows, below the filter chips.
     private func selectOnEntry(_ list: IssueOutline) {

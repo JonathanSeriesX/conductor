@@ -241,16 +241,25 @@ private struct SignOutDialog: ViewModifier {
 }
 
 private struct NotificationSettings: View {
+    @Environment(Session.self) private var session
     @AppStorage("notificationsEnabled") private var notifications = true
-    @AppStorage("pollMinutes") private var pollMinutes = 3
+    @AppStorage("pollMinutes") private var pollMinutes = 0
 
     var body: some View {
         Form {
             Section("Notifications") {
                 Toggle("Notify about assignments, comments and status changes", isOn: $notifications)
                 Picker("Check every", selection: $pollMinutes) {
+                    let defaults = Set(session.accounts.map { Notifier.minutes($0, setting: 0) })
+                    if let minutes = defaults.first, defaults.count == 1 {
+                        (Text("Default") + Text(verbatim: " · ")
+                            + Text(Duration.seconds(minutes * 60), format: .units(allowed: [.minutes], width: .wide)))
+                            .tag(0)
+                    } else {
+                        Text("Default").tag(0)
+                    }
                     // The stored value stays on the list even when it is not one of the presets.
-                    ForEach(Set([1, 2, 3, 5, 10, 15, 30] + [pollMinutes]).sorted(), id: \.self) { n in
+                    ForEach(Set([1, 2, 3, 5, 10, 15, 30] + [pollMinutes]).subtracting([0]).sorted(), id: \.self) { n in
                         Text(Duration.seconds(n * 60), format: .units(allowed: [.minutes], width: .wide)).tag(n)
                     }
                 }

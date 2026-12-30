@@ -6,6 +6,140 @@ import XCTest
 @testable import Conductor
 
 final class RefreshRegressionTests: XCTestCase {
+    @MainActor func testBoardKeepsVisibleCardAcrossAnInsertion() async throws {
+        let session = Session(accounts: [])
+        let column = BoardConfiguration.Column(name: "To Do", statuses: [.init(id: "1")], min: nil, max: nil)
+        let cards = try (1...40).map { n in
+            try JSONDecoder().decode(
+                Issue.self,
+                from: Data(
+                    #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"Sample card \#(n)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+                        .utf8))
+        }
+        func content(_ issues: [Issue]) -> some View {
+            BoardColumn(
+                column: column, issues: issues, lane: issues, selection: [], selected: [], select: { _ in },
+                onDrop: { _, _ in }, write: { _, _ in }
+            )
+            .frame(width: 280, height: 525)
+            .environment(session)
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 280, height: 525), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: content(Array(cards.dropFirst())))
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func settle() async throws {
+            for _ in 0..<12 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func scroller(_ v: NSView) -> NSScrollView? {
+            (v as? NSScrollView) ?? v.subviews.lazy.compactMap { scroller($0) }.first
+        }
+        try await settle()
+        let scroll = try XCTUnwrap(scroller(host))
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 1217))
+        scroll.reflectScrolledClipView(clip)
+        try await settle()
+        // LazyVStack estimates the document height. Measure the viewport's compensation instead.
+        let before = clip.bounds.minY
+        XCTAssertGreaterThan(before, 500)
+        host.rootView = content(cards)
+        try await settle()
+        let step = clip.bounds.minY - before
+        XCTAssertGreaterThan(step, 40)
+        host.rootView = content(Array(cards.dropFirst(3)))
+        try await settle()
+        XCTAssertEqual(clip.bounds.minY, before - 2 * step, accuracy: 0.5)
+        host.rootView = content(Array(cards.dropFirst()))
+        try await settle()
+        XCTAssertEqual(clip.bounds.minY, before, accuracy: 0.5)
+    }
+
+    @MainActor func testOAuthCooldownBelongsToEachWindowAndOnlyRunsInFront() {
+        let now = ContinuousClock.now
+        var page = WindowRefresh.Schedule()
+        var board = WindowRefresh.Schedule()
+        XCTAssertNil(WindowRefresh.Surface.issue.tick)
+        XCTAssertEqual(WindowRefresh.Surface.list.tick, .seconds(180))
+        XCTAssertEqual(WindowRefresh.Surface.board.tick, .seconds(900))
+        let hour = (1...20).map { WindowRefresh.Surface.list.scheduled(at: $0) }
+        XCTAssertEqual(hour.filter(\.oauth).count, 4)
+        XCTAssertEqual(hour.filter(\.other).count, 20)
+        XCTAssertEqual(WindowRefresh.Surface.board.scheduled(at: 1), .init(oauth: true, other: false))
+        XCTAssertFalse(page.request(at: now, active: false, activation: false))
+        XCTAssertTrue(page.request(at: now, active: true, activation: true))
+        XCTAssertTrue(board.request(at: now, active: true, activation: true))
+        for seconds in 1...29 {
+            XCTAssertFalse(page.request(at: now + .seconds(seconds), active: true, activation: true))
+            XCTAssertEqual(page.pending, now + .seconds(30))
+        }
+        XCTAssertNil(board.pending)
+        XCTAssertFalse(page.request(at: now + .seconds(30), active: false, activation: true))
+        XCTAssertTrue(page.request(at: now + .seconds(30), active: true, activation: true))
+        XCTAssertNil(page.pending)
+        XCTAssertFalse(board.request(at: now + .seconds(900), active: false, activation: false))
+        XCTAssertTrue(board.request(at: now + .seconds(901), active: true, activation: true))
+    }
+
+    @MainActor func testMixedListReloadsOnlyDueAccountsAndKeepsTheOtherRows() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        let token = Account(site: URL(string: "https://outside.atlassian.net")!, email: "token", token: "t")
+        var oauth = Account(site: token.site, email: "oauth", token: "")
+        oauth.oauth = OAuthGrant(
+            cloudID: OutsideStub.cloud, tokens: .init(access: "test", refresh: "test", expires: .distantFuture))
+        let server = Account(site: URL(string: "https://jira.invalid")!, email: "", token: "t")
+        for account in [token, server, oauth] {
+            XCTAssertEqual(Notifier.minutes(account, setting: 0), account.oauth == nil ? 3 : 5)
+            for minutes in [1, 3, 5, 15, 30] { XCTAssertEqual(Notifier.minutes(account, setting: minutes), minutes) }
+        }
+
+        let states = [token, oauth].map { AccountState(account: $0) }
+        let list = IssueListStore()
+        let filters = ListFilters(project: "QA", text: "mixed")
+        func check(_ scope: WindowRefresh.Scope?, _ expected: [String]) async throws {
+            await list.load(filters, accounts: states, automatic: scope)
+            for _ in 0..<50 where OutsideStub.jira.withLock({ $0.counts.count }) < expected.count {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let requests = OutsideStub.jira.withLock { j in
+                defer {
+                    j.counts = []
+                    j.lists = []
+                }
+                return (j.counts.sorted(), j.lists.sorted())
+            }
+            XCTAssertEqual(requests.0, expected)
+            XCTAssertEqual(requests.1, expected)
+            XCTAssertEqual(list.rows.map(\.issue.key).sorted(), ["QA-8", "QA-9"])
+        }
+        try await check(nil, ["oauth", "token"])
+        OutsideStub.jira.withLock { $0.summary = "changed" }
+        try await check(.init(oauth: false, other: true), ["token"])
+        XCTAssertEqual(list.rows.first { $0.state.id == oauth.id }?.issue.fields.summary, "first")
+        try await check(.init(oauth: true, other: false), ["oauth"])
+        XCTAssertTrue(list.rows.allSatisfy { $0.issue.fields.summary == "changed" })
+        try await check(.init(oauth: false, other: false), [])
+        try await check(nil, ["oauth", "token"])
+
+        let large = ListFilters(account: oauth.id, project: "QA", text: "large")
+        await list.load(large, accounts: states)
+        XCTAssertEqual(list.rows.count, 60)
+        OutsideStub.jira.withLock { $0.lists = [] }
+        await list.load(large, accounts: states, automatic: .init(oauth: true, other: false))
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.lists.sorted() }, ["delta", "keys"])
+        XCTAssertEqual(list.rows.count, 60)
+        XCTAssertEqual(list.rows.first { $0.issue.key == "QA-21" }?.issue.fields.summary, "edited")
+    }
+
     @MainActor func testGeneratedSortKeepsJirasKeyOrderWhenThePreviousSortDisagrees() async throws {
         URLProtocol.registerClass(RefreshStub.self)
         defer { URLProtocol.unregisterClass(RefreshStub.self) }
@@ -157,6 +291,18 @@ final class RefreshRegressionTests: XCTestCase {
     /// A comment written elsewhere lands above the one being read, newest first. The page takes it as the app comes
     /// back, and the row being read stays where it is (CON-452).
     @MainActor func testACommentFromOutsideLeavesTheRowBeingReadInPlace() async throws {
+        try await checkReadingPosition(embedded: true, newest: true, oauth: false)
+    }
+
+    @MainActor func testOAuthRefreshKeepsPositionInPreviewAndIssueWindow() async throws {
+        for embedded in [true, false] {
+            for newest in [true, false] {
+                try await checkReadingPosition(embedded: embedded, newest: newest, oauth: true)
+            }
+        }
+    }
+
+    @MainActor private func checkReadingPosition(embedded: Bool, newest: Bool, oauth: Bool) async throws {
         URLProtocol.registerClass(OutsideStub.self)
         defer { URLProtocol.unregisterClass(OutsideStub.self) }
         OutsideStub.jira.withLock {
@@ -164,16 +310,20 @@ final class RefreshRegressionTests: XCTestCase {
             $0.comments = 40
         }
         let order = UserDefaults.standard.object(forKey: "commentsNewestFirst")
-        UserDefaults.standard.set(true, forKey: "commentsNewestFirst")
+        UserDefaults.standard.set(newest, forKey: "commentsNewestFirst")
         defer { UserDefaults.standard.set(order, forKey: "commentsNewestFirst") }
-        let state = AccountState(
-            account: Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t"))
+        var account = Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t")
+        if oauth {
+            account.oauth = OAuthGrant(
+                cloudID: OutsideStub.cloud, tokens: .init(access: "test", refresh: "test", expires: .distantFuture))
+        }
+        let state = AccountState(account: account)
         let store = IssueDetailStore()
         let page = IssueDetailView(
             target: IssueTarget(accountID: state.id, key: "QA-1"), writes: state.writes, open: { _ in },
-            embedded: true, store: store)
+            embedded: embedded, store: store)
         let window = NSWindow(
-            contentRect: NSRect(x: -30_000, y: -30_000, width: 610, height: 770), styleMask: [.titled],
+            contentRect: NSRect(x: -30_000, y: -30_000, width: embedded ? 610 : 980, height: 770), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: page.environment(Session(accounts: [])).environment(\.jira, state))
@@ -209,8 +359,8 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertEqual(top(), thread.bounds.midY, accuracy: 1)
         func rows() -> [CommentRowView] { views(thread, CommentRowView.self).filter { !$0.isHidden } }
         let read = try XCTUnwrap(rows().filter { $0.frame.minY >= top() }.min { $0.frame.minY < $1.frame.minY })
-        let id = try XCTUnwrap(read.key?.id)
-        let place = read.frame.minY - top()
+        var id = try XCTUnwrap(read.key?.id)
+        var place = read.frame.minY - top()
 
         // Where the row is at the end of every pass of the run loop, after AppKit's layout and drawing: it must not
         // be seen anywhere else on the way, not only end up in place.
@@ -218,20 +368,85 @@ final class RefreshRegressionTests: XCTestCase {
         let watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) {
             _, _ in
             MainActor.assumeIsolated {
-                if let row = rows().first(where: { $0.key?.id == id }) { seen.append(row.frame.minY - top()) }
+                seen.append(rows().first(where: { $0.key?.id == id }).map { $0.frame.minY - top() } ?? .infinity)
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
         defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes) }
-        OutsideStub.jira.withLock { ($0.comments, $0.updated) = (41, "2026-12-30T11:00:00.000+0000") }
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        for _ in 0..<200 where count() != 41 || thread.unmeasured != 0 { try await Task.sleep(for: .milliseconds(25)) }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(thread.comments.first?.id, "41", "the new comment is above the one being read")
-        XCTAssertEqual(thread.frame.height, thread.height, "the page has the thread's new height")
-        XCTAssertGreaterThan(seen.count, 5)
-        XCTAssertEqual(seen.min() ?? 0, place, accuracy: 0.5)
-        XCTAssertEqual(seen.max() ?? 0, place, accuracy: 0.5)
+        func verify(_ name: String, _ change: (inout OutsideStub.Jira) -> Void) async throws {
+            seen = []
+            let before = store.shown
+            OutsideStub.jira.withLock { j in
+                change(&j)
+                j.updated = "2026-12-30T11:00:\(10 + before).000+0000"
+            }
+            if oauth {
+                await store.check(state, key: "QA-1", children: true)
+            } else {
+                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            }
+            try await settle { store.shown > before && thread.unmeasured == 0 }
+            let scenario = "\(name), preview=\(embedded), newest=\(newest)"
+            XCTAssertEqual(thread.frame.height, thread.height, accuracy: 0.5, scenario)
+            XCTAssertGreaterThan(seen.count, 5, scenario)
+            XCTAssertEqual(seen.min() ?? -1, place, accuracy: 0.5, scenario)
+            XCTAssertEqual(seen.max() ?? -1, place, accuracy: 0.5, scenario)
+            XCTAssertEqual(rows().first { $0.key?.id == id }?.frame.minY ?? -1, top() + place, accuracy: 0.5, scenario)
+        }
+        try await verify("arrival") { $0.comments = 41 }
+        XCTAssertEqual(thread.comments.first?.id, newest ? "41" : "1")
+        guard oauth else { return }
+        try await verify("description grows") { $0.paragraphs = 90 }
+        XCTAssertNotNil(store.issue?.fields.description)
+        try await verify("description shrinks and comments arrive") {
+            $0.paragraphs = 1
+            $0.comments = 44
+        }
+        try await verify("edit above") { $0.long = newest ? 43 : 2 }
+        try await verify("delete above") { $0.removed = $0.long }
+        try await verify("remove description and add children") {
+            $0.paragraphs = 0
+            $0.children = ["QA-3", "QA-4", "QA-5"]
+        }
+        try await verify("multiline title") { $0.summary = String(repeating: "A longer title ", count: 15) }
+        // Remove the partially visible comment itself. The first whole row must stay at its own offset.
+        let currentY = try XCTUnwrap(rows().first { $0.key?.id == id }).frame.minY
+        let earlier = try XCTUnwrap(rows().filter { $0.frame.minY < currentY }.max { $0.frame.minY < $1.frame.minY })
+        let removed = try XCTUnwrap(earlier.key.flatMap { Int($0.id) })
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + earlier.frame.minY + 12 - top()))
+        scroll.reflectScrolledClipView(clip)
+        try await settle { thread.unmeasured == 0 }
+        place = try XCTUnwrap(rows().first { $0.key?.id == id }).frame.minY - top()
+        XCTAssertGreaterThan(place, 0)
+        try await verify("delete partially visible comment") { $0.removed = removed }
+
+        // AppKit would normally pin the viewport to the document end. Hold the text instead.
+        clip.scroll(
+            to: NSPoint(
+                x: clip.bounds.minX,
+                y: try XCTUnwrap(scroll.documentView).frame.height - clip.bounds.height + scroll.contentInsets.bottom))
+        scroll.reflectScrolledClipView(clip)
+        try await settle { thread.unmeasured == 0 }
+        let last = try XCTUnwrap(rows().filter { $0.frame.minY >= top() }.min { $0.frame.minY < $1.frame.minY })
+        id = try XCTUnwrap(last.key?.id)
+        place = last.frame.minY - top()
+        try await verify("arrival at the end") { $0.comments = 45 }
+        try await verify("grow above the end") { $0.paragraphs = 90 }
+        try await verify("shrink above the end") { $0.paragraphs = 0 }
+
+        // A refresh at the very top must leave the page there even if the first comment is visible.
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: -scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(clip)
+        let start = clip.bounds.minY
+        let before = store.shown
+        OutsideStub.jira.withLock {
+            $0.paragraphs = 12
+            $0.comments = 46
+            $0.updated = "2026-12-30T12:00:00.000+0000"
+        }
+        await store.check(state, key: "QA-1", children: true)
+        try await settle { store.shown > before }
+        XCTAssertEqual(clip.bounds.minY, start, accuracy: 0.5)
     }
 }
 
@@ -241,12 +456,21 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
         var (updated, summary, subtask) = ("2026-12-30T10:00:00.000+0000", "first", "sub")
         var children: [String] = []
         var comments = 0
+        var paragraphs = 0
+        var long = 0
+        var removed = 0
+        var counts: [String] = []
+        var lists: [String] = []
         var gone = false
         /// Requests for the full record, for the stamp and for the children.
         var (loads, stamps, childSearches) = (0, 0, 0)
     }
     static let jira = Mutex(Jira())
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "outside.atlassian.net" }
+    static let cloud = UUID()
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host() == "outside.atlassian.net"
+            || request.url?.path().hasPrefix("/ex/jira/\(cloud.uuidString.lowercased())/") == true
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
@@ -258,27 +482,61 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
             let type =
                 #""status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"2","name":"Epic","hierarchyLevel":1}"#
             let stamp = fields == "updated,watches,subtasks,issuelinks"
+            let oauth = url.host() == "api.atlassian.com"
+            if url.path().hasSuffix("/approximate-count") {
+                j.counts.append(oauth ? "oauth" : "token")
+                return (200, #"{"count":1}"#)
+            }
             if url.path().hasSuffix("/issue/QA-1"), stamp || fields.hasPrefix("summary,") {
                 if stamp { j.stamps += 1 } else { j.loads += 1 }
                 guard !j.gone else { return (404, "{}") }
                 let moved =
                     #""updated":"\#(j.updated)","subtasks":[{"id":"2","key":"QA-2","fields":{"summary":"\#(j.subtask)"}}]"#
+                let paragraph =
+                    #"{"type":"paragraph","content":[{"type":"text","text":"A paragraph above the comments."}]}"#
+                let body = Array(repeating: paragraph, count: j.paragraphs).joined(separator: ",")
+                let description = j.paragraphs == 0 ? "null" : #"{"type":"doc","version":1,"content":[\#(body)]}"#
                 let rest =
                     stamp
-                    ? "" : #","summary":"\#(j.summary)",\#(type),"comment":{"comments":[],"total":\#(j.comments)}"#
+                    ? ""
+                    : #","description":\#(description),"summary":"\#(j.summary)",\#(type),"comment":{"comments":[],"total":\#(j.comments - (j.removed == 0 ? 0 : 1))}"#
                 return (200, #"{"id":"1","key":"QA-1","fields":{\#(moved)\#(rest)}}"#)
             }
             if url.path().hasSuffix("/issue/QA-1/comment") {
-                let rows = (1...max(1, j.comments)).prefix(j.comments).map { n in
+                let rows = (1...max(1, j.comments)).prefix(j.comments).filter { $0 != j.removed }.map { n in
                     let at = "2026-12-01T10:\(n < 10 ? "0" : "")\(n):00.000+0000"
-                    let text = String(repeating: "Comment \(n) says a few words. ", count: 1 + n % 5)
+                    let text = String(repeating: "Comment \(n) says a few words. ", count: n == j.long ? 35 : 1 + n % 5)
                     return
                         #"{"id":"\#(n)","created":"\#(at)","updated":"\#(at)","body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"\#(text)"}]}]}}"#
                 }
-                return (200, #"{"comments":[\#(rows.joined(separator: ","))],"total":\#(j.comments)}"#)
+                return (
+                    200,
+                    #"{"comments":[\#(rows.joined(separator: ","))],"total":\#(j.comments - (j.removed == 0 ? 0 : 1))}"#
+                )
             }
             if url.path().hasSuffix("/search/jql") {
                 let jql = query.first { $0.name == "jql" }?.value ?? ""
+                if jql.contains("large") {
+                    if fields == "key" {
+                        j.lists.append("keys")
+                        let keys = (1...60).map { #"{"key":"QA-\#($0)"}"# }
+                        return (200, #"{"issues":[\#(keys.joined(separator: ","))],"isLast":true}"#)
+                    }
+                    let delta = jql.contains("lastViewed")
+                    let next = query.contains { $0.name == "nextPageToken" }
+                    j.lists.append(delta ? "delta" : "page")
+                    let rows = (delta ? 21...21 : next ? 51...60 : 1...50).map { n in
+                        #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"\#(delta ? "edited" : "old")",\#(type)}}"#
+                    }
+                    let end = delta || next ? #""isLast":true"# : #""nextPageToken":"more","isLast":false"#
+                    return (200, #"{"issues":[\#(rows.joined(separator: ","))],\#(end)}"#)
+                }
+                if jql.contains("mixed") {
+                    j.lists.append(oauth ? "oauth" : "token")
+                    let id = oauth ? "8" : "9"
+                    let row = #"{"id":"\#(id)","key":"QA-\#(id)","fields":{"summary":"\#(j.summary)",\#(type)}}"#
+                    return (200, #"{"issues":[\#(row)],"isLast":true}"#)
+                }
                 guard jql.hasPrefix("parent in") else { return (200, #"{"issues":[],"isLast":true}"#) }
                 j.childSearches += 1
                 let rows = j.children.map { #"{"id":"\#($0)","key":"\#($0)","fields":{"summary":"child",\#(type)}}"# }

@@ -14,6 +14,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private final class PollWindow {
         let started: Date
+        var lastPoll: Date?
         var me: JiraUser?
         /// A failed scan keeps its cutoff while other scans can advance.
         var readThrough: [Scan: Date] = [:]
@@ -46,29 +47,42 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in Notifier.shared.clearBadge() }
+            Task { @MainActor in
+                Notifier.shared.clearBadge()
+                await Notifier.shared.poll(returning: true)
+            }
         }
         task?.cancel()
         task = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.poll()
-                let minutes = UserDefaults.standard.integer(forKey: "pollMinutes")
-                try? await Task.sleep(for: .seconds(max(1, minutes == 0 ? 3 : minutes) * 60))
+                try? await Task.sleep(for: .seconds(60))
             }
         }
     }
 
     private var enabled: Bool { UserDefaults.standard.object(forKey: "notificationsEnabled") as? Bool ?? true }
 
-    private func poll() async {
+    static func minutes(_ account: Account, setting: Int) -> Int {
+        setting == 0 ? (account.oauth == nil ? 3 : 5) : max(1, setting)
+    }
+
+    private func poll(returning: Bool = false) async {
         guard enabled, let session, session.isSignedIn else { return }
+        let setting = UserDefaults.standard.integer(forKey: "pollMinutes")
+        func due(_ account: Account) -> Bool {
+            guard account.oauth != nil ? NSApp.isActive : !returning else { return false }
+            guard let last = windows[account.id]?.lastPoll else { return true }
+            return Date().timeIntervalSince(last) >= Double(Self.minutes(account, setting: setting)) * 60
+        }
+        guard session.accounts.contains(where: due) else { return }
         let granted =
             (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]))
             ?? false
         guard granted else { return }
         // While one site was answering, another may have signed out or changed credentials.
         for id in session.accounts.map(\.id) {
-            guard let account = session.accounts.first(where: { $0.id == id }) else { continue }
+            guard let account = session.accounts.first(where: { $0.id == id }), due(account) else { continue }
             await poll(account, at: Date(), deliver: notify)
         }
     }
@@ -123,9 +137,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         guard let window = windows[account.id] else {
             // First pass only seeds the clock; nothing from before launch is news.
             reset(account.id, signedInAt: now)
+            windows[account.id]?.lastPoll = now
             return
         }
-        func current() -> Bool { !Task.isCancelled && windows[account.id] === window }
+        window.lastPoll = now
+        func current() -> Bool {
+            !Task.isCancelled && windows[account.id] === window && (account.oauth == nil || NSApp.isActive)
+        }
         let client = JiraClient(account: account)
         if window.me == nil {
             if let cached = session?.state(account.id)?.me, !account.isServer || cached.serverKey != nil {
@@ -220,7 +238,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 }
                 token = page.nextPageToken
             } while token != nil && !Task.isCancelled
-            if complete { window.readThrough[scan] = now }
+            if complete, current() { window.readThrough[scan] = now }
         }
     }
 

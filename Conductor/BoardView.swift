@@ -25,6 +25,7 @@ final class BoardStore {
     var error: String?
     var truncated = false
     private var generation = 0
+    @ObservationIgnored private var fetching = false
     /// The board pick that owns config, sprints, quick filters and the spinner; `generation` owns only the cards.
     private var boardGeneration = 0
     /// The board the cards on screen came from: a board picked since still shows the last one's until its own land.
@@ -171,6 +172,7 @@ final class BoardStore {
     func loadBoard(_ client: JiraClient) async {
         guard let board, state?.accepts(client) != false else { return }
         boardGeneration += 1
+        fetching = false
         generation += 1  // the last board's cards still on their way must not land under this one
         let gen = boardGeneration
         isLoading = true
@@ -208,12 +210,14 @@ final class BoardStore {
         guard let board, state?.accepts(client) != false else { return }
         generation += 1
         let gen = generation
+        fetching = true
+        defer { if gen == generation { fetching = false } }
         func current() -> Bool { gen == generation && state?.accepts(client) != false }
         let versions = state?.writes.versions ?? [:]
         let asked = Date.now
         let jql = quickFilters.filter { activeFilters.contains($0.id) }.map { "(\($0.jql))" }.joined(separator: " AND ")
         var all: [Issue] = []
-        truncated = false
+        var truncated = false
         let (id, sprintID, filter) = (board.id, sprint?.id, jql.isEmpty ? nil : jql)
         do {
             // The first page lands at once only while the board is empty; a refresh behind cards already on screen
@@ -279,6 +283,7 @@ final class BoardStore {
             return
         }
         if current() {
+            self.truncated = truncated
             let before = (cardsBoard, cardsSprint) == (id, sprintID) ? issues : nil
             let fresh = state?.writes.reconcile(all, since: versions, current: issues) ?? all
             // ponytail: ten seconds for Jira's board index to follow a rank (0.7 s measured); what a colleague ranks
@@ -288,6 +293,17 @@ final class BoardStore {
             (cardsBoard, cardsSprint) = (id, sprintID)
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
+        }
+    }
+
+    func refreshIfIdle(_ state: AccountState, project: String) async {
+        guard !isLoading, !fetching, state.account.oauth != nil, NSApp.isActive,
+            !Connectivity.shared.offlineHosts.contains(state.host)
+        else { return }
+        if board == nil || config == nil {
+            await load(state, project: project)
+        } else {
+            await loadIssues(state.client)
         }
     }
 
@@ -700,6 +716,11 @@ struct BoardView: View {
         .task(id: "\(projectKey)|\(state?.id.uuidString ?? "")") {
             if let state { await store.load(state, project: projectKey) }
         }
+        .modifier(
+            WindowRefresh(surface: .board, hasOAuth: state?.account.oauth != nil) { _ in
+                if let state { Task { await store.refreshIfIdle(state, project: projectKey) } }
+            }
+        )
         .errorAlert($store.error)
         .frame(minWidth: 700, minHeight: 400)
     }

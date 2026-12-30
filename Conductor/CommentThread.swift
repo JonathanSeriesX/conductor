@@ -46,6 +46,7 @@ struct CommentThread: NSViewRepresentable {
         v.onPreview = onPreview
         v.loadImage = loadImage
         v.client = client
+        v.target = store.displayed
         v.update(
             comments: comments, newestFirst: newestFirst, attachments: attachments, meID: meID, editingID: editingID,
             replyingTo: replyingTo, editor: editor, replier: replier, opening: store.shown)
@@ -163,7 +164,17 @@ private struct HostedEditor: View {
         // page: the row keeps its place (CON-452). Not across a change of order.
         var held: (id: String, top: CGFloat)?
         if comments != source || newestFirst != self.newestFirst {
-            if newestFirst == self.newestFirst { held = reading }
+            if newestFirst == self.newestFirst, let offset, tops.count == self.comments.count {
+                // A deleted top row leaves the next surviving row at its own position.
+                let ids = Set(comments.map(\.id))
+                if let i = self.comments.indices.dropFirst(index(at: offset)).first(where: {
+                    ids.contains(self.comments[$0].id)
+                }) {
+                    held = (self.comments[i].id, tops[i])
+                }
+            } else {
+                offset = nil
+            }
             // Edited bodies keep their id. Invalidate their measurements, and release text from
             // issues left behind when the same preview is used for another page.
             if !strings.isEmpty {
@@ -213,9 +224,9 @@ private struct HostedEditor: View {
         if width > 0, window != nil { scheduleIdle() }
         if let held, let i = self.comments.firstIndex(where: { $0.id == held.id }) {
             // What came in above it at its real height, not the estimate: the row would move again once measured.
-            for j in 0..<i where heights[self.comments[j].id] == nil { _ = measure(j) }
+            for j in 0..<i where !measured(j) { _ = measure(j) }
             recomputeTops()
-            slide += tops[i] - held.top
+            offset = offset.map { $0 + tops[i] - held.top }
         } else {
             recomputeTops()
         }
@@ -223,16 +234,43 @@ private struct HostedEditor: View {
         needsLayout = true
     }
 
-    /// The row at the top of the window and where it starts, once the page is scrolled into the thread.
-    private var reading: (id: String, top: CGFloat)? {
-        guard let clip = enclosingScrollView?.contentView, tops.count == comments.count, !comments.isEmpty,
-            convert(clip.bounds, from: clip).minY > 0
-        else { return nil }
-        let i = windowTop
-        return (comments[i].id, tops[i])
+    /// Distance into the thread at the top of the viewport. Keep it across both row changes and a move of
+    /// the entire thread (e.g. a taller description). When the page shrinks, AppKit can clamp the viewport
+    /// to the new end *before* SwiftUI moves the thread. That clamp isn't a scroll by the reader.
+    var target: IssueTarget? {
+        didSet { if target != oldValue { offset = nil } }
     }
-    /// How far the page scrolls with the next layout, for `held` to stay where it was.
-    private var slide: CGFloat = 0
+    private var offset: CGFloat?
+    private var pageHeight: CGFloat = 0
+
+    private func scrolledInPage() {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        // A clamp at the end can briefly put the old thread entirely outside the viewport. Recycling
+        // its rows then leaves a blank frame when it moves up to meet the clip, with no further scroll.
+        if offset != nil, clip.documentView?.frame.height != pageHeight { return }
+        let top = convert(clip.bounds, from: clip).minY
+        let atStart = clip.bounds.minY <= -(enclosingScrollView?.contentInsets.top ?? 0) + 0.5
+        offset = !atStart && top >= -clip.bounds.height / 2 && top < total ? top : nil
+        scrolled = CACurrentMediaTime()
+        placeRows()
+    }
+
+    private func keepPosition() {
+        guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+        pageHeight = document.frame.height
+        guard let offset, !inLiveResize, !comments.isEmpty else { return }
+        let clip = scroll.contentView
+        let delta = offset - convert(clip.bounds, from: clip).minY
+        guard abs(delta) > 0.25 else { return }
+        // The document can already be shorter while the thread still has its old origin. Wait for the
+        // next frame change instead of overshooting the end and treating the rebound as a user scroll.
+        let y = clip.bounds.minY + delta
+        guard y >= -scroll.contentInsets.top, y <= pageHeight - clip.bounds.height + scroll.contentInsets.bottom else {
+            return
+        }
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
 
     /// The thread's height for SwiftUI's layout. SwiftUI probes several widths; the rows are measured at the width
     /// the view is given (see `layout`), and a change there asks for a new layout.
@@ -468,13 +506,7 @@ private struct HostedEditor: View {
             invalidateIntrinsicContentSize()
             scheduleIdle()
         }
-        if slide != 0, let scroll = enclosingScrollView {
-            // Not `scroll(to:)`, which stops at the end of the page as it was: the thread's new height comes after.
-            let clip = scroll.contentView
-            clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + slide))
-            scroll.reflectScrolledClipView(clip)
-        }
-        slide = 0
+        keepPosition()
         placeRows()
     }
 
@@ -482,6 +514,7 @@ private struct HostedEditor: View {
         super.viewDidMoveToWindow()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        offset = nil
         guard let window else {
             idle?.cancel()
             aheadTask?.cancel()
@@ -489,15 +522,24 @@ private struct HostedEditor: View {
             return
         }
         if let clip = enclosingScrollView?.contentView {
+            var ancestor: NSView? = self
+            while let view = ancestor, view !== clip {
+                view.postsFrameChangedNotifications = true
+                observers.append(
+                    NotificationCenter.default.addObserver(
+                        forName: NSView.frameDidChangeNotification, object: view, queue: nil
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.keepPosition() }
+                    })
+                ancestor = view.superview
+            }
+            keepPosition()
             clip.postsBoundsChangedNotifications = true
             observers.append(
                 NotificationCenter.default.addObserver(
                     forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
                 ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.scrolled = CACurrentMediaTime()
-                        self?.placeRows()
-                    }
+                    MainActor.assumeIsolated { self?.scrolledInPage() }
                 })
         }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
