@@ -35,6 +35,7 @@ struct ConductorApp: App {
 
     init() {
         LaunchProbe.install()
+        JiraClient.dropHTTPCache()
         // Windows come back after ⌘Q whatever the system-wide "Close windows when quitting" setting says.
         if Self.hostingTests {
             UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])

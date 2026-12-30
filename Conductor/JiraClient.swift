@@ -176,6 +176,16 @@ struct JiraClient: Sendable {
             ? "Bearer " + account.token
             : "Basic " + Data("\(account.email):\(account.token)".utf8).base64EncodedString()
     }
+    /// Jira's answers name people, and the shared session's HTTP cache kept them on disk past sign-out (CON-427).
+    /// Nothing is stored there now, and what an earlier version left is deleted; `DiskCache` holds the only copies.
+    /// Call before the first request: the shared session takes the cache it finds then.
+    static func dropHTTPCache(in dir: URL = .cachesDirectory.appending(path: Bundle.main.bundleIdentifier ?? "")) {
+        for name in ["Cache.db", "Cache.db-shm", "Cache.db-wal", "fsCachedData"] {
+            try? FileManager.default.removeItem(at: dir.appending(path: name))
+        }
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+    }
+
     /// Jira returns both site URLs and gateway URLs for media. Public CDN URLs get no credentials.
     private func perform(_ original: URLRequest, session: URLSession = .shared, delegate: StopAtRedirect? = nil)
         async throws -> (Data, URLResponse)
