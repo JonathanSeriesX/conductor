@@ -43,11 +43,13 @@ private final class NotificationStub: URLProtocol {
         }
     }
 
+    static let cloud = UUID()
     static let handler = Mutex<(@Sendable (Request) -> Reply)?>(nil)
     static let requests = Mutex<[Request]>([])
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host()?.hasSuffix(".notice-test.invalid") == true
+            || request.url?.path().hasPrefix("/ex/jira/\(cloud.uuidString.lowercased())/") == true
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -100,6 +102,48 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
         var notices: [Notifier.Notice] = []
         await notifier.poll(account, at: started.addingTimeInterval(Double(seconds))) { notices.append($0) }
         return notices
+    }
+
+    func testOAuthNotificationsContinueInBackgroundAndRespectTheSelectedInterval() async {
+        var oauth = Account(site: URL(string: "https://notice-test.atlassian.net")!, email: "oauth", token: "")
+        oauth.oauth = OAuthGrant(
+            cloudID: NotificationStub.cloud, tokens: .init(access: "test", refresh: "test", expires: .distantFuture))
+        let token = Account(site: oauth.site, email: "token", token: "t")
+        let server = account()
+        for a in [oauth, token, server] {
+            _ = await poll(a, at: 0)
+            for background in [true, false] {
+                for setting in [0, 1, 3, 5, 10, 30] {
+                    var minutes = a.oauth == nil ? 3 : 5
+                    #if !APP_STORE
+                        if background, a.oauth != nil { minutes = 1 }
+                    #endif
+                    if setting != 0 { minutes = setting }
+                    let due = started.addingTimeInterval(Double(minutes * 60))
+                    XCTAssertFalse(
+                        notifier.due(
+                            a, at: due.addingTimeInterval(-1), setting: setting, background: background,
+                            returning: false))
+                    XCTAssertTrue(notifier.due(a, at: due, setting: setting, background: background, returning: false))
+                    XCTAssertEqual(
+                        notifier.due(a, at: due, setting: setting, background: background, returning: true),
+                        a.oauth != nil)
+                }
+            }
+        }
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: #"{"accountId":"me","displayName":"Me"}"#) }
+                guard request.wantsComments else { return .search() }
+                let posted = comment(20, by: #"{"accountId":"other","displayName":"Alex"}"#, at: 33, body: #""Reply""#)
+                return .search([request.issue("QA-14", comments: commentPage([posted]))])
+            }
+        }
+        let first = await poll(oauth, at: 60)
+        XCTAssertEqual(first.map(\.body), ["Reply"])
+        XCTAssertEqual(NotificationStub.requests.withLock { $0.filter { $0.path.hasSuffix("/search/jql") }.count }, 3)
+        let again = await poll(oauth, at: 100)
+        XCTAssertTrue(again.isEmpty, "A second scan across activation must not duplicate a banner")
     }
 
     func testSameIssueAndCommentIDsOnDifferentSitesAndTwoAccountsOnOneSite() async {

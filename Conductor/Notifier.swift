@@ -63,17 +63,27 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private var enabled: Bool { UserDefaults.standard.object(forKey: "notificationsEnabled") as? Bool ?? true }
 
-    static func minutes(_ account: Account, setting: Int) -> Int {
-        setting == 0 ? (account.oauth == nil ? 3 : 5) : max(1, setting)
+    static func minutes(_ account: Account, setting: Int, background: Bool = false) -> Int {
+        if setting != 0 { return max(1, setting) }
+        guard account.oauth != nil else { return 3 }
+        #if !APP_STORE
+            if background { return 1 }
+        #endif
+        return 5
+    }
+
+    func due(_ account: Account, at now: Date, setting: Int, background: Bool, returning: Bool) -> Bool {
+        if returning && account.oauth == nil { return false }
+        guard let last = windows[account.id]?.lastPoll else { return true }
+        let minutes = Self.minutes(account, setting: setting, background: background)
+        return now.timeIntervalSince(last) >= Double(minutes) * 60
     }
 
     private func poll(returning: Bool = false) async {
         guard enabled, let session, session.isSignedIn else { return }
         let setting = UserDefaults.standard.integer(forKey: "pollMinutes")
         func due(_ account: Account) -> Bool {
-            guard account.oauth != nil ? NSApp.isActive : !returning else { return false }
-            guard let last = windows[account.id]?.lastPoll else { return true }
-            return Date().timeIntervalSince(last) >= Double(Self.minutes(account, setting: setting)) * 60
+            self.due(account, at: Date(), setting: setting, background: !NSApp.isActive, returning: returning)
         }
         guard session.accounts.contains(where: due) else { return }
         let granted =
@@ -142,7 +152,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
         window.lastPoll = now
         func current() -> Bool {
-            !Task.isCancelled && windows[account.id] === window && (account.oauth == nil || NSApp.isActive)
+            !Task.isCancelled && windows[account.id] === window
         }
         let client = JiraClient(account: account)
         if window.me == nil {

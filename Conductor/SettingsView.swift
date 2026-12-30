@@ -250,7 +250,11 @@ private struct NotificationSettings: View {
             Section("Notifications") {
                 Toggle("Notify about assignments, comments and status changes", isOn: $notifications)
                 Picker("Check every", selection: $pollMinutes) {
-                    let defaults = Set(session.accounts.map { Notifier.minutes($0, setting: 0) })
+                    // Show a single duration only when it applies in the background too.
+                    let defaults = Set(
+                        session.accounts.flatMap {
+                            [Notifier.minutes($0, setting: 0), Notifier.minutes($0, setting: 0, background: true)]
+                        })
                     if let minutes = defaults.first, defaults.count == 1 {
                         (Text("Default") + Text(verbatim: " · ")
                             + Text(Duration.seconds(minutes * 60), format: .units(allowed: [.minutes], width: .wide)))

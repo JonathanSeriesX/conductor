@@ -66,26 +66,91 @@ final class RefreshRegressionTests: XCTestCase {
         let now = ContinuousClock.now
         var page = WindowRefresh.Schedule()
         var board = WindowRefresh.Schedule()
-        XCTAssertNil(WindowRefresh.Surface.issue.tick)
-        XCTAssertEqual(WindowRefresh.Surface.list.tick, .seconds(180))
+        XCTAssertEqual(WindowRefresh.Surface.issue.tick, .seconds(60))
+        XCTAssertEqual(WindowRefresh.Surface.list.tick, .seconds(60))
         XCTAssertEqual(WindowRefresh.Surface.board.tick, .seconds(900))
-        let hour = (1...20).map { WindowRefresh.Surface.list.scheduled(at: $0) }
-        XCTAssertEqual(hour.filter(\.oauth).count, 4)
-        XCTAssertEqual(hour.filter(\.other).count, 20)
+        let hour = 1...60
+        let issues = hour.map { WindowRefresh.Surface.issue.scheduled(at: $0) }
+        XCTAssertEqual(issues.filter(\.oauth).count, 30)
+        XCTAssertEqual(issues.filter(\.other).count, 60)
+        let lists = hour.map { WindowRefresh.Surface.list.scheduled(at: $0) }
+        XCTAssertEqual(lists.filter(\.oauth).count, 6)
+        XCTAssertEqual(lists.filter(\.other).count, 20)
+        XCTAssertEqual(lists.filter { $0.oauth && $0.other }.count, 2)
+        XCTAssertEqual(lists[9], .init(oauth: true, other: false))
+        XCTAssertEqual(lists[29], .init(oauth: true, other: true))
+        XCTAssertFalse(page.request(at: now, active: true, visible: false, activation: true))
+        XCTAssertNil(page.last)
         XCTAssertEqual(WindowRefresh.Surface.board.scheduled(at: 1), .init(oauth: true, other: false))
-        XCTAssertFalse(page.request(at: now, active: false, activation: false))
-        XCTAssertTrue(page.request(at: now, active: true, activation: true))
-        XCTAssertTrue(board.request(at: now, active: true, activation: true))
+        XCTAssertFalse(page.request(at: now, active: false, visible: true, activation: false))
+        XCTAssertTrue(page.request(at: now, active: true, visible: true, activation: true))
+        XCTAssertTrue(board.request(at: now, active: true, visible: true, activation: true))
         for seconds in 1...14 {
-            XCTAssertFalse(page.request(at: now + .seconds(seconds), active: true, activation: true))
+            XCTAssertFalse(page.request(at: now + .seconds(seconds), active: true, visible: true, activation: true))
             XCTAssertEqual(page.pending, now + .seconds(15))
         }
+        XCTAssertFalse(board.request(at: now + .seconds(3), active: true, visible: false, activation: true))
         XCTAssertNil(board.pending)
-        XCTAssertFalse(page.request(at: now + .seconds(15), active: false, activation: true))
-        XCTAssertTrue(page.request(at: now + .seconds(15), active: true, activation: true))
+        XCTAssertFalse(board.request(at: now + .seconds(30), active: true, visible: false, activation: false))
+        XCTAssertEqual(board.last, now)
+        XCTAssertFalse(page.request(at: now + .seconds(15), active: false, visible: true, activation: true))
+        XCTAssertTrue(page.request(at: now + .seconds(15), active: true, visible: true, activation: true))
         XCTAssertNil(page.pending)
-        XCTAssertFalse(board.request(at: now + .seconds(900), active: false, activation: false))
-        XCTAssertTrue(board.request(at: now + .seconds(901), active: true, activation: true))
+        XCTAssertFalse(board.request(at: now + .seconds(900), active: false, visible: true, activation: false))
+        XCTAssertTrue(board.request(at: now + .seconds(901), active: true, visible: true, activation: true))
+    }
+
+    @MainActor func testCoveredOAuthWindowsCatchUpIndependentlyWhenRevealed() async throws {
+        let session = Session(accounts: [])
+        let frame = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        func window(_ x: CGFloat, _ width: CGFloat) -> NSWindow {
+            let rect = NSRect(x: frame.midX + x, y: frame.midY, width: width, height: 100)
+            let w = NSWindow(
+                contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.isOpaque = true
+            w.hasShadow = false
+            w.animationBehavior = .none
+            w.backgroundColor = .white
+            return w
+        }
+        let cover = window(-230, 460)
+        let surfaces: [WindowRefresh.Surface] = [.list, .issue, .board]
+        var refreshes = [0, 0, 0]
+        var windows: [NSWindow] = []
+        defer {
+            for w in windows { w.close() }
+            cover.close()
+        }
+        // XCTest can run behind Finder. Keep app activation deterministic and use real AppKit occlusion.
+        cover.setFrame(cover.frame.insetBy(dx: -20, dy: -45), display: false)
+        for (index, surface) in surfaces.enumerated() {
+            let w = window(CGFloat(index * 150 - 200), 100)
+            let view = Color.clear.modifier(
+                WindowRefresh(surface: surface, hasOAuth: true, isActive: { true }) { scope in
+                    if scope.oauth { refreshes[index] += 1 }
+                }
+            ).environment(session)
+            w.contentView = NSHostingView(rootView: view)
+            w.orderFrontRegardless()
+            windows.append(w)
+        }
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertTrue(windows.allSatisfy { $0.occlusionState.contains(.visible) })
+        cover.orderFrontRegardless()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(windows.allSatisfy { !$0.occlusionState.contains(.visible) })
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(refreshes, [0, 0, 0])
+        for (index, w) in windows.enumerated() {
+            w.orderFrontRegardless()
+            for _ in 0..<50 where refreshes[index] == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(refreshes, surfaces.indices.map { $0 <= index ? 1 : 0 })
+        }
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(refreshes, [1, 1, 1])
     }
 
     @MainActor func testMixedListReloadsOnlyDueAccountsAndKeepsTheOtherRows() async throws {

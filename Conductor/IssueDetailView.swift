@@ -3058,8 +3058,8 @@ private struct PageLoader: View {
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
     @Environment(\.scenePhase) private var scenePhase
-    /// The times the app came back to the front, and the last of them this page asked Jira for.
-    @State private var returns = 0
+    @State private var checks = 0
+    @State private var checkChildren = false
     @State private var answered = 0
     private var loadID: String? {
         store.paused
@@ -3087,29 +3087,23 @@ private struct PageLoader: View {
                     Task { await store.load(jira, key: target.key) }
                 }
             }
-            // OAuth checks only on return. Other sign-ins also check every minute in the foreground.
+            // Restart the interval after a return, a manual refresh or a write, even on token accounts.
             .modifier(
-                WindowRefresh(surface: .issue, hasOAuth: jira?.account.oauth != nil) { scope in
-                    if let jira, scope.includes(jira.account), !store.paused { returns += 1 }
+                WindowRefresh(
+                    surface: .issue, hasOAuth: jira?.account.oauth != nil, cycle: loadID.map { "\($0)|\(checks)" }
+                ) { scope in
+                    guard let jira, scope.includes(jira.account), !store.paused else { return }
+                    checkChildren = scope.returning
+                    checks += 1
                 }
             )
-            .task(id: [loadID, "\(ObjectIdentifier(store))", "\(returns)"]) {
-                guard loadID != nil, let jira else { return }
-                var back = returns != answered
-                answered = returns
-                while !Task.isCancelled {
-                    if !back {
-                        if jira.account.oauth != nil { return }
-                        try? await Task.sleep(for: .seconds(60))
-                        if Task.isCancelled { return }
-                    }
-                    if (back && jira.account.oauth == nil) || NSApp.isActive,
-                        !Connectivity.shared.offlineHosts.contains(jira.host)
-                    {
-                        await store.check(jira, key: target.key, children: back)
-                    }
-                    back = false
-                }
+            .task(id: [loadID, "\(ObjectIdentifier(store))", "\(checks)"]) {
+                guard checks != answered else { return }
+                answered = checks
+                guard loadID != nil, let jira, jira.account.oauth == nil || NSApp.isActive,
+                    !Connectivity.shared.offlineHosts.contains(jira.host)
+                else { return }
+                await store.check(jira, key: target.key, children: checkChildren)
             }
     }
 }
