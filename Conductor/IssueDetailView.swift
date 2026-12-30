@@ -428,6 +428,7 @@ final class IssueDetailStore {
             }.value
             guard current() else { return }
             state.writes.rebase(fresh)
+            stamp = (target, JiraClient.Stamp(fresh))
             if !sameIssue {
                 var next = merged
                 state.writes.overlay(&next)
@@ -490,6 +491,37 @@ final class IssueDetailStore {
             if let now, current() { update(\.allLabels, now) }
             if let list = await fresh.value, current() { update(\.allLabels, list) }
         }
+    }
+
+    /// Jira's last answer for the page, by the fields a change made outside the app moves.
+    @ObservationIgnored private var stamp: (target: IssueTarget, value: JiraClient.Stamp)?
+
+    /// Asks Jira whether the issue changed outside the app, and loads it again only then (CON-452): one small answer
+    /// where a load is six requests, so a page can ask every minute and draws nothing when nothing changed.
+    /// `children`: an epic's too, which move nothing of the epic's own. A search, so only as the app comes back.
+    func check(_ state: AccountState, key: String, children wanted: Bool) async {
+        let target = IssueTarget(accountID: state.id, key: key)
+        guard displayed == target, holds(state, key), asking == nil else { return }
+        let read = revision
+        func current() -> Bool { revision == read && holds(state, key) }
+        let client = state.client
+        let now: JiraClient.Stamp
+        do { now = try await client.stamp(key) } catch {
+            // Deleted or moved since: the load says so. Offline or turned away: the next check asks again.
+            if (error as? JiraError)?.status == 404, current() { await load(state, key: key) }
+            return
+        }
+        guard current() else { return }
+        guard let stamp, stamp.target == target, stamp.value == now else { return await load(state, key: key) }
+        guard wanted, issue?.isEpic == true,
+            let page = try? await client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC"), current()
+        else { return }
+        let list = page.issues.filter { !$0.fields.issuetype.isSubtask }
+        guard list != children else { return }
+        children = list
+        DiskCache.saveAsync(list, account: state.account, name: "children-\(key)")
+        prefetchRelated(state)
+        if !state.writes.hasEdits(key) { remember() }
     }
 
     /// Takes a change announced from elsewhere (a card moved on a board) before this page's own reload.
@@ -3018,6 +3050,9 @@ private struct PageLoader: View {
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
     @Environment(\.scenePhase) private var scenePhase
+    /// The times the app came back to the front, and the last of them this page asked Jira for.
+    @State private var returns = 0
+    @State private var answered = 0
     private var loadID: String? {
         store.paused
             ? nil : "\(target.accountID)|\(target.key)|\(session.reloadTick)|\(session.writeTicks[target.key] ?? 0)"
@@ -3040,6 +3075,26 @@ private struct PageLoader: View {
             .onChange(of: scenePhase) { old, new in
                 if old == .background, new != .background, store.issue != nil, store.asking != target, let jira {
                     Task { await store.load(jira, key: target.key) }
+                }
+            }
+            // A change made outside the app (CON-452): Jira is asked as the app comes back, and every minute it stays
+            // in front. One task for both, so the minute starts again after a return, a Refresh or a write.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                returns += 1
+            }
+            .task(id: [loadID, "\(ObjectIdentifier(store))", "\(returns)"]) {
+                guard loadID != nil, let jira else { return }
+                var back = returns != answered
+                answered = returns
+                while !Task.isCancelled {
+                    if !back {
+                        try? await Task.sleep(for: .seconds(60))
+                        if Task.isCancelled { return }
+                    }
+                    if back || NSApp.isActive, !Connectivity.shared.offlineHosts.contains(jira.host) {
+                        await store.check(jira, key: target.key, children: back)
+                    }
+                    back = false
                 }
             }
     }

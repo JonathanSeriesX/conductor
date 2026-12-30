@@ -159,7 +159,11 @@ private struct HostedEditor: View {
             // document, on each pass of the page; taken, the next compare ends at the buffer's identity.
             self.attachments = attachments
         }
+        // A comment that lands above the row being read (one written elsewhere, newest first) pushed it down the
+        // page: the row keeps its place (CON-452). Not across a change of order.
+        var held: (id: String, top: CGFloat)?
         if comments != source || newestFirst != self.newestFirst {
+            if newestFirst == self.newestFirst { held = reading }
             // Edited bodies keep their id. Invalidate their measurements, and release text from
             // issues left behind when the same preview is used for another page.
             if !strings.isEmpty {
@@ -207,10 +211,28 @@ private struct HostedEditor: View {
         // and text rebuilt for new files are measured off the scroll too: the idle pass that ran as the thread
         // appeared had finished, and they were measured as they scrolled in, each a frame late (CON-262).
         if width > 0, window != nil { scheduleIdle() }
-        recomputeTops()
+        if let held, let i = self.comments.firstIndex(where: { $0.id == held.id }) {
+            // What came in above it at its real height, not the estimate: the row would move again once measured.
+            for j in 0..<i where heights[self.comments[j].id] == nil { _ = measure(j) }
+            recomputeTops()
+            slide += tops[i] - held.top
+        } else {
+            recomputeTops()
+        }
         invalidateIntrinsicContentSize()
         needsLayout = true
     }
+
+    /// The row at the top of the window and where it starts, once the page is scrolled into the thread.
+    private var reading: (id: String, top: CGFloat)? {
+        guard let clip = enclosingScrollView?.contentView, tops.count == comments.count, !comments.isEmpty,
+            convert(clip.bounds, from: clip).minY > 0
+        else { return nil }
+        let i = windowTop
+        return (comments[i].id, tops[i])
+    }
+    /// How far the page scrolls with the next layout, for `held` to stay where it was.
+    private var slide: CGFloat = 0
 
     /// The thread's height for SwiftUI's layout. SwiftUI probes several widths; the rows are measured at the width
     /// the view is given (see `layout`), and a change there asks for a new layout.
@@ -446,6 +468,13 @@ private struct HostedEditor: View {
             invalidateIntrinsicContentSize()
             scheduleIdle()
         }
+        if slide != 0, let scroll = enclosingScrollView {
+            // Not `scroll(to:)`, which stops at the end of the page as it was: the thread's new height comes after.
+            let clip = scroll.contentView
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + slide))
+            scroll.reflectScrolledClipView(clip)
+        }
+        slide = 0
         placeRows()
     }
 

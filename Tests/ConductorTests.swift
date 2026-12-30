@@ -825,6 +825,41 @@ final class LiveWriteTests: XCTestCase {
     }
 }
 
+/// A page asks Jira for its issue's stamp every minute (CON-452). Against real sites, Cloud and Server, whichever the
+/// environment names (see `LiveWriteTests` and `LiveServerTests`).
+final class LiveStampTests: XCTestCase {
+    /// The stamp is the full record's own, or every check would load the page again; a comment moves it.
+    func testAStampIsTheFullRecordsUntilTheIssueChanges() async throws {
+        let env = ProcessInfo.processInfo.environment
+        var sites: [(JiraClient, String)] = []
+        if let site = env["CONDUCTOR_SITE"].flatMap(Account.normalizeSite), let email = env["CONDUCTOR_EMAIL"],
+            let token = env["CONDUCTOR_TOKEN"], let key = env["CONDUCTOR_TEST_ISSUE"]
+        {
+            sites.append((JiraClient(account: Account(site: site, email: email, token: token)), key))
+        }
+        if let site = env["CONDUCTOR_SERVER_SITE"].flatMap(Account.normalizeSite),
+            let token = env["CONDUCTOR_SERVER_TOKEN"], let project = env["CONDUCTOR_SERVER_PROJECT"]
+        {
+            let c = JiraClient(account: Account(site: site, email: "", token: token))
+            let found = try await c.search(jql: "project = \(project) AND issueLinkType is not EMPTY", maxResults: 1)
+            sites.append((c, try XCTUnwrap(found.issues.first).key))
+        }
+        guard !sites.isEmpty else { throw XCTSkip("No live credentials in the environment") }
+        for (c, key) in sites {
+            let before = try await c.stamp(key)
+            XCTAssertNotNil(before.fields.updated)
+            let full = try await c.issue(key)
+            XCTAssertEqual(before, JiraClient.Stamp(full), "\(c.account.site)")
+            try await c.addComment(key, body: .document(markdown: "Conductor self-test, safe to ignore."))
+            let after = try await c.stamp(key)
+            XCTAssertNotEqual(after, before, "\(c.account.site)")
+            let last = try await c.issue(key).fields.comment?.comments.last
+            let mine = try XCTUnwrap(last)
+            try await c.deleteComment(key, id: mine.id)
+        }
+    }
+}
+
 final class MarkdownTests: XCTestCase {
     /// Text typed on a closing fence's line is the next paragraph: it was dropped on save (CON-341).
     func testTextAfterAClosingFenceIsKept() {

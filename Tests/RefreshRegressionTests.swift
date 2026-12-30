@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import XCTest
 
 @testable import Conductor
@@ -104,6 +105,192 @@ final class RefreshRegressionTests: XCTestCase {
         for _ in 0..<40 where label.stringValue != age { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertTrue(existing === first(CommentRowView.self, in: hosted))
         XCTAssertEqual(label.stringValue, age)
+    }
+
+    /// An issue changed outside the app went unseen until Refresh (CON-452). The page asks Jira for the issue's stamp,
+    /// one small request, and loads again only when it moved.
+    @MainActor func testAPageLoadsAgainOnlyWhenTheIssueChangedOutsideTheApp() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        func asked() -> [Int] { OutsideStub.jira.withLock { [$0.loads, $0.stamps, $0.childSearches] } }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t"))
+        let store = IssueDetailStore()
+        await store.load(state, key: "QA-1")
+        XCTAssertEqual(store.issue?.fields.summary, "first")
+        XCTAssertEqual(asked(), [1, 0, 1])
+
+        // Nothing changed: the stamp alone, and the page keeps the very issue it shows.
+        let shown = store.shown
+        await store.check(state, key: "QA-1", children: false)
+        XCTAssertEqual(asked(), [1, 1, 1])
+        XCTAssertEqual(store.shown, shown)
+
+        // An edit, a comment or a watcher moves `updated`.
+        OutsideStub.jira.withLock { ($0.updated, $0.summary) = ("2026-12-30T11:00:00.000+0000", "second") }
+        await store.check(state, key: "QA-1", children: false)
+        XCTAssertEqual(asked(), [2, 2, 2])
+        XCTAssertEqual(store.issue?.fields.summary, "second")
+
+        // A subtask renamed moves only its ref.
+        OutsideStub.jira.withLock { $0.subtask = "renamed" }
+        await store.check(state, key: "QA-1", children: false)
+        XCTAssertEqual(asked(), [3, 3, 3])
+        XCTAssertEqual(store.issue?.fields.subtasks?.first?.fields.summary, "renamed")
+
+        // An epic's children move nothing of the epic: they are asked for as the app comes back, without a load.
+        OutsideStub.jira.withLock { $0.children = ["QA-3"] }
+        await store.check(state, key: "QA-1", children: false)
+        XCTAssertEqual(asked(), [3, 4, 3])
+        XCTAssertEqual(store.children.map(\.key), [])
+        await store.check(state, key: "QA-1", children: true)
+        XCTAssertEqual(asked(), [3, 5, 4])
+        XCTAssertEqual(store.children.map(\.key), ["QA-3"])
+
+        // Deleted in Jira: the page says so, as a load does.
+        OutsideStub.jira.withLock { $0.gone = true }
+        await store.check(state, key: "QA-1", children: false)
+        XCTAssertTrue(store.gone)
+    }
+
+    /// A comment written elsewhere lands above the one being read, newest first. The page takes it as the app comes
+    /// back, and the row being read stays where it is (CON-452).
+    @MainActor func testACommentFromOutsideLeavesTheRowBeingReadInPlace() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock {
+            $0 = .init()
+            $0.comments = 40
+        }
+        let order = UserDefaults.standard.object(forKey: "commentsNewestFirst")
+        UserDefaults.standard.set(true, forKey: "commentsNewestFirst")
+        defer { UserDefaults.standard.set(order, forKey: "commentsNewestFirst") }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t"))
+        let store = IssueDetailStore()
+        let page = IssueDetailView(
+            target: IssueTarget(accountID: state.id, key: "QA-1"), writes: state.writes, open: { _ in },
+            embedded: true, store: store)
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 610, height: 770), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: page.environment(Session(accounts: [])).environment(\.jira, state))
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func views<V: NSView>(_ v: NSView, _: V.Type) -> [V] {
+            ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { views($0, V.self) }
+        }
+        func settle(_ done: () -> Bool) async throws {
+            for _ in 0..<200 where !done() {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertTrue(done())
+            // The thread's height reaches the page a turn after its rows are measured.
+            for _ in 0..<8 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        func count() -> Int { store.issue?.fields.comment?.comments.count ?? 0 }
+        try await settle { count() == 40 && views(host, CommentThreadView.self).first?.unmeasured == 0 }
+        let thread = try XCTUnwrap(views(host, CommentThreadView.self).first)
+        let scroll = try XCTUnwrap(thread.enclosingScrollView)
+        let clip = scroll.contentView
+        func top() -> CGFloat { thread.convert(clip.bounds, from: clip).minY }
+
+        // Into the middle of the thread, and the first whole row there.
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + thread.bounds.midY - top()))
+        scroll.reflectScrolledClipView(clip)
+        try await settle { thread.unmeasured == 0 }
+        XCTAssertEqual(top(), thread.bounds.midY, accuracy: 1)
+        func rows() -> [CommentRowView] { views(thread, CommentRowView.self).filter { !$0.isHidden } }
+        let read = try XCTUnwrap(rows().filter { $0.frame.minY >= top() }.min { $0.frame.minY < $1.frame.minY })
+        let id = try XCTUnwrap(read.key?.id)
+        let place = read.frame.minY - top()
+
+        // Where the row is at the end of every pass of the run loop, after AppKit's layout and drawing: it must not
+        // be seen anywhere else on the way, not only end up in place.
+        var seen: [CGFloat] = []
+        let watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) {
+            _, _ in
+            MainActor.assumeIsolated {
+                if let row = rows().first(where: { $0.key?.id == id }) { seen.append(row.frame.minY - top()) }
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes) }
+        OutsideStub.jira.withLock { ($0.comments, $0.updated) = (41, "2026-12-30T11:00:00.000+0000") }
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        for _ in 0..<200 where count() != 41 || thread.unmeasured != 0 { try await Task.sleep(for: .milliseconds(25)) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(thread.comments.first?.id, "41", "the new comment is above the one being read")
+        XCTAssertEqual(thread.frame.height, thread.height, "the page has the thread's new height")
+        XCTAssertGreaterThan(seen.count, 5)
+        XCTAssertEqual(seen.min() ?? 0, place, accuracy: 0.5)
+        XCTAssertEqual(seen.max() ?? 0, place, accuracy: 0.5)
+    }
+}
+
+/// A Cloud site whose one epic, QA-1, changes between requests.
+private final class OutsideStub: URLProtocol, @unchecked Sendable {
+    struct Jira {
+        var (updated, summary, subtask) = ("2026-12-30T10:00:00.000+0000", "first", "sub")
+        var children: [String] = []
+        var comments = 0
+        var gone = false
+        /// Requests for the full record, for the stamp and for the children.
+        var (loads, stamps, childSearches) = (0, 0, 0)
+    }
+    static let jira = Mutex(Jira())
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "outside.atlassian.net" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let fields = query.first { $0.name == "fields" }?.value ?? ""
+        let (status, body): (Int, String) = Self.jira.withLock { j in
+            let type =
+                #""status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"2","name":"Epic","hierarchyLevel":1}"#
+            let stamp = fields == "updated,watches,subtasks,issuelinks"
+            if url.path().hasSuffix("/issue/QA-1"), stamp || fields.hasPrefix("summary,") {
+                if stamp { j.stamps += 1 } else { j.loads += 1 }
+                guard !j.gone else { return (404, "{}") }
+                let moved =
+                    #""updated":"\#(j.updated)","subtasks":[{"id":"2","key":"QA-2","fields":{"summary":"\#(j.subtask)"}}]"#
+                let rest =
+                    stamp
+                    ? "" : #","summary":"\#(j.summary)",\#(type),"comment":{"comments":[],"total":\#(j.comments)}"#
+                return (200, #"{"id":"1","key":"QA-1","fields":{\#(moved)\#(rest)}}"#)
+            }
+            if url.path().hasSuffix("/issue/QA-1/comment") {
+                let rows = (1...max(1, j.comments)).prefix(j.comments).map { n in
+                    let at = "2026-12-01T10:\(n < 10 ? "0" : "")\(n):00.000+0000"
+                    let text = String(repeating: "Comment \(n) says a few words. ", count: 1 + n % 5)
+                    return
+                        #"{"id":"\#(n)","created":"\#(at)","updated":"\#(at)","body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"\#(text)"}]}]}}"#
+                }
+                return (200, #"{"comments":[\#(rows.joined(separator: ","))],"total":\#(j.comments)}"#)
+            }
+            if url.path().hasSuffix("/search/jql") {
+                let jql = query.first { $0.name == "jql" }?.value ?? ""
+                guard jql.hasPrefix("parent in") else { return (200, #"{"issues":[],"isLast":true}"#) }
+                j.childSearches += 1
+                let rows = j.children.map { #"{"id":"\#($0)","key":"\#($0)","fields":{"summary":"child",\#(type)}}"# }
+                return (200, #"{"issues":[\#(rows.joined(separator: ","))],"isLast":true}"#)
+            }
+            return (404, "{}")
+        }
+        client?.urlProtocol(
+            self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
+            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
 

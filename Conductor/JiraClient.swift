@@ -694,6 +694,30 @@ struct JiraClient: Sendable {
         return try await completing(await withEpics([i])[0], firstComments: await first)
     }
 
+    /// The fields of an issue that a change made outside the app moves: `updated` follows every edit, comment and
+    /// watcher, and the refs carry a subtask's or a linked issue's summary and status, which do not move it. An epic's
+    /// children move none of these.
+    struct Stamp: Decodable, Equatable, Sendable {
+        struct Fields: Decodable, Equatable, Sendable {
+            let updated: Date?
+            let watches: Watches?
+            let subtasks: [IssueRef]?
+            let issuelinks: [IssueLink]?
+        }
+        let fields: Fields
+
+        /// The stamp of a full record, to tell a later answer of `stamp` from.
+        init(_ issue: Issue) {
+            let f = issue.fields
+            fields = Fields(updated: f.updated, watches: f.watches, subtasks: f.subtasks, issuelinks: f.issuelinks)
+        }
+    }
+
+    /// `key`'s stamp as Jira has it now: some 400 bytes, where the full record is six requests and some 200 KB.
+    func stamp(_ key: String) async throws -> Stamp {
+        try await get("issue/\(key)", query: ["fields": "updated,watches,subtasks,issuelinks"])
+    }
+
     /// The issue's filled custom fields the page does not already show. A request of its own: on a site with 138
     /// custom fields these more than double the size of the page's own answer.
     func moreFields(_ key: String) async throws -> [MoreField] {
