@@ -53,7 +53,7 @@ struct BinItem: Codable, Identifiable {
         case .worklog: "clock"
         case .parent: "arrow.turn.left.up"
         case .status: "arrow.triangle.2.circlepath"
-        case .preset: "bookmark"
+        case .preset(let p): p.symbol
         }
     }
 }
@@ -328,7 +328,7 @@ struct BinView: View {
             } else {
                 List(bin.shown) { item in
                     HStack(spacing: 10) {
-                        Image(systemName: item.symbol).foregroundStyle(.secondary).frame(width: 20)
+                        FilterIcon.image(item.symbol).foregroundStyle(.secondary).frame(width: 20)
                             .accessibilityHidden(true)  // the title beside it says what the item is
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.callout.weight(.semibold))

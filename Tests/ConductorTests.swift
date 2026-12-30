@@ -6,6 +6,15 @@ import XCTest
 @testable import Conductor
 
 final class TestHostTests: XCTestCase {
+    @MainActor func testFilterIconsRenderInTheAppBundle() {
+        XCTAssertEqual(Set(FilterIcon.choices).count, FilterIcon.choices.count)
+        for name in FilterIcon.choices {
+            let renderer = ImageRenderer(content: FilterIcon.image(name).font(.system(size: 16)))
+            XCTAssertGreaterThan(renderer.cgImage?.width ?? 0, 0, name)
+            XCTAssertFalse(FilterIcon.title(name).isEmpty, name)
+        }
+    }
+
     @MainActor func testHostDoesNotReopenUserWindows() {
         XCTAssertTrue(UserDefaults.standard.bool(forKey: "ApplePersistenceIgnoreState"))
         XCTAssertFalse(NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue.hasPrefix("login-") == true })

@@ -368,7 +368,7 @@ enum Smart: String, CaseIterable, Codable {
     var symbol: String {
         switch self {
         case .assigned: "person.crop.circle"
-        case .reported: "square.and.pencil"
+        case .reported: "quill"
         case .recent: "clock"
         case .watching: "eye"
         }
@@ -414,7 +414,7 @@ struct SidebarView: View {
     /// An account not toggled this launch reads its saved state; the dictionary is there so a toggle redraws.
     @State private var expandedAllProjects: [UUID: Bool] = [:]
     @State private var renaming: AccountState?
-    @State private var renamingPreset: Preset?
+    @State private var editingPreset: Preset?
     @State private var newTitle = ""
     @State private var signingOut: Account?
     @State private var updatingToken: Account?
@@ -691,16 +691,8 @@ struct SidebarView: View {
             Text("Shown as the section title in the sidebar.")
         }
         .signOutDialog($signingOut, session: session)
-        .alert(
-            "Rename Filter",
-            isPresented: Binding(get: { renamingPreset != nil }, set: { if !$0 { renamingPreset = nil } })
-        ) {
-            namedField("Name", text: $newTitle)
-            Button("Rename") {
-                if let p = renamingPreset { session.renamePreset(p.id, to: newTitle) }
-                renamingPreset = nil
-            }
-            Button("Cancel", role: .cancel) { renamingPreset = nil }
+        .sheet(item: $editingPreset) { preset in
+            FilterEditor(filters: preset.filters, editing: preset)
         }
     }
 
@@ -743,7 +735,7 @@ struct SidebarView: View {
             // The starred ones sit above already; a second row for the same list would light up with the first.
             ForEach(st.projects.filter { !st.starred.contains($0.key) }) { projectRow($0, st) }
         } label: {
-            tinted(String(localized: "All Projects"), symbol: "folder", color: st.color)
+            tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color)
         }
     }
 
@@ -752,10 +744,7 @@ struct SidebarView: View {
             .tag(p.filters).id(p.filters)
             .contextMenu {
                 if p.custom {
-                    Button("Rename…", systemImage: "pencil") {
-                        newTitle = p.name
-                        renamingPreset = p
-                    }
+                    Button("Edit Filter…", systemImage: "pencil") { editingPreset = p }
                     // No question: the filter goes to the Bin (Window menu) and can come back from there.
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         leave(p) { session.removePreset(p.id) }
@@ -845,7 +834,7 @@ private struct SidebarIcon: View {
     @Environment(\.appearsActive) private var active
 
     var body: some View {
-        Image(systemName: symbol).foregroundStyle(
+        FilterIcon.image(symbol).foregroundStyle(
             prominence == .increased ? .selectionText : active ? color : .secondary)
     }
 }

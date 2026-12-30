@@ -1,4 +1,5 @@
 import AppKit
+import SFGiant
 import SwiftUI
 
 /// One row of a list: the issue and the account it came from. A class: every pass over a list of thousands (its
@@ -1189,7 +1190,6 @@ struct IssueListView: View {
     @State private var suggestingFor: Set<UUID>?
     @State private var matches: [(display: String, completion: String)] = []
     @State private var savingFilter = false
-    @State private var filterName = ""
     /// The search text the list last loaded for: only a change to it is typing, and waits out the debounce.
     @State private var debouncedText = ""
     @State private var chipMenus = ChipMenuController()
@@ -1322,11 +1322,7 @@ struct IssueListView: View {
         .focusedSceneValue(
             \.listActions,
             ListActions(
-                saveFilter: canSave
-                    ? {
-                        filterName = ""
-                        savingFilter = true
-                    } : nil,
+                saveFilter: canSave ? { savingFilter = true } : nil,
                 board: boardTarget,
                 sort: $filters.sort
             )
@@ -1365,20 +1361,9 @@ struct IssueListView: View {
         .modifier(
             ListToolbar(
                 store: store, title: title, boardTarget: boardTarget, canSave: canSave,
-                titleWidth: $titleWidth, sort: $filters.sort, filterName: $filterName, savingFilter: $savingFilter)
+                titleWidth: $titleWidth, sort: $filters.sort, savingFilter: $savingFilter)
         )
-        .alert("Save Filter", isPresented: $savingFilter) {
-            namedField("Filter name", text: $filterName)
-            Button("Save") {
-                session.addPreset(name: filterName.trimmingCharacters(in: .whitespaces), filters: filters)
-            }
-            .disabled(filterName.trimmingCharacters(in: .whitespaces).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(
-                "The current chips, search and sort order, under \(filters.account.flatMap(session.state)?.title ?? String(localized: "All Accounts")) in the sidebar."
-            )
-        }
+        .sheet(isPresented: $savingFilter) { FilterEditor(filters: filters) }
         .onChange(of: enteringWindow != nil && store.shown == filters && (!store.rows.isEmpty || !store.isLoading)) {
             _, ready in
             guard ready, let number = enteringWindow else { return }
@@ -2159,7 +2144,6 @@ private struct ListToolbar: ViewModifier {
     let canSave: Bool
     @Binding var titleWidth: CGFloat
     @Binding var sort: ListFilters.Sort
-    @Binding var filterName: String
     @Binding var savingFilter: Bool
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
@@ -2222,7 +2206,6 @@ private struct ListToolbar: ViewModifier {
             }
             ToolbarItem(id: "saveFilter") {
                 Button {
-                    filterName = ""
                     savingFilter = true
                 } label: {
                     Label("Save Filter", systemImage: "bookmark")
@@ -2415,7 +2398,15 @@ private struct ListOverlay: View {
                 description: Text("The project may have been deleted, or you may no longer have access to it."))
         } else if store.rows.isEmpty, !store.isLoading {
             ContentUnavailableView {
-                Label(filters.isActive ? "No matches" : "No issues", systemImage: "tray")
+                if filters.isActive {
+                    Label {
+                        Text("No matches")
+                    } icon: {
+                        Image(sfGiant: .telescope)
+                    }
+                } else {
+                    Label("No issues", systemImage: "tray")
+                }
             } description: {
                 if filters != cleared { Text("Nothing matches these filters.") }
             } actions: {

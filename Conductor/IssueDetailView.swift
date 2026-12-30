@@ -1,5 +1,6 @@
 import Quartz
 import QuickLook
+import SFGiant
 import SwiftUI
 import Synchronization
 import UniformTypeIdentifiers
@@ -1884,7 +1885,7 @@ private struct IssuePage: View, @MainActor Equatable {
                                 status: o.fields.status, assignee: related[o.key]?.fields.assignee
                             )
                             .contextMenu {
-                                Button("Remove Link", systemImage: "link.badge.minus", role: .destructive) {
+                                Button(role: .destructive) {
                                     // `link(type:from:to:)` reads "from <outward> to": this issue is `from`
                                     // when its side of the link carries the outward wording.
                                     let (from, to) = link.outwardIssue != nil ? (key, o.key) : (o.key, key)
@@ -1894,6 +1895,13 @@ private struct IssuePage: View, @MainActor Equatable {
                                             .link(type: link.type.name, from: from, to: to), account: $0.account,
                                             key: key)
                                     }
+                                } label: {
+                                    Label {
+                                        Text("Remove Link")
+                                    } icon: {
+                                        Image(sfGiant: .link.broken)
+                                    }
+                                    .labelStyle(.titleAndIcon)
                                 }
                             }
                         }

@@ -1442,7 +1442,9 @@ final class Session {
         if customPresets.contains(where: { $0.filters.account == id || $0.filters.accounts?.contains(id) == true }) {
             customPresets = customPresets.compactMap { preset in
                 guard let filters = preset.filters.excluding(id) else { return nil }
-                return CustomPreset(id: preset.id, name: preset.name, filters: filters)
+                var kept = preset
+                kept.filters = filters
+                return kept
             }
             savePresets()
         }
@@ -1577,7 +1579,7 @@ final class Session {
                     id: "\(prefix):\($0.rawValue)", name: $0.title, symbol: $0.symbol, filters: $0.filters(account: id))
             }
         list += customPresets.filter { $0.filters.account == id }
-            .map { Preset(id: $0.id.uuidString, name: $0.name, symbol: "bookmark", filters: $0.filters, custom: true) }
+            .map { Preset(id: $0.id.uuidString, name: $0.name, symbol: $0.symbol, filters: $0.filters, custom: true) }
         if let st {
             list += st.filters.map { f in
                 var fl = ListFilters()
@@ -1638,15 +1640,15 @@ final class Session {
         return nil
     }
 
-    func addPreset(name: String, filters: ListFilters) {
-        customPresets.append(CustomPreset(id: UUID(), name: name, filters: filters))
+    func addPreset(name: String, filters: ListFilters, icon: String = "bookmark") {
+        customPresets.append(CustomPreset(id: UUID(), name: name, filters: filters, icon: icon))
         savePresets()
     }
 
-    func renamePreset(_ id: String, to name: String) {
-        let name = name.trimmingCharacters(in: .whitespaces)
+    func editPreset(_ id: String, name: String, icon: String) {
         guard !name.isEmpty, let i = customPresets.firstIndex(where: { $0.id.uuidString == id }) else { return }
         customPresets[i].name = name
+        customPresets[i].icon = icon
         savePresets()
     }
 
@@ -1889,6 +1891,12 @@ struct CustomPreset: Codable, Identifiable {
     let id: UUID
     var name: String
     var filters: ListFilters
+    // Older filters, including ones in the Bin, have no icon.
+    var icon: String?
+    var symbol: String {
+        guard let icon, FilterIcon.choices.contains(icon) else { return "bookmark" }
+        return icon
+    }
 }
 
 extension EnvironmentValues {

@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		B7237B90842DE234CE45FF0B /* SFGiant in Frameworks */ = {isa = PBXBuildFile; productRef = B7237B90842DE234CE45FF0A /* SFGiant */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		4301EB120FDF0DFD13D29664 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -47,6 +51,17 @@
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
+/* Begin PBXFrameworksBuildPhase section */
+		B7237B90842DE234CE45FF0C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B7237B90842DE234CE45FF0B /* SFGiant in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
 /* Begin PBXGroup section */
 		5ECD817E09D3A8CBBF8971EC = {
 			isa = PBXGroup;
@@ -74,17 +89,20 @@
 			buildConfigurationList = 0FC66D382DBDD4D862E86C7C /* Build configuration list for PBXNativeTarget "Conductor" */;
 			buildPhases = (
 				5014C51B3C55F06269359607 /* Sources */,
+				B7237B90842DE234CE45FF0C /* Frameworks */,
 				2F981A38394C6CB2E7104CC6 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				B7237B90842DE234CE45FF0D /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				699CCDFE93348CB6C52C00FD /* Conductor */,
 			);
 			name = Conductor;
 			packageProductDependencies = (
+				B7237B90842DE234CE45FF0A /* SFGiant */,
 			);
 			productName = Conductor;
 			productReference = 33E8C10033A716B98F10ECB9 /* Conductor.app */;
@@ -154,6 +172,9 @@
 			);
 			mainGroup = 5ECD817E09D3A8CBBF8971EC;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B7237B90842DE234CE45FF09 /* XCRemoteSwiftPackageReference "sf-giant" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 90DB0DC41DFD7CB77107A730 /* Products */;
 			projectDirPath = "";
@@ -193,6 +214,10 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		B7237B90842DE234CE45FF0D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = B7237B90842DE234CE45FF0E /* SFGiantBaker */;
+		};
 		25D784498A371A85E8F3FA15 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 3CB839982A2ACEF6F28983E5 /* Conductor */;
@@ -456,6 +481,30 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		B7237B90842DE234CE45FF09 /* XCRemoteSwiftPackageReference "sf-giant" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "git@github.com:edwardsanchez/sf-giant.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		B7237B90842DE234CE45FF0A /* SFGiant */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B7237B90842DE234CE45FF09 /* XCRemoteSwiftPackageReference "sf-giant" */;
+			productName = SFGiant;
+		};
+		B7237B90842DE234CE45FF0E /* SFGiantBaker */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B7237B90842DE234CE45FF09 /* XCRemoteSwiftPackageReference "sf-giant" */;
+			productName = "plugin:SFGiantBaker";
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 1973436866A6F0BC52F68DC8 /* Project object */;
 }

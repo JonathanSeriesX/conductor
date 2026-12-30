@@ -167,6 +167,29 @@ import XCTest
         XCTAssertTrue(session.recentSearches(for: []).isEmpty)
     }
 
+    func testSavedFilterIconsSurviveEditingAndRestart() throws {
+        let defaults = preferences()
+        var filters = ListFilters()
+        filters.text = "project = QA"
+        let old = CustomPreset(id: UUID(), name: "Old", filters: filters)
+        let data = try JSONEncoder().encode([old])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("\"icon\""))
+        defaults.set(data, forKey: "customPresets")
+        let session = Session(accounts: [], defaults: defaults)
+        XCTAssertEqual(session.preset(matching: filters)?.symbol, "bookmark")
+        session.editPreset(old.id.uuidString, name: "Blocked", icon: "barrier")
+        session.addPreset(name: "Next", filters: Smart.recent.filters(account: nil), icon: "star")
+        let reopened = Session(accounts: [], defaults: defaults)
+        let edited = try XCTUnwrap(reopened.preset(matching: filters))
+        XCTAssertEqual(edited.id, old.id.uuidString)
+        XCTAssertEqual(edited.name, "Blocked")
+        XCTAssertEqual(edited.symbol, "barrier")
+        XCTAssertEqual(reopened.customPresets.last?.symbol, "star")
+
+        reopened.editPreset(edited.id, name: "Unknown", icon: "unknown.symbol")
+        XCTAssertEqual(reopened.preset(matching: filters)?.symbol, "bookmark")
+    }
+
     func testRemovingUnreachableAccountOnSharedHostPreservesOtherOwnersAndGlobalPresets() throws {
         let defaults = preferences()
         let user = account()
@@ -184,7 +207,7 @@ import XCTest
         session.launchPreview = IssueTarget(accountID: user.id, key: "QA-14")
         session.addPreset(name: "Mine", filters: mine)
         session.addPreset(name: "Theirs", filters: theirs)
-        session.addPreset(name: "Both", filters: subset)
+        session.addPreset(name: "Both", filters: subset, icon: "rubberduck")
         session.addPreset(name: "Global", filters: all)
         session.hidePreset("\(user.id):filter:3")
         session.hidePreset("\(other.id):filter:3")
@@ -208,6 +231,7 @@ import XCTest
         XCTAssertEqual(restored.hiddenPresets, ["\(other.id):filter:3"])
         XCTAssertEqual(restored.customPresets.map(\.name), ["Theirs", "Both", "Global"])
         XCTAssertEqual(restored.customPresets.map(\.filters), [theirs, theirs, all])
+        XCTAssertEqual(restored.customPresets.map(\.symbol), ["bookmark", "rubberduck", "bookmark"])
         XCTAssertTrue(restored.remove(other) { $0.isEmpty })
         XCTAssertEqual(restored.customPresets.map(\.name), ["Global"])
     }
@@ -272,7 +296,8 @@ import XCTest
         try addAttachment("theirs", other)
         var shared = Smart.assigned.filters(account: nil)
         shared.accounts = [user.id, other.id]
-        bin.put(.preset(CustomPreset(id: UUID(), name: "Shared", filters: shared)), account: nil, key: "")
+        bin.put(
+            .preset(CustomPreset(id: UUID(), name: "Shared", filters: shared, icon: "squirrel")), account: nil, key: "")
         let mine = CustomPreset(id: UUID(), name: "Mine", filters: Smart.assigned.filters(account: user.id))
         bin.put(.preset(mine), account: user.id, key: "")
         let restore = bin.restore(try XCTUnwrap(bin.items.first), session: session)
@@ -289,6 +314,10 @@ import XCTest
         guard case .preset(let narrowed) = restored.items.first?.kind else { return XCTFail("Missing shared preset") }
         XCTAssertEqual(narrowed.filters.account, other.id)
         XCTAssertNil(narrowed.filters.accounts)
+        let item = try XCTUnwrap(restored.items.first)
+        XCTAssertEqual(item.symbol, "squirrel")
+        try await restored.restore(item, session: session).value
+        XCTAssertEqual(session.customPresets.first?.symbol, "squirrel")
         try addAttachment("fresh", account(site: user.site))
         XCTAssertEqual(bin.items.count, 3)
         bin.forget(account: user.id)
