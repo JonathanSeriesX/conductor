@@ -404,6 +404,7 @@ struct Preset: Identifiable, Hashable {
 
 struct SidebarView: View {
     @Environment(Session.self) private var session
+    @Environment(\.sidebarRowSize) private var rowSize
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
@@ -774,7 +775,7 @@ struct SidebarView: View {
     /// sidebar tint went missing for a few frames while a reopened window became key.
     private func tinted(_ title: String, symbol: String, color: Color?, iconScale: CGFloat = 1) -> some View {
         Label {
-            Text(title)
+            Text(title).lineLimit(rowSize == .large ? nil : 1)
         } icon: {
             SidebarIcon(symbol: symbol, color: color ?? .accentColor).scaleEffect(iconScale)
         }
@@ -802,7 +803,7 @@ struct SidebarView: View {
         row.account = st.id
         row.project = p.key
         return Label {
-            Text(p.name)
+            Text(p.name).lineLimit(rowSize == .large ? nil : 1)
         } icon: {
             RemoteImage(url: p.avatar, placeholder: "folder")  // greys itself behind another window
                 .environment(\.jira, st)

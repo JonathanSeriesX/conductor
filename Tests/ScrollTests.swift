@@ -66,6 +66,46 @@ final class ScrollTests: XCTestCase {
         XCTAssertNil(firstTable(in: NSView()))
     }
 
+    @MainActor func testLargeSidebarRowsWrapLongProjectNames() throws {
+        let session = Session(accounts: [])
+        let account = Account(site: try XCTUnwrap(URL(string: "https://sidebar.invalid")), email: "e", token: "t")
+        let state = AccountState(account: account)
+        state.projects = [
+            Project(id: "1", key: "ONE", name: "One", projectTypeKey: nil, avatarUrls: nil, favourite: true),
+            Project(
+                id: "2", key: "QA", name: "A project with a long name", projectTypeKey: nil, avatarUrls: nil,
+                favourite: true),
+        ]
+        state.starred = ["ONE", "QA"]
+        session.attach(state)
+        var filters = ListFilters()
+        filters.account = state.id
+        filters.project = "QA"
+        struct Sidebar: View {
+            let filters: ListFilters
+            @FocusState var focused: Bool
+            var body: some View { SidebarView(filters: .constant(filters), focused: $focused) }
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 200, height: 700),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for size in [SidebarRowSize.medium, .large] {
+            let host = NSHostingView(
+                rootView: Sidebar(filters: filters).environment(session).environment(\.sidebarRowSize, size))
+            window.contentView = host
+            window.orderFrontRegardless()
+            host.layoutSubtreeIfNeeded()
+            let table = try XCTUnwrap(firstTable(in: host))
+            let row = table.selectedRow
+            guard row > 0 else { return XCTFail("Expected the long project after the short one") }
+            let long = table.rect(ofRow: row).height
+            let short = table.rect(ofRow: row - 1).height
+            XCTAssertEqual(long > short, size == .large)
+        }
+    }
+
     @MainActor func testArrowsVisitSidebarAndEnterListWithVisibleSelection() throws {
         let previous = IssueWindows.session
         defer { IssueWindows.session = previous }
