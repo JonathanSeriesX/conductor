@@ -287,11 +287,12 @@ struct LoginView: View {
             .disabled(openingTokenPage || Account.normalizeSite(site) == nil)
             .font(.footnote)
         } else {
-            Link(
-                "Create an API token at id.atlassian.com",
-                destination: URL(string: "https://id.atlassian.com/manage-profile/security/api-tokens")!
-            )
-            .font(.footnote)
+            let tokenPage = URL(string: "https://id.atlassian.com/manage-profile/security/api-tokens")!
+            Link("Create an API token at id.atlassian.com", destination: tokenPage)
+                .font(.footnote)
+                .contextMenu {
+                    Button("Copy Link", systemImage: "link") { copyToPasteboard(tokenPage.absoluteString) }
+                }
         }
     }
 
