@@ -834,8 +834,7 @@ final class LiveWriteTests: XCTestCase {
     }
 }
 
-/// A page asks Jira for its issue's stamp every minute (CON-452). Against real sites, Cloud and Server, whichever the
-/// environment names (see `LiveWriteTests` and `LiveServerTests`).
+/// Check the stamp used on return against the real Cloud and Server sites named by the environment.
 final class LiveStampTests: XCTestCase {
     /// The stamp is the full record's own, or every check would load the page again; a comment moves it.
     func testAStampIsTheFullRecordsUntilTheIssueChanges() async throws {
@@ -850,7 +849,11 @@ final class LiveStampTests: XCTestCase {
             let token = env["CONDUCTOR_SERVER_TOKEN"], let project = env["CONDUCTOR_SERVER_PROJECT"]
         {
             let c = JiraClient(account: Account(site: site, email: "", token: token))
-            let found = try await c.search(jql: "project = \(project) AND issueLinkType is not EMPTY", maxResults: 1)
+            // Data Center rejects IS NOT EMPTY here. It accepts the two directions of each link type.
+            let directions = try await c.linkTypes().flatMap { [$0.inward, $0.outward] }
+                .map { String(reflecting: $0) }.joined(separator: ", ")
+            let found = try await c.search(
+                jql: "project = \(project) AND issueLinkType in (\(directions))", maxResults: 1)
             sites.append((c, try XCTUnwrap(found.issues.first).key))
         }
         guard !sites.isEmpty else { throw XCTSkip("No live credentials in the environment") }
@@ -859,12 +862,11 @@ final class LiveStampTests: XCTestCase {
             XCTAssertNotNil(before.fields.updated)
             let full = try await c.issue(key)
             XCTAssertEqual(before, JiraClient.Stamp(full), "\(c.account.site)")
-            try await c.addComment(key, body: .document(markdown: "Conductor self-test, safe to ignore."))
+            let added = try await c.addComment(key, body: .document(markdown: "Conductor self-test, safe to ignore."))
+            let mine = try XCTUnwrap(added)
+            addTeardownBlock { try await c.deleteComment(key, id: mine.id) }
             let after = try await c.stamp(key)
             XCTAssertNotEqual(after, before, "\(c.account.site)")
-            let last = try await c.issue(key).fields.comment?.comments.last
-            let mine = try XCTUnwrap(last)
-            try await c.deleteComment(key, id: mine.id)
         }
     }
 }

@@ -522,17 +522,7 @@ private struct HostedEditor: View {
             return
         }
         if let clip = enclosingScrollView?.contentView {
-            var ancestor: NSView? = self
-            while let view = ancestor, view !== clip {
-                view.postsFrameChangedNotifications = true
-                observers.append(
-                    NotificationCenter.default.addObserver(
-                        forName: NSView.frameDidChangeNotification, object: view, queue: nil
-                    ) { [weak self] _ in
-                        MainActor.assumeIsolated { self?.keepPosition() }
-                    })
-                ancestor = view.superview
-            }
+            observers = observePosition(in: clip) { [weak self] in self?.keepPosition() }
             keepPosition()
             clip.postsBoundsChangedNotifications = true
             observers.append(
@@ -1229,6 +1219,26 @@ class CommentTextView: NSTextView {
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { false }
 }
 
+extension NSView {
+    /// SwiftUI can move any ancestor when a section above changes. Follow the actual AppKit frames
+    /// so the text and the viewport move in the same pass.
+    fileprivate func observePosition(in clip: NSClipView, _ moved: @escaping @MainActor () -> Void)
+        -> [NSObjectProtocol]
+    {
+        var observers: [NSObjectProtocol] = []
+        var ancestor: NSView? = self
+        while let view = ancestor, view !== clip {
+            view.postsFrameChangedNotifications = true
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: NSView.frameDidChangeNotification, object: view, queue: nil
+                ) { _ in MainActor.assumeIsolated { moved() } })
+            ancestor = view.superview
+        }
+        return observers
+    }
+}
+
 // MARK: - The description
 
 /// The description as one TextKit view, so a selection runs across paragraphs, lists, tables and panels (SwiftUI
@@ -1241,11 +1251,13 @@ struct DescriptionText: NSViewRepresentable {
     let client: JiraClient?
     /// Nil where the description is read-only: the task circles then only show.
     let toggleTask: ((String) -> Void)?
+    var target: IssueTarget? = nil
     @Environment(\.appearsActive) private var active
 
     func makeNSView(context: Context) -> DescriptionTextView { DescriptionTextView() }
 
     func updateNSView(_ v: DescriptionTextView, context: Context) {
+        v.target = target
         v.loadImage = loadImage
         v.onPreview = onPreview
         v.client = client
@@ -1261,6 +1273,36 @@ struct DescriptionText: NSViewRepresentable {
 }
 
 @MainActor final class DescriptionTextView: CommentTextView, InlineImageHost {
+    var target: IssueTarget? {
+        didSet { if target != oldValue { previous = nil } }
+    }
+    private var previous: CGRect?
+    private var observers: [NSObjectProtocol] = []
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        previous = nil
+        guard window != nil, target != nil, let clip = enclosingScrollView?.contentView else { return }
+        observers = observePosition(in: clip) { [weak self] in self?.keepPosition() }
+        keepPosition()
+    }
+
+    /// A title wrapping above the description must leave the same line under the reader.
+    private func keepPosition() {
+        guard let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
+        let frame = convert(bounds, to: doc)
+        let old = previous
+        previous = frame
+        guard let old, old.minY != frame.minY, old.width == frame.width, !inLiveResize else { return }
+        let clip = scroll.contentView
+        let into = clip.bounds.minY + scroll.contentInsets.top - old.minY
+        guard into >= 0, into < min(old.height, frame.height) else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + frame.minY - old.minY))
+        scroll.reflectScrolledClipView(clip)
+    }
+
     var loadImage: (URL, Int) async -> NSImage? = { _, _ in nil }
     var onPreview: (Attachment) -> Void = { _ in }
     var client: JiraClient?

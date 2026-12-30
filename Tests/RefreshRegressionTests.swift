@@ -76,13 +76,13 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertFalse(page.request(at: now, active: false, activation: false))
         XCTAssertTrue(page.request(at: now, active: true, activation: true))
         XCTAssertTrue(board.request(at: now, active: true, activation: true))
-        for seconds in 1...29 {
+        for seconds in 1...14 {
             XCTAssertFalse(page.request(at: now + .seconds(seconds), active: true, activation: true))
-            XCTAssertEqual(page.pending, now + .seconds(30))
+            XCTAssertEqual(page.pending, now + .seconds(15))
         }
         XCTAssertNil(board.pending)
-        XCTAssertFalse(page.request(at: now + .seconds(30), active: false, activation: true))
-        XCTAssertTrue(page.request(at: now + .seconds(30), active: true, activation: true))
+        XCTAssertFalse(page.request(at: now + .seconds(15), active: false, activation: true))
+        XCTAssertTrue(page.request(at: now + .seconds(15), active: true, activation: true))
         XCTAssertNil(page.pending)
         XCTAssertFalse(board.request(at: now + .seconds(900), active: false, activation: false))
         XCTAssertTrue(board.request(at: now + .seconds(901), active: true, activation: true))
@@ -364,11 +364,16 @@ final class RefreshRegressionTests: XCTestCase {
 
         // Where the row is at the end of every pass of the run loop, after AppKit's layout and drawing: it must not
         // be seen anywhere else on the way, not only end up in place.
+        var readingBody: DescriptionTextView?
+        func position() -> CGFloat {
+            if let readingBody { return -readingBody.convert(clip.bounds, from: clip).minY }
+            return rows().first { $0.key?.id == id }.map { $0.frame.minY - top() } ?? .infinity
+        }
         var seen: [CGFloat] = []
         let watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) {
             _, _ in
             MainActor.assumeIsolated {
-                seen.append(rows().first(where: { $0.key?.id == id }).map { $0.frame.minY - top() } ?? .infinity)
+                seen.append(position())
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
@@ -391,7 +396,7 @@ final class RefreshRegressionTests: XCTestCase {
             XCTAssertGreaterThan(seen.count, 5, scenario)
             XCTAssertEqual(seen.min() ?? -1, place, accuracy: 0.5, scenario)
             XCTAssertEqual(seen.max() ?? -1, place, accuracy: 0.5, scenario)
-            XCTAssertEqual(rows().first { $0.key?.id == id }?.frame.minY ?? -1, top() + place, accuracy: 0.5, scenario)
+            XCTAssertEqual(position(), place, accuracy: 0.5, scenario)
         }
         try await verify("arrival") { $0.comments = 41 }
         XCTAssertEqual(thread.comments.first?.id, newest ? "41" : "1")
@@ -438,15 +443,30 @@ final class RefreshRegressionTests: XCTestCase {
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: -scroll.contentInsets.top))
         scroll.reflectScrolledClipView(clip)
         let start = clip.bounds.minY
-        let before = store.shown
-        OutsideStub.jira.withLock {
-            $0.paragraphs = 12
-            $0.comments = 46
-            $0.updated = "2026-12-30T12:00:00.000+0000"
+        for paragraphs in [12, 90] {
+            let before = store.shown
+            OutsideStub.jira.withLock {
+                $0.paragraphs = paragraphs
+                $0.summary = "first"
+                $0.comments = 46
+                $0.updated = "2026-12-30T11:00:\(10 + before).000+0000"
+            }
+            await store.check(state, key: "QA-1", children: true)
+            try await settle { store.shown > before }
+            XCTAssertEqual(clip.bounds.minY, start, accuracy: 0.5)
         }
-        await store.check(state, key: "QA-1", children: true)
-        try await settle { store.shown > before }
-        XCTAssertEqual(clip.bounds.minY, start, accuracy: 0.5)
+
+        // While reading the description, changes to the title above and comments below must leave the text still.
+        readingBody = try XCTUnwrap(views(host, DescriptionTextView.self).first { $0.frame.height > 1200 })
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + 650 + position()))
+        scroll.reflectScrolledClipView(clip)
+        try await settle { thread.unmeasured == 0 }
+        place = -650
+        try await verify("new comment below description") { $0.comments = 47 }
+        try await verify("title wraps above description") {
+            $0.summary = String(repeating: "A longer title ", count: 15)
+        }
+        try await verify("title shrinks above description") { $0.summary = "first" }
     }
 }
 

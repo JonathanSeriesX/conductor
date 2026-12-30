@@ -1282,7 +1282,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 let flip: ((String) -> Void)? = store.canEdit("description") ? { toggleTask($0) } : nil
                 DescriptionText(
                     node: d, attachments: shown.attachment ?? [], loadImage: loadImage, onPreview: preview,
-                    client: jira?.client, toggleTask: flip
+                    client: jira?.client, toggleTask: flip, target: store.displayed
                 )
                 .padding(.horizontal, -TextLayout.pad)  // the view's gutter for code pills, outside the card's text
                 .frame(maxWidth: .infinity, alignment: .leading)

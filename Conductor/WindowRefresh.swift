@@ -35,8 +35,8 @@ struct WindowRefresh: ViewModifier {
 
         mutating func request(at now: ContinuousClock.Instant, active: Bool, activation: Bool) -> Bool {
             guard active else { return false }
-            if let last, now < last + .seconds(30) {
-                if activation { pending = last + .seconds(30) }
+            if let last, now < last + .seconds(15) {
+                if activation { pending = last + .seconds(15) }
                 return false
             }
             pending = nil
