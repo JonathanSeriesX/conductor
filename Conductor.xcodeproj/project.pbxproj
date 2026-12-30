@@ -14,11 +14,19 @@
 			remoteGlobalIDString = 3CB839982A2ACEF6F28983E5;
 			remoteInfo = Conductor;
 		};
+		ACCE551B1E00000000000410 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1973436866A6F0BC52F68DC8 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3CB839982A2ACEF6F28983E5;
+			remoteInfo = Conductor;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		33E8C10033A716B98F10ECB9 /* Conductor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Conductor.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5FD513BEA49886EA8EE39E9B /* ConductorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ConductorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		ACCE551B1E00000000000411 /* ConductorUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ConductorUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -45,6 +53,11 @@
 			path = Tests;
 			sourceTree = "<group>";
 		};
+		ACCE551B1E00000000000412 /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
@@ -53,6 +66,7 @@
 			children = (
 				699CCDFE93348CB6C52C00FD /* Conductor */,
 				BB2BC24CCA3DCD5BA73C10B3 /* Tests */,
+				ACCE551B1E00000000000412 /* UITests */,
 				90DB0DC41DFD7CB77107A730 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -62,6 +76,7 @@
 			children = (
 				33E8C10033A716B98F10ECB9 /* Conductor.app */,
 				5FD513BEA49886EA8EE39E9B /* ConductorTests.xctest */,
+				ACCE551B1E00000000000411 /* ConductorUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -111,6 +126,27 @@
 			productReference = 5FD513BEA49886EA8EE39E9B /* ConductorTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		ACCE551B1E00000000000413 /* ConductorUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = ACCE551B1E00000000000414 /* Build configuration list for PBXNativeTarget "ConductorUITests" */;
+			buildPhases = (
+				ACCE551B1E00000000000415 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				ACCE551B1E00000000000416 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				ACCE551B1E00000000000412 /* UITests */,
+			);
+			name = ConductorUITests;
+			packageProductDependencies = (
+			);
+			productName = ConductorUITests;
+			productReference = ACCE551B1E00000000000411 /* ConductorUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -125,6 +161,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					B3585E64249DDCCDE777FD17 = {
+						DevelopmentTeam = 3J5T7L5WBM;
+						ProvisioningStyle = Automatic;
+					};
+					ACCE551B1E00000000000413 = {
 						DevelopmentTeam = 3J5T7L5WBM;
 						ProvisioningStyle = Automatic;
 					};
@@ -161,6 +201,7 @@
 			targets = (
 				3CB839982A2ACEF6F28983E5 /* Conductor */,
 				B3585E64249DDCCDE777FD17 /* ConductorTests */,
+				ACCE551B1E00000000000413 /* ConductorUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -190,6 +231,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		ACCE551B1E00000000000415 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -197,6 +245,11 @@
 			isa = PBXTargetDependency;
 			target = 3CB839982A2ACEF6F28983E5 /* Conductor */;
 			targetProxy = 4301EB120FDF0DFD13D29664 /* PBXContainerItemProxy */;
+		};
+		ACCE551B1E00000000000416 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3CB839982A2ACEF6F28983E5 /* Conductor */;
+			targetProxy = ACCE551B1E00000000000410 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -216,6 +269,23 @@
 				PRODUCT_BUNDLE_IDENTIFIER = org.evgenii.conductor.tests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Conductor.app/Contents/MacOS/Conductor";
+			};
+			name = Release;
+		};
+		ACCE551B1E00000000000418 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.evgenii.conductor.uitests;
+				SDKROOT = macosx;
+				TEST_TARGET_NAME = Conductor;
 			};
 			name = Release;
 		};
@@ -359,6 +429,23 @@
 			};
 			name = Debug;
 		};
+		ACCE551B1E00000000000417 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.evgenii.conductor.uitests;
+				SDKROOT = macosx;
+				TEST_TARGET_NAME = Conductor;
+			};
+			name = Debug;
+		};
 		CD346818236F4B69A5AC9C81 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -451,6 +538,15 @@
 			buildConfigurations = (
 				9B4582878548EE2FDFC1D303 /* Debug */,
 				1C11DF2DA0CC454B42299072 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		ACCE551B1E00000000000414 /* Build configuration list for PBXNativeTarget "ConductorUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				ACCE551B1E00000000000417 /* Debug */,
+				ACCE551B1E00000000000418 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

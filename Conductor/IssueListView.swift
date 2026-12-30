@@ -521,6 +521,7 @@ final class IssueListStore {
         isLoadingMore = false
         let queryKey = ListKey(accounts: states.map(\.id), jql: f.jql, typed: !cacheable)
         let opening = shownKey != queryKey
+        let before = opening ? nil : rows
         // Each account's rows stay put (from cache on a new query, else what is shown) until its own fresh
         // page lands, so the list never collapses to the fastest site and then grows back.
         var sorted = false
@@ -648,6 +649,7 @@ final class IssueListStore {
         if cacheable { Self.prefetchDetails(rows) }
         await fill(gen: gen, started: started)
         guard gen == generation else { return }
+        if let before, !Self.same(before, rows) { Speech.refreshed(rows.count) }
         isLoading = false
         endPending = false  // a site that failed on the way: the spinner goes, the list stays where it is
         if let lastShown, lastShown == rows.last?.id { loadMore() }
@@ -1724,6 +1726,7 @@ struct IssueListView: View {
         _ = state.writes.enqueue(rows.map(\.issue.key)) {
             do { try await op() } catch {
                 OutgoingWrites.shared.refused(rows.map(\.issue.key))
+                Speech.failed(rows.map(\.issue.key).joined(separator: ", "), error)
                 store.error = error.localizedDescription
             }
             for row in rows {
@@ -1955,9 +1958,9 @@ struct IssueListView: View {
                             Button {
                                 filters = cleared
                             } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(Color.supportingText)
                             }
-                            .buttonStyle(.plain).help("Clear filters")
+                            .buttonStyle(.plain).accessibilityLabel("Clear filters").help("Clear filters")
                         }
                     }
                     .disabled(muted)
@@ -2159,7 +2162,7 @@ private struct ListToolbar: ViewModifier {
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                         .help("Sort order")
                     }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(Color.supportingText)
                 }
                 .fixedSize(horizontal: true, vertical: false)  // never "47 issue…": the toolbar fits around it
                 .padding(.leading, 14)
@@ -2454,11 +2457,12 @@ struct SiteBadge: View {
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        let tint: Color = prominence == .increased ? .selectionText : color
-        Text(name).font(.caption2.weight(.semibold)).foregroundStyle(tint).fixedSize()
+        let selected = prominence == .increased
+        Text(name).font(.caption2.weight(.semibold)).foregroundStyle(selected ? Color.selectionText : .primary)
+            .fixedSize()
             .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(tint.opacity(prominence == .increased ? 0.28 : 0.16), in: .rect(cornerRadius: 4))
-            .inactiveDim()
+            .background(selected ? .clear : color.opacity(0.16), in: .rect(cornerRadius: 4))
+            .overlay { if selected { RoundedRectangle(cornerRadius: 4).strokeBorder(Color.selectionText) } }
     }
 }
 
@@ -2504,7 +2508,17 @@ struct ListRowView: View, Equatable {
             expanded: expanded, toggle: toggle, pending: pending, tips: tips
         )
         .environment(\.jira, row.state)
-        .opacity(stale ? 0.45 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: row.issue.spokenLabel(site: site ? row.state.title : nil)))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { IssueWindows.open(row.target) }
+        .accessibilityActions {
+            Button("Copy Key") { copyToPasteboard(row.issue.key) }
+            if let toggle {
+                Button(action: toggle) { expanded ? Text("Collapse") : Text("Expand") }
+            }
+        }
+        .opacity(stale && !emphasized ? 0.8 : 1)
         // The table's own highlight, grey without focus, is off: the rows paint theirs.
         .foregroundStyle(emphasized ? AnyShapeStyle(Color.selectionText) : AnyShapeStyle(.foreground))
         .environment(\.backgroundProminence, emphasized ? .increased : .standard)
@@ -2567,7 +2581,7 @@ struct IssueRow: View {
 
     var body: some View {
         let selected = prominence == .increased
-        let dim: Color = selected ? .selectionText.opacity(0.85) : .secondary
+        let dim: Color = selected ? .selectionText : .supportingText
         HStack(alignment: .top, spacing: 10) {
             RemoteImage(url: issue.fields.issuetype.iconUrl, placeholder: "circle")
                 .frame(width: 16, height: 16)
@@ -2601,7 +2615,7 @@ struct IssueRow: View {
                     Text(issue.key).font(.caption.monospaced()).foregroundStyle(dim).fixedSize()
                     if let site { SiteBadge(name: site.name, color: site.color) }
                     StatusPill(status: issue.fields.status).fixedSize()
-                    if pending { ProgressView().controlSize(.mini).fixedSize() }
+                    if pending { ActivityIndicator().controlSize(.mini).fixedSize() }
                     if let p = issue.subtaskProgress {
                         ViewThatFits(in: .horizontal) {
                             Label("\(p.done) of \(p.total) done", systemImage: "checklist")
@@ -2611,7 +2625,7 @@ struct IssueRow: View {
                                 Image(systemName: "checklist")
                             }
                         }
-                        .font(.caption).foregroundStyle(p.done == p.total && !selected ? .green : dim).lineLimit(1)
+                        .font(.caption).foregroundStyle(dim).lineLimit(1)
                         .layoutPriority(1)
                     }
                     if let toggle {
@@ -2659,7 +2673,7 @@ struct IssueMenu: View {
 
     private func edit<T: Sendable>(
         _ selected: [Issue], _ field: WritableKeyPath<Issue, T>, to value: (Issue) -> T,
-        send: @escaping @Sendable (JiraClient, String, T) async throws -> Void
+        announcement: Speech = .save, send: @escaping @Sendable (JiraClient, String, T) async throws -> Void
     ) {
         let client = state.client
         let account = state.id
@@ -2668,7 +2682,11 @@ struct IssueMenu: View {
                 selected, field, to: value,
                 publish: { [session] keys, patch in
                     session.announce(Set(keys.map { IssueTarget(accountID: account, key: $0) }), change: patch)
-                }, send: { key, previous in try await send(client, key, previous) }))
+                },
+                send: { key, previous in
+                    try await send(client, key, previous)
+                    await announcement.confirmed(key)
+                }))
     }
 
     var body: some View {
@@ -2714,7 +2732,8 @@ struct IssueMenu: View {
                             set: { on in
                                 guard on else { return }
                                 let account = state.id
-                                edit(issues, \.fields.status, to: { _ in t.to }) { client, key, old in
+                                edit(issues, \.fields.status, to: { _ in t.to }, announcement: .transition(t.to.name)) {
+                                    client, key, old in
                                     try await client.transition(key, to: t.id)
                                     await Bin.shared.put(.status(old), account: account, key: key)
                                 }
@@ -2874,13 +2893,15 @@ struct FilterChip: View {
             menus.toggle(id)
         } label: {
             HStack(spacing: 3) {
-                if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
+                if let symbol { Image(systemName: symbol).font(.caption2.bold()).accessibilityHidden(true) }
                 Text(title).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                Image(systemName: "chevron.down").font(.caption2.bold()).accessibilityHidden(true)
             }
             .modifier(FilterChipStyle(active: active, enabled: enabled))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityAddTraits(active ? .isSelected : [])
         // The menu controller can also open an adjacent chip on hover, bypassing its button.
         .background { if enabled { ChipAnchor(id: id, menus: menus, items: items) } }
     }

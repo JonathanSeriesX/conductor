@@ -49,18 +49,19 @@ struct LoginView: View {
         VStack(spacing: 18) {
             Image(decorative: "Tickets")
                 .frame(height: 47)
-            Text(title).font(.largeTitle.weight(.semibold))
+            Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
             if useToken {
                 tokenFields
             } else if let updating {
-                Text(verbatim: updating.label).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Text(verbatim: updating.label).foregroundStyle(Color.supportingText).multilineTextAlignment(.center)
             }
             if let error {
-                Text(error).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
             } else if !isSheet, Keychain.isUnavailable {
                 // Accounts may be stored but unreadable (a denied prompt): say so rather than look signed out.
                 Text("Couldn't read the Keychain (error \(Int(Keychain.lastStatus))).")
-                    .font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
+                    .font(.callout).foregroundStyle(Color.warningText).multilineTextAlignment(.center)
             }
 
             if useToken {
@@ -108,6 +109,7 @@ struct LoginView: View {
                 dismissWindow(id: "login")
             }
         }
+        .onChange(of: error) { if let error { Speech.post(error) } }
         .onDisappear {
             work?.cancel()
             choices = nil
@@ -139,7 +141,7 @@ struct LoginView: View {
             }
             Button(action: signIn) {
                 HStack {
-                    if busy { ProgressView().controlSize(.small) }
+                    if busy { ActivityIndicator().controlSize(.small) }
                     Text(choices == nil ? "Sign in with Atlassian" : "Add Account")
                         .font(.title3.weight(.semibold))
                 }
@@ -223,14 +225,14 @@ struct LoginView: View {
                 ? "Sign in to Jira Server or Data Center with a personal access token."
                 : "Sign in to Jira Cloud with an API token."
         )
-        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+        .foregroundStyle(Color.supportingText).multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
 
         VStack(spacing: 10) {
             TextField(
                 "Site", text: $site,
                 prompt: serverHint ? Text(verbatim: "jira.example.com") : Text("yourteam.atlassian.net")
-            ).focused($editingSite).disabled(
+            ).accessibilityLabel("Site").focused($editingSite).disabled(
                 updating?.oauth != nil)
             // A personal access token names its user itself, so a Server site has no username field. While the
             // site is typed it stays, greyed, or "acme." (a Server until ".atlassian.net") would make it blink.
@@ -240,6 +242,7 @@ struct LoginView: View {
                     server ? "Username" : "Email", text: server ? .constant("") : $email,
                     prompt: server ? Text("Taken from the token") : Text(verbatim: "you@company.com")
                 )
+                .accessibilityLabel(server ? Text("Username") : Text("Email"))
                 .disabled(server || (updating != nil && updating?.oauth == nil))
             }
             SecureField(
@@ -247,6 +250,7 @@ struct LoginView: View {
                 prompt: Text(server ? "Personal access token" : "API token")
             )
             // With a nil content type, macOS still offers saved passwords for this form.
+            .accessibilityLabel(server ? Text("Personal access token") : Text("API token"))
             .textContentType(.oneTimeCode)
             .focused($editingToken)
         }
@@ -262,7 +266,7 @@ struct LoginView: View {
             }
             Button(action: submit) {
                 if busy {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    ActivityIndicator().controlSize(.small).frame(maxWidth: .infinity)
                 } else {
                     Text(updating != nil ? "Update" : isSheet ? "Add" : "Sign In").frame(maxWidth: .infinity)
                 }

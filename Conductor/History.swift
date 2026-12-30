@@ -134,25 +134,26 @@ struct HistoryView: View {
                 List(groups.filter { $0.items.contains { !$0.isNoise } }) { g in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Avatar(user: g.author, size: 18)
+                            Avatar(user: g.author, size: 18).accessibilityHidden(true)
                             Text(g.author?.displayName ?? String(localized: "Jira")).font(.callout.weight(.semibold))
                             Spacer()
                             Text(relativeTime(g.created)).font(.caption)
-                                .foregroundStyle(.tertiary).help(g.created.formatted())
+                                .foregroundStyle(Color.supportingText).help(g.created.formatted())
                         }
                         ForEach(Array(g.items.filter { !$0.isNoise }.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(item.label).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(
-                                    .trailing
-                                )
-                                .frame(width: 120, alignment: .trailing)
+                                Text(item.label).foregroundStyle(Color.supportingText).lineLimit(2)
+                                    .multilineTextAlignment(
+                                        .trailing
+                                    )
+                                    .frame(width: 120, alignment: .trailing)
                                 // Struck through alone, a value removed; with an arrow, one replaced.
                                 let to = item.shownTo.flatMap { $0.characters.isEmpty ? nil : $0 }
                                 if let from = item.shownFrom, !from.characters.isEmpty {
-                                    Text(from).strikethrough().foregroundStyle(.secondary).lineLimit(2)
+                                    Text(from).strikethrough().foregroundStyle(Color.supportingText).lineLimit(2)
                                     if to != nil {
                                         Image(systemName: "arrow.forward").font(.caption).foregroundStyle(.tertiary)
-                                            .flipsForRightToLeftLayoutDirection(true)
+                                            .flipsForRightToLeftLayoutDirection(true).accessibilityHidden(true)
                                     }
                                 }
                                 if let to { Text(to).lineLimit(3) }
@@ -167,7 +168,7 @@ struct HistoryView: View {
             } else if failed {
                 ContentUnavailableView("Couldn't load \(target.key)", systemImage: "exclamationmark.triangle")
             } else {
-                ProgressView()
+                ActivityIndicator()
             }
         }
         // Fill the window from the first frame: sized to its minimum, the spinner's backdrop drew as a box

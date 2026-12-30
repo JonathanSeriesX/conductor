@@ -95,7 +95,8 @@ struct IssueTable: NSViewRepresentable {
         // The chips join the safe area, so AppKit's insets and the pocket under the toolbar take them in.
         if sv.additionalSafeAreaInsets.top != chips { sv.additionalSafeAreaInsets.top = chips }
         let fold = animation == .snappy(duration: 0.25)
-        context.coordinator.update(self, duration: animation == nil ? nil : fold ? 0.25 : 0.35, fold: fold)
+        context.coordinator.update(
+            self, duration: animation == nil || context.environment.reduceMotion ? nil : fold ? 0.25 : 0.35, fold: fold)
     }
 
     /// Whatever it is given, as the List took. Asked, SwiftUI measured the scroll view through Auto Layout on every
@@ -163,7 +164,7 @@ struct TableCell: View, Equatable {
             case .spinner:
                 HStack {
                     Spacer()
-                    ProgressView().controlSize(.small)
+                    ActivityIndicator().controlSize(.small)
                     Spacer()
                 }
             case .caption:
@@ -171,7 +172,7 @@ struct TableCell: View, Equatable {
                 Text(
                     "Jira keeps this list from the issues you open on the web. Issues opened in Conductor don't count."
                 )
-                .font(.caption).foregroundStyle(.tertiary).padding(.vertical, 8)
+                .font(.caption).foregroundStyle(Color.supportingText).padding(.vertical, 8)
             }
         }
         .labelStyle(ListRowLabelStyle())
@@ -1720,6 +1721,11 @@ extension IssueTable {
 
         func key(_ e: NSEvent) -> Bool {
             guard let p = parent else { return false }
+            if [36, 76].contains(e.keyCode),
+                e.modifierFlags.intersection([.command, .option, .control, .shift]) == .control
+            {
+                return outline?.accessibilityPerformShowMenu() == true
+            }
             if [36, 76].contains(e.keyCode), e.modifierFlags.intersection([.command, .option, .control]).isEmpty {
                 if !p.selection.isEmpty { p.open(p.selection) }
                 return true

@@ -279,10 +279,14 @@ final class BoardStore {
             return
         }
         if current() {
+            let previous = issues
             let fresh = state?.writes.reconcile(all, since: versions, current: issues) ?? all
             // ponytail: ten seconds for Jira's board index to follow a rank (0.7 s measured); what a colleague ranks
             // within them shows with the next load.
             issues = ranking > 0 || ranked > asked - 10 ? Self.order(fresh, as: issues.map(\.key)) : fresh
+            if cardsBoard == id, cardsSprint == sprintID, previous != issues {
+                Speech.refreshed(issues.count)
+            }
             (cardsBoard, cardsSprint) = (id, sprintID)
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
@@ -391,8 +395,10 @@ final class BoardStore {
                     confirmed = try await transfer(confirmed)
                     state.writes.committed(key, id: issue.id)
                     landed[key] = confirmed
+                    Speech.moved(key, to: confirmed.name)
                 } catch {
                     OutgoingWrites.shared.refused([key])
+                    Speech.failed(key, error)
                     if !error.isCancelled { self.error = error.localizedDescription }
                 }
             }
@@ -431,9 +437,11 @@ final class BoardStore {
                 }
                 try await state.client.rank(key, before: before, other)
                 ranked = .now
+                Speech.saved(key)
             } catch {
                 issues = Self.order(issues, as: old)
                 OutgoingWrites.shared.refused([key])
+                Speech.failed(key, error)
                 if !error.isCancelled { self.error = error.localizedDescription }
             }
             ranking -= 1
@@ -531,6 +539,7 @@ enum Swimlanes: String, CaseIterable {
 }
 
 struct BoardView: View {
+    @Environment(\.withoutColor) private var withoutColor
     let target: BoardTarget
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -540,6 +549,7 @@ struct BoardView: View {
     @State private var selection: Set<String> = []
     /// The card the last plain click or arrow landed on: where ⇧ runs from and the arrows move from.
     @State private var anchor: String?
+    @State private var reveal: String?
     @FocusState private var focused: Bool
     private var projectKey: String { target.projectKey }
     private var state: AccountState? { session.state(target.accountID) }
@@ -549,29 +559,37 @@ struct BoardView: View {
         // and columns out again, and the selection once per column (CON-314).
         let laid = store.lanes(swimlanes)
         let picked = selected
-        ScrollView(.horizontal) {
-            if swimlanes == .none {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(zip(store.columns, laid.first?.columns ?? [])), id: \.0.id) { column, issues in
-                        BoardColumn(
-                            column: column, issues: issues, lane: store.issues, selection: selection,
-                            selected: picked, select: select, onDrop: drop(column), write: write)
-                    }
-                }
-                .padding(16)
-            } else {
-                // Headers stay put; only the lanes scroll vertically, inside the sideways scroll.
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        ForEach(Array(store.columns.enumerated()), id: \.element.id) { n, column in
-                            // Counted the way the lanes draw them, so the header agrees with the cards below it.
-                            BoardColumnHeader(column: column, count: laid.reduce(0) { $0 + $1.columns[n].count })
-                                .frame(width: 280)
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                if swimlanes == .none {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(Array(zip(store.columns, laid.first?.columns ?? [])), id: \.0.id) { column, issues in
+                            BoardColumn(
+                                column: column, issues: issues, lane: store.issues, selection: selection,
+                                selected: picked, select: select, relocate: relocate, onDrop: drop(column), write: write
+                            )
                         }
                     }
-                    .padding(.horizontal, 16).padding(.top, 16)
-                    ScrollView(.vertical) { lanes(laid, selected: picked) }
+                    .padding(16)
+                } else {
+                    // Headers stay put; only the lanes scroll vertically, inside the sideways scroll.
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            ForEach(Array(store.columns.enumerated()), id: \.element.id) { n, column in
+                                // Counted the way the lanes draw them, so the header agrees with the cards below it.
+                                BoardColumnHeader(column: column, count: laid.reduce(0) { $0 + $1.columns[n].count })
+                                    .frame(width: 280)
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.top, 16)
+                        ScrollView(.vertical) { lanes(laid, selected: picked) }
+                    }
                 }
+            }
+            .onChange(of: reveal) {
+                guard let reveal else { return }
+                reader.scrollTo(reveal)
+                self.reveal = nil
             }
         }
         .padding(.top, toolbarGap)
@@ -579,16 +597,22 @@ struct BoardView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Backdrop())
         // The arrows walk the cards as laid out: ↑↓ along a column, ←→ across at the same height; ↩ opens.
-        .focusable().focusEffectDisabled().focused($focused)
+        .focusable().focused($focused)
         .onCopyCommand { keyItems(picked.map(\.key)) }
         .focusedSceneValue(
             \.selectedLinks, picked.isEmpty ? nil : picked.compactMap { state?.client.browseURL($0.key) }
         )
         .onChange(of: selection) { if !selection.isEmpty { focused = true } }
-        .onKeyPress(.downArrow) { move(rows: 1) }
-        .onKeyPress(.upArrow) { move(rows: -1) }
-        .onKeyPress(.rightArrow) { move(columns: 1) }
-        .onKeyPress(.leftArrow) { move(columns: -1) }
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { press in
+            let rows = press.key == .downArrow ? 1 : press.key == .upArrow ? -1 : 0
+            let columns = press.key == .rightArrow ? 1 : press.key == .leftArrow ? -1 : 0
+            let modifiers = press.modifiers.intersection([.option, .command, .shift, .control])
+            if modifiers.isEmpty { return move(rows: rows, columns: columns) }
+            guard modifiers == .option, selection.count == 1, let key = selection.first else { return .ignored }
+            // Only a deliberate press writes to Jira. Holding an arrow still traverses the board normally.
+            if press.phase == .down { relocate(key, rows == 0 ? .column(columns) : .rank(rows)) }
+            return .handled
+        }
         .onKeyPress(keys: [.return, .space]) { _ in
             guard !selection.isEmpty, let state else { return .ignored }
             for key in selection { IssueWindows.open(IssueTarget(accountID: state.id, key: key)) }
@@ -607,7 +631,7 @@ struct BoardView: View {
                 }
                 .task { if !session.isSignedIn { dismiss() } }  // signed out of every account: nothing to show
             } else if store.isLoading || state == nil, store.issues.isEmpty {
-                ProgressView()
+                ActivityIndicator()
             } else if store.boards.isEmpty {
                 ContentUnavailableView("No boards for \(projectKey)", systemImage: "rectangle.split.3x1")
             }
@@ -668,6 +692,20 @@ struct BoardView: View {
                 }
                 .help("Group cards into swimlanes")
             }
+            ToolbarItem(id: "cardActions") {
+                Menu {
+                    if picked.count == 1, let issue = picked.first {
+                        cardMoves(issue.key, perform: relocate)
+                        Divider()
+                    }
+                    if let state, !picked.isEmpty {
+                        IssueMenu(issues: picked, state: state) { write(picked.map(\.key), $0) }
+                    }
+                } label: {
+                    Label("Issue", systemImage: "ellipsis.circle")
+                }
+                .disabled(picked.isEmpty)
+            }
             ToolbarItem(id: "openInBrowser") {
                 Button {
                     if let c = state?.client {
@@ -708,13 +746,14 @@ struct BoardView: View {
             ForEach(laid) { lane in
                 VStack(alignment: .leading, spacing: 8) {
                     let drawn = lane.columns.reduce(0) { $0 + $1.count }
-                    Text("\(lane.title)  ·  \(drawn)").font(.headline).lineLimit(1)
+                    Text("\(lane.title)  ·  \(drawn)").font(.headline).accessibilityAddTraits(.isHeader).lineLimit(1)
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(Array(zip(store.columns, lane.columns)), id: \.0.id) { column, issues in
                             BoardColumn(
                                 column: column, issues: issues, lane: lane.issues, showsHeader: false,
                                 selection: selection,
-                                selected: selected, select: select, onDrop: drop(column), write: write)
+                                selected: selected, select: select, relocate: relocate, onDrop: drop(column),
+                                write: write)
                         }
                     }
                 }
@@ -736,6 +775,7 @@ struct BoardView: View {
                             Text(f.name).modifier(FilterChipStyle(active: on))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
                         .help(f.jql)
                     }
                 }
@@ -781,6 +821,7 @@ struct BoardView: View {
         _ = state.writes.enqueue(keys) {
             do { try await op() } catch {
                 OutgoingWrites.shared.refused(keys)
+                Speech.failed(keys.joined(separator: ", "), error)
                 store.error = error.localizedDescription
             }
             for key in keys {
@@ -799,6 +840,7 @@ struct BoardView: View {
     }
 
     private func move(rows: Int = 0, columns: Int = 0) -> KeyPress.Result {
+        defer { reveal = anchor }
         let grid = grid
         guard let sel = anchor, let c = grid.firstIndex(where: { $0.contains(sel) }),
             let r = grid[c].firstIndex(of: sel)
@@ -816,6 +858,37 @@ struct BoardView: View {
         anchor = grid[column][max(0, min(grid[column].count - 1, r + rows))]
         selection = anchor.map { [$0] } ?? []
         return .handled
+    }
+
+    /// Recompute against the current lane, including any pending drops. Never rank against a different lane.
+    static func destination(
+        _ key: String, _ move: CardMove, lanes: [Swimlanes.Lane]
+    ) -> (column: Int, slot: BoardColumn.Slot?)? {
+        for lane in lanes {
+            for (column, cards) in lane.columns.enumerated() {
+                guard let row = cards.firstIndex(where: { $0.key == key }) else { continue }
+                switch move {
+                case .column(let step):
+                    guard lane.columns.indices.contains(column + step) else { return nil }
+                    return (column + step, nil)
+                case .rank(let step):
+                    guard cards.indices.contains(row + step) else { return nil }
+                    return (column, .init(other: cards[row + step].key, before: step < 0, y: 0))
+                }
+            }
+        }
+        return nil
+    }
+
+    private func relocate(_ key: String, _ move: CardMove) {
+        guard let to = Self.destination(key, move, lanes: store.lanes(swimlanes)) else {
+            NSSound.beep()
+            return
+        }
+        selection = [key]
+        anchor = key
+        drop(store.columns[to.column])(key, to.slot)
+        reveal = key
     }
 
     private func drop(_ column: BoardConfiguration.Column) -> (String, BoardColumn.Slot?) -> Void {
@@ -841,6 +914,7 @@ struct BoardView: View {
         var s = issues(cardCount)
         if store.truncated { s = String(localized: "\(s) (first 2000)") }
         if let sp = store.sprint { s = sp.name + " · " + s }
+        if withoutColor, let state { s = state.title + " · " + s }
         return s
     }
 }
@@ -853,12 +927,16 @@ struct BoardColumnHeader: View {
     var body: some View {
         let over = column.max.map { count > $0 } ?? false
         HStack {
-            Text(column.name).font(.headline)
+            Text(column.name).font(.headline).accessibilityAddTraits(.isHeader)
             Text(column.max.map { "\(count) / \($0)" } ?? "\(count)")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(over ? Color.white : .secondary)
+                .foregroundStyle(over ? Color.white : .supportingText)
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(over ? AnyShapeStyle(.red) : AnyShapeStyle(.quaternary.opacity(0.6)), in: .capsule)
+                .background(
+                    over
+                        ? AnyShapeStyle(Color(red: 0.68, green: 0.08, blue: 0.1))
+                        : AnyShapeStyle(.quaternary.opacity(0.6)), in: .capsule
+                )
                 .help(
                     column.max.map {
                         over ? String(localized: "WIP limit \($0), exceeded") : String(localized: "WIP limit \($0)")
@@ -867,6 +945,20 @@ struct BoardColumnHeader: View {
         }
         .padding(.horizontal, 4)
     }
+}
+
+enum CardMove {
+    case column(Int)
+    case rank(Int)
+}
+
+@MainActor @ViewBuilder private func cardMoves(_ key: String, perform: @escaping (String, CardMove) -> Void)
+    -> some View
+{
+    Button("Move to Previous Column") { perform(key, .column(-1)) }
+    Button("Move to Next Column") { perform(key, .column(1)) }
+    Button("Move Up") { perform(key, .rank(-1)) }
+    Button("Move Down") { perform(key, .rank(1)) }
 }
 
 struct BoardColumn: View {
@@ -880,6 +972,7 @@ struct BoardColumn: View {
     /// The selected cards, board-wide: a menu over one of them acts on all.
     let selected: [Issue]
     let select: (String) -> Void
+    let relocate: (String, CardMove) -> Void
     var onDrop: (String, Slot?) -> Void
     /// Runs a card menu's write and refreshes the touched cards, as `IssueMenu` expects it.
     let write: ([String], @escaping @Sendable () async throws -> Void) -> Void
@@ -966,11 +1059,26 @@ struct BoardColumn: View {
                     }
                 }
             }
+            .id(issue.key)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: issue.spokenLabel()))
+            .accessibilityAddTraits(selection.contains(issue.key) ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction {
+                if let jira { IssueWindows.open(IssueTarget(accountID: jira.id, key: issue.key)) }
+            }
+            .accessibilityActions {
+                cardMoves(issue.key, perform: relocate)
+                Button("Copy Key") { copyToPasteboard(issue.key) }
+            }
             .draggable(issue.key)
             .onTapGesture { select(issue.key) }
             .contextMenu {
                 if let jira {
                     let issues = selection.contains(issue.key) ? selected : [issue]
+                    if issues.count == 1 {
+                        cardMoves(issue.key, perform: relocate)
+                        Divider()
+                    }
                     IssueMenu(
                         issues: issues, state: jira, write: { write(issues.map(\.key), $0) })
                 }
@@ -1022,6 +1130,8 @@ private struct DropZone: NSViewRepresentable {
 }
 
 struct BoardCard: View {
+    @Environment(\.solidSurfaces) private var solid
+    @Environment(\.withoutColor) private var withoutColor
     let issue: Issue
     var selected = false
     var deferred = false
@@ -1039,14 +1149,14 @@ struct BoardCard: View {
         // Use the same active and inactive selection colours as the issue list.
         let staleDays = self.staleDays
         let emphasized = selected && active
-        let dim: Color = emphasized ? .selectionText.opacity(0.85) : .secondary
+        let dim: Color = emphasized ? .selectionText : .supportingText
         VStack(alignment: .leading, spacing: 6) {
             Text(issue.fields.summary).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 .strikethrough(issue.isDone).foregroundStyle(
                     issue.isDone ? dim : emphasized ? .selectionText : .primary)
             // The one-line strip is as tall as the avatar. Keep the natural height
             // when a key, a progress count or larger type could wrap.
-            if deferred, singleLine(staleDays) {
+            if deferred, !withoutColor, singleLine(staleDays) {
                 Color.clear.frame(height: 18).overlay {
                     LazyVStack { details(dim, emphasized, staleDays) }
                 }
@@ -1062,7 +1172,7 @@ struct BoardCard: View {
                 ? AnyShapeStyle(Color.selectionBackground)
                 : selected
                     ? AnyShapeStyle(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-                    : AnyShapeStyle(.background.opacity(0.7)),
+                    : AnyShapeStyle(.background.opacity(solid ? 1 : 0.7)),
             in: .rect(cornerRadius: 10)
         )
         .background(staleDays == nil ? .clear : .orange.opacity(0.12), in: .rect(cornerRadius: 10))
@@ -1085,11 +1195,11 @@ struct BoardCard: View {
             Text(issue.key).font(.caption.monospaced()).foregroundStyle(dim)
             if let p = issue.subtaskProgress {
                 Label("\(p.done)/\(p.total)", systemImage: "checklist").font(.caption2)
-                    .foregroundStyle(p.done == p.total && !emphasized ? .green : dim).help(
+                    .foregroundStyle(dim).help(
                         "\(p.done) of \(p.total) subtasks done")
             }
             if let d = staleDays {
-                Label("\(d)d", systemImage: "clock").font(.caption2).foregroundStyle(emphasized ? dim : .orange)
+                Label("\(d)d", systemImage: "clock").font(.caption2).foregroundStyle(dim)
                     .help("Not updated for \(d) days")
             }
             Spacer()

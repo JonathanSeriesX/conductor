@@ -49,7 +49,8 @@ struct ReminderView: View {
                 Button("Set") { set(date) }.glassButton(prominent: true).keyboardShortcut(.defaultAction)
             }
             if let error {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Label(error, systemImage: "exclamationmark.triangle").font(.caption).fixedSize(
+                    horizontal: false, vertical: true)
             }
         }
         .padding(12)
@@ -94,7 +95,6 @@ struct DueDatePicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DatePicker("Due date", selection: $date, displayedComponents: .date)
                 .datePickerStyle(.graphical).labelsHidden()
-                .focusEffectDisabled()  // the thick square ring around the whole calendar
             HStack {
                 Button("Clear") { onSave(nil) }.glassButton().disabled(!hadDate)
                 Spacer()
@@ -170,12 +170,15 @@ struct LabelsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Labels").font(.headline)
-            if labels.isEmpty { Text("No labels").foregroundStyle(.tertiary).font(.callout) }
+            if labels.isEmpty { Text("No labels").foregroundStyle(Color.supportingText).font(.callout) }
             Wrap { ForEach(labels, id: \.self) { l in Chip(text: l) { labels.removeAll { $0 == l } } } }
             TextField("New label · ↩ to add · ⌘↩ to save", text: $draft).textFieldStyle(.roundedBorder)
                 .onSubmit(add).focused($focused)
                 .onKeyPress(.downArrow) { highlighted.step(1, count: matches.count) }
                 .onKeyPress(.upArrow) { highlighted.step(-1, count: matches.count) }
+                .onChange(of: highlighted) {
+                    if let highlighted, matches.indices.contains(highlighted) { Speech.post(matches[highlighted]) }
+                }
                 // A comma ends a label, so several can be typed or pasted in one go.
                 .onChange(of: draft) {
                     highlighted = nil
@@ -222,15 +225,15 @@ struct DeleteButton: View {
 
     var body: some View {
         Button(action: perform) { Label("Delete", systemImage: "trash").labelStyle(.iconOnly) }
-            .buttonStyle(.plain).foregroundStyle(.tertiary).help(help)
+            .buttonStyle(.plain).foregroundStyle(Color.supportingText).help(help)
     }
 }
 
 /// A popover of choices with the current one ticked, for what a key opens.
-/// ponytail: Tab moves between rows; arrow keys and a type-to-find would be the next step.
 struct PickList: View {
     let items: [(id: String, title: String, selected: Bool)]
     let pick: (String) -> Void
+    @FocusState private var focused: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -241,14 +244,26 @@ struct PickList: View {
                     HStack(spacing: 8) {
                         Text(item.title)
                         Spacer()
-                        if item.selected { Image(systemName: "checkmark").foregroundStyle(.secondary) }
+                        if item.selected {
+                            Image(systemName: "checkmark").foregroundStyle(Color.supportingText).accessibilityHidden(
+                                true)
+                        }
                     }
                     .padding(.horizontal, 8).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(item.selected ? .isSelected : [])
+                .focused($focused, equals: item.id)
             }
+        }
+        .onAppear { focused = items.first(where: \.selected)?.id ?? items.first?.id }
+        .onMoveCommand { direction in
+            guard direction == .up || direction == .down,
+                let index = items.firstIndex(where: { $0.id == focused })
+            else { return }
+            focused = items[max(0, min(items.count - 1, index + (direction == .down ? 1 : -1)))].id
         }
         .padding(6)
         .frame(minWidth: 200)
@@ -268,12 +283,12 @@ struct WatchersView<Toggle: View>: View {
             if let users {
                 ForEach(users) { u in
                     HStack(spacing: 6) {
-                        Avatar(user: u, size: 20)
+                        Avatar(user: u, size: 20).accessibilityHidden(true)
                         Text(u.displayName)
                     }
                 }
             } else {
-                ProgressView().controlSize(.small)
+                ActivityIndicator().controlSize(.small)
             }
             toggle.glassButton()
         }
@@ -306,7 +321,16 @@ struct ParentPicker: View {
     @Environment(\.jira) private var jira
     @State private var query = ""
     @State private var results: [IssuePickerResult.Item] = []
+    @State private var highlighted: Int?
     @FocusState private var focused: Bool
+
+    private func submit() {
+        if let highlighted, results.indices.contains(highlighted) {
+            return onSave(results[highlighted].key)
+        }
+        let k = query.trimmingCharacters(in: .whitespaces).uppercased()
+        if let r = results.first(where: { $0.key == k }) ?? results.first { onSave(r.key) }
+    }
 
     private var searchText: Binding<String> {
         Binding(
@@ -315,6 +339,7 @@ struct ParentPicker: View {
                 let next = pastedKey(text, on: jira) ?? text
                 guard next != query else { return }
                 query = next
+                highlighted = nil
                 results = []
             })
     }
@@ -323,28 +348,39 @@ struct ParentPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
             TextField("Key or search", text: searchText).textFieldStyle(.roundedBorder).focused($focused)
+                .onKeyPress(.downArrow) { highlighted.step(1, count: results.count) }
+                .onKeyPress(.upArrow) { highlighted.step(-1, count: results.count) }
                 // ↩ takes the typed key when the search found it, else the first result; an ineligible key stays put.
-                .onSubmit {
-                    let k = query.trimmingCharacters(in: .whitespaces).uppercased()
-                    if let r = results.first(where: { $0.key == k }) ?? results.first { onSave(r.key) }
-                }
-            List(results) { r in
-                Button {
-                    if results.contains(r) { onSave(r.key) }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(r.key).font(.callout.monospaced()).foregroundStyle(.secondary)
-                        Text(r.summaryText ?? "").lineLimit(1)
+                .onSubmit(submit)
+            ScrollViewReader { proxy in
+                List(results) { r in
+                    Button {
+                        if results.contains(r) { onSave(r.key) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(r.key).font(.callout.monospaced()).foregroundStyle(Color.supportingText)
+                            Text(r.summaryText ?? "").lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .listRowBackground(
+                        highlighted.flatMap { results.indices.contains($0) ? results[$0] : nil } == r
+                            ? Color.accentColor.opacity(0.18) : .clear)
                 }
-                .buttonStyle(.plain)
+                .onChange(of: highlighted) {
+                    if let highlighted, results.indices.contains(highlighted) {
+                        let result = results[highlighted]
+                        proxy.scrollTo(result.id)
+                        Speech.post([result.key, result.summaryText].compactMap { $0 }.joined(separator: ", "))
+                    }
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden).frame(height: 160)
             }
-            .listStyle(.plain).scrollContentBackground(.hidden).frame(height: 160)
             HStack {
                 if current != nil { Button("Clear") { onSave(nil) }.glassButton() }
                 Spacer()
-                Button(verb) { if let r = results.first { onSave(r.key) } }.glassButton(prominent: true)
+                Button(verb, action: submit).glassButton(prominent: true)
                     .disabled(results.isEmpty)
             }
         }
@@ -419,14 +455,18 @@ struct LinkIssueView: View {
                     if results.contains(r) { picked = r }
                 } label: {
                     HStack(spacing: 8) {
-                        Text(r.key).font(.callout.monospaced()).foregroundStyle(.secondary)
+                        Text(r.key).font(.callout.monospaced()).foregroundStyle(Color.supportingText)
                         Text(r.summaryText ?? "").lineLimit(1)
                         Spacer()
-                        if picked == r { Image(systemName: "checkmark").foregroundStyle(.secondary) }
+                        if picked == r {
+                            Image(systemName: "checkmark").foregroundStyle(Color.supportingText).accessibilityHidden(
+                                true)
+                        }
                     }
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(picked == r ? .isSelected : [])
                 .listRowBackground(picked == r ? Color.accentColor.opacity(0.15) : .clear)
             }
             .listStyle(.plain).scrollContentBackground(.hidden)
@@ -457,7 +497,9 @@ struct LinkIssueView: View {
     private func step(_ by: Int) -> KeyPress.Result {
         guard !results.isEmpty else { return .ignored }
         let i = picked.flatMap(results.firstIndex) ?? -1
-        picked = results[max(0, min(results.count - 1, i + by))]
+        let result = results[max(0, min(results.count - 1, i + by))]
+        picked = result
+        Speech.post([result.key, result.summaryText].compactMap { $0 }.joined(separator: ", "))
         return .handled
     }
 
@@ -490,7 +532,9 @@ struct LogWorkView: View {
             DatePicker("Started", selection: $started)
             TextField("Comment (optional)", text: $comment).textFieldStyle(.roundedBorder).onSubmit(log)
             HStack {
-                if !duration.isEmpty, seconds == nil { Text("Use w, d, h, m").font(.caption).foregroundStyle(.red) }
+                if !duration.isEmpty, seconds == nil {
+                    Text("Use w, d, h, m").font(.caption).foregroundStyle(Color.warningText)
+                }
                 Spacer()
                 Button("Log", action: log)
                     .glassButton(prominent: true).keyboardShortcut(.defaultAction).disabled(seconds == nil)
