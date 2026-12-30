@@ -151,9 +151,10 @@ private struct AccountSettings: View {
                     Text("Accounts")
                     Spacer()
                     Button("Add Account…", systemImage: "plus") {
-                        openWindow(id: session.isSignedIn ? "addAccount" : "login")
+                        openWindow(id: session.needsSignIn ? "login" : "addAccount")
                     }
                     .buttonStyle(.borderless)
+                    .disabled(session.isRestoring && session.accounts.isEmpty)
                 }
             }
         }

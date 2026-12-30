@@ -972,6 +972,8 @@ final class Session {
 
     var isSignedIn: Bool { !states.isEmpty }
     var accounts: [Account] { stored }
+    /// A locked Keychain hasn't answered yet. An offline account still belongs in the sidebar.
+    var needsSignIn: Bool { !isRestoring && stored.isEmpty }
 
     func state(_ id: UUID) -> AccountState? { states.first { $0.id == id } }
     func state(host: String) -> AccountState? { Self.state(host: host, in: states) }
@@ -1036,12 +1038,8 @@ final class Session {
                 Keychain.save(stored)
             }
         #endif
-        adopt(stored)
+        if Keychain.isLocked { waitForUnlock() } else { adopt(stored) }
         IssueWindows.session = self
-        // With accounts but no cache (a first launch, or after Clear Cache), or with the keychain still locked, the
-        // window keeps its spinner until the first one answers, rather than showing the sign-in form to someone
-        // who is signed in.
-        isRestoring = Keychain.isLocked || (states.isEmpty && !stored.isEmpty)
         // Posted also when there was nothing to restore; the session exists before restoration starts.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishRestoringWindowsNotification, object: nil, queue: .main
@@ -1085,16 +1083,21 @@ final class Session {
         return wholes.withLock { $0[id]?.0 == name ? $0.removeValue(forKey: id)?.1 : nil }
     }
 
+    private static func migrateCaches(for accounts: [Account]) {
+        guard !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+            return
+        }
+        DiskCache.migrateLegacyFolders(for: accounts)
+        DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
+    }
+
     /// Reads the Keychain and decodes every account's cache on other threads, from `ConductorApp.init`: SwiftUI
     /// makes the session some 40 ms later, and `init` takes what is done by then and waits for the rest. Behind each
     /// decode, still off the main thread, the icons its rows draw and the page the preview showed at quit.
     static func prepare() {
         let accounts = Keychain.load()
         launchAccounts = accounts
-        if !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            DiskCache.migrateLegacyFolders(for: accounts)
-            DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
-        }
+        migrateCaches(for: accounts)
         let preview = IssueDetailStore.lastPreviewed
         let targets = [preview].compactMap { $0 } + IssueWindows.lastTargets.filter { $0 != preview }
         IssueDetailStore.prepare(Set(targets.filter { t in accounts.contains { $0.id == t.accountID } }))
@@ -1168,6 +1171,8 @@ final class Session {
             if let c, st.apply(c) { attach(st) }
             connecting.append(st)
         }
+        // After unlock, just as at launch, a cached account can draw before Jira answers.
+        isRestoring = states.isEmpty && !stored.isEmpty
     }
 
     /// States made at launch, waiting for their first network check.
@@ -1183,8 +1188,44 @@ final class Session {
         return true
     }
 
+    @ObservationIgnored private var unlocking: Task<Void, Never>?
+
+    /// A background launch may have no window until the first Dock click. Listen from launch, and
+    /// check again on activation in case the Mac unlocked before AppKit delivered the notification.
+    func waitForUnlock(
+        read: @escaping @MainActor () -> [Account]? = {
+            let accounts = Keychain.load()
+            return Keychain.isLocked ? nil : accounts
+        }
+    ) {
+        isRestoring = true
+        unlocking = Task { [weak self] in
+            let center = NotificationCenter.default
+            let wake = center.publisher(for: .NSApplicationProtectedDataDidBecomeAvailable)
+                .merge(with: center.publisher(for: NSApplication.didBecomeActiveNotification))
+                .map { _ in () }
+            // Cover a missed notification or a Keychain that is still locked at the first event.
+            let retry = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+                .filter { _ in NSApp.isProtectedDataAvailable }.map { _ in () }
+            for await _ in wake.merge(with: retry).prepend(()).values {
+                guard let self else { return }
+                guard let accounts = read() else { continue }
+                self.unlocking = nil
+                if !Keychain.isUnavailable {
+                    self.stored = accounts
+                    Self.migrateCaches(for: accounts)
+                    self.adopt(accounts)
+                    Self.reportUnsent()
+                }
+                await self.restore()
+                return
+            }
+        }
+    }
+
     /// Verifies every account and refreshes it in the background. Once per process: every main window asks.
     func restore() async {
+        if let unlocking { return await unlocking.value }
         guard !didRestore else { return }
         didRestore = true
         watchConnectivity()
@@ -1192,19 +1233,6 @@ final class Session {
             isRestoring = false
             openResolvedLinks()
             unresolvedLinks.removeAll()
-        }
-        // Launched before the session's first unlock (a login item): the keychain answers -25308 until then. Any
-        // other failure (a denied prompt on the legacy keychain) never clears by waiting: the sign-in card says why.
-        while Keychain.isLocked {
-            try? await Task.sleep(for: .seconds(3))
-            let accounts = Keychain.load()
-            if !Keychain.isUnavailable {
-                stored = accounts
-                DiskCache.migrateLegacyFolders(for: accounts)
-                DiskCache.removeLegacyMedia(keeping: Set(accounts.map(\.id)))
-                adopt(accounts)
-                Self.reportUnsent()
-            }
         }
         let pending = connecting.map { st in
             let account = st.account

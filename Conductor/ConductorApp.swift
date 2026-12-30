@@ -84,7 +84,7 @@ struct ConductorApp: App {
         .windowToolbarStyle(.unified)
         // Always present a window at launch, even when restored state has none (e.g. after a test-host run);
         // signed out, the small sign-in window takes its place.
-        .defaultLaunchBehavior(session.accounts.isEmpty ? .suppressed : .presented)
+        .defaultLaunchBehavior(session.needsSignIn ? .suppressed : .presented)
         .defaultSize(width: 1400, height: 820)
         .handlesExternalEvents(matching: ["*"])
         .commands {
@@ -135,7 +135,8 @@ struct ConductorApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        .defaultLaunchBehavior(session.accounts.isEmpty && !Self.hostingTests ? .presented : .suppressed)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(session.needsSignIn && !Self.hostingTests ? .presented : .suppressed)
         // Not in the Window menu: SwiftUI listed the sign-in card there as "Conductor", a second main window.
         .commandsRemoved()
 
@@ -302,7 +303,7 @@ struct RootView: View {
                     Backdrop()
                     ProgressView()
                 }
-            } else if session.isSignedIn {
+            } else if !session.needsSignIn {
                 NavigationSplitView {
                     SidebarView(filters: $filters, focused: $sidebarFocused)
                 } content: {
@@ -381,7 +382,7 @@ struct RootView: View {
                         value: CreateRequest(accountID: currentProject?.1.id, projectKey: currentProject?.0.key))
                 }
             } else {
-                LoginView()
+                Backdrop()
             }
         }
         // macOS 27 pins a Siri button beside the caret of every text view; hiding just the button has no effect there,
@@ -464,8 +465,8 @@ struct RootView: View {
         }
         // Signed out of every account (at launch with a restored window, or after the last sign-out): the sign-in
         // card takes over and this window goes.
-        .onChange(of: [session.isRestoring, session.isSignedIn], initial: true) {
-            guard !session.isRestoring, !session.isSignedIn else { return }
+        .onChange(of: session.needsSignIn, initial: true) { _, needsSignIn in
+            guard needsSignIn else { return }
             openWindow(id: "login")
             dismissWindow(id: "main")
         }

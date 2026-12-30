@@ -41,8 +41,24 @@ struct LoginView: View {
     }
 
     var body: some View {
-        // As a window the card is the window: a background behind it, not a backdrop that fills a frame.
-        if isSheet { card } else { card.padding(.top, 8).background(Backdrop()) }
+        if isSheet {
+            card
+        } else if session.needsSignIn {
+            card.padding(.top, 8).background(Backdrop())
+        } else {
+            // Even a sign-in window restored from an older build must never draw the form.
+            Color.clear.frame(width: 0, height: 0).onAppear {
+                Task {
+                    guard !session.needsSignIn else { return }
+                    if !NSApp.windows.contains(where: {
+                        $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized)
+                    }) {
+                        openWindow(id: "main")
+                    }
+                    dismissWindow(id: "login")
+                }
+            }
+        }
     }
 
     private var card: some View {
@@ -91,23 +107,6 @@ struct LoginView: View {
         }
         .padding(32)
         .frame(width: 400)
-        // Signed in, or about to be: the list window takes over. The system restores this card from a launch that
-        // had no account, and only the main window checks the accounts, so it waited for good with none sent; and
-        // an account the 20 s retry brings back after an offline launch now returns the list.
-        .onChange(of: !isSheet && (session.isSignedIn || session.isRestoring), initial: true) { _, takeOver in
-            guard takeOver else { return }
-            // A turn later: by then a main window the system restores beside the card is there, and a card dismissed
-            // in the turn it appeared stayed open.
-            Task {
-                // Closed windows stay in the list: only one on screen or in the Dock counts.
-                if !NSApp.windows.contains(where: {
-                    $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized)
-                }) {
-                    openWindow(id: "main")
-                }
-                dismissWindow(id: "login")
-            }
-        }
         .onDisappear {
             work?.cancel()
             choices = nil

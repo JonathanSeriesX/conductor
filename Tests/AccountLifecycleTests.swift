@@ -142,6 +142,77 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(predicate(), "Timed out waiting for fixture", line: line)
     }
 
+    func testUnlockRestoresCacheWithoutAWindowOrWaitingForJira() async {
+        let saved = account("updated")
+        DiskCache.save(["name": "tester", "displayName": "Cached"], account: saved, name: "me")
+        let route = AccountLifecycleStub.Route(saved, "myself")
+        AccountLifecycleStub.hold(route)
+        defer { AccountLifecycleStub.release(route) }
+        let session = Session(accounts: [])
+        var reads = 0
+        session.waitForUnlock {
+            reads += 1
+            return reads == 1 ? nil : [saved]
+        }
+        XCTAssertTrue(session.isRestoring)
+        XCTAssertFalse(session.needsSignIn)
+        await waitFor { reads > 0 }
+
+        let unlock = ContinuousClock.now
+        NotificationCenter.default.post(name: .NSApplicationProtectedDataDidBecomeAvailable, object: NSApp)
+        await waitFor { session.isSignedIn }
+        XCTAssertLessThan(unlock.duration(to: .now), .milliseconds(500))
+        XCTAssertFalse(session.isRestoring)
+        XCTAssertFalse(session.needsSignIn)
+        XCTAssertEqual(session.state(saved.id)?.me?.displayName, "Cached")
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        let count = reads
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        AccountLifecycleStub.release(route)
+        await waitFor { session.state(saved.id)?.me?.displayName == "updated" }
+        XCTAssertEqual(reads, count)
+        XCTAssertEqual(session.states.map(\.id), [saved.id])
+    }
+
+    func testActivationRetriesLockedReadAndOnlyAnEmptyKeychainShowsSignIn() async {
+        let session = Session(accounts: [])
+        XCTAssertTrue(session.needsSignIn)
+        var reads = 0
+        session.waitForUnlock {
+            reads += 1
+            return reads == 1 ? nil : []
+        }
+        let window = Task { await session.restore() }
+        await waitFor { reads > 0 }
+        XCTAssertFalse(session.needsSignIn)
+        let click = ContinuousClock.now
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        await window.value
+        XCTAssertLessThan(click.duration(to: .now), .milliseconds(500))
+        XCTAssertTrue(session.needsSignIn)
+        XCTAssertFalse(session.isRestoring)
+    }
+
+    func testSavedAccountWithoutCacheStaysInMainWindowAfterOfflineLaunch() async {
+        let saved = account("offline")
+        let route = AccountLifecycleStub.Route(saved, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: [saved])
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        XCTAssertFalse(session.needsSignIn)
+        AccountLifecycleStub.fail(route)
+        await restore.value
+        XCTAssertFalse(session.isRestoring)
+        XCTAssertFalse(session.needsSignIn)
+        XCTAssertNotNil(session.unreachable[saved.id])
+        await session.retry(saved)
+        XCTAssertTrue(session.isSignedIn)
+        XCTAssertFalse(session.needsSignIn)
+        session.remove(saved)
+        XCTAssertTrue(session.needsSignIn)
+    }
+
     func testRestoreShowsReadySiteWhileOtherAccountWaitsAndKeepsSavedOrder() async {
         let slow = account("slow")
         let rejected = account("invalid")
