@@ -1131,6 +1131,13 @@ final class Session {
 
     /// Makes a state per account from what is on disk and queues each for its network check.
     private func adopt(_ accounts: [Account]) {
+        // A locked Keychain can return no accounts until the first unlock. Wait for the real list.
+        if !Keychain.isUnavailable
+            && (defaults !== UserDefaults.standard
+                || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
+        {
+            restoreSearches()
+        }
         Self.preparing.wait()
         let ready = Self.prepared.withLock { p in
             defer { p = [:] }
@@ -1387,6 +1394,7 @@ final class Session {
     }
 
     private func forgetPreferences(_ id: UUID) {
+        clearRecentSearches(including: id)
         defaults.removeObject(forKey: "accountTitle.\(id)")
         defaults.removeObject(forKey: "accountColor.\(id)")
         if customPresets.contains(where: { $0.filters.account == id || $0.filters.accounts?.contains(id) == true }) {
@@ -1427,8 +1435,7 @@ final class Session {
         {
             defaults.removeObject(forKey: "lastList")
         }
-        // Older per-issue preferences and searches have keys but no account or site.
-        clearRecentSearches()
+        // Older per-issue preferences have keys but no account or site.
         defaults.removeObject(forKey: "unsentWrites")
         defaults.removeObject(forKey: "foldedSections")
         defaults.removeObject(forKey: "childSorts")
@@ -1631,17 +1638,58 @@ final class Session {
 
     // MARK: Recent searches
 
-    var recentSearches: [String] { defaults.stringArray(forKey: "recentSearches") ?? [] }
+    /// A query submitted to several accounts belongs to that exact selection, regardless of sidebar order.
+    private var searchHistory: [Set<UUID>: [String]] = [:]
 
-    func recordSearch(_ text: String) {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard t.count > 1 else { return }
-        var list = recentSearches.filter { $0 != t }
-        list.insert(t, at: 0)
-        defaults.set(Array(list.prefix(10)), forKey: "recentSearches")
+    func searchAccounts(for filters: ListFilters) -> Set<UUID> {
+        if let id = filters.account { return [id] }
+        return filters.accounts ?? Set(stored.map(\.id))
     }
 
-    func clearRecentSearches() { defaults.removeObject(forKey: "recentSearches") }
+    func recentSearches(for accounts: Set<UUID>) -> [String] {
+        searchHistory[accounts] ?? []
+    }
+
+    func recordSearch(_ text: String, for accounts: Set<UUID>) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count > 1, !accounts.isEmpty, accounts.isSubset(of: stored.map(\.id)) else { return }
+        var list = recentSearches(for: accounts).filter { $0 != t }
+        list.insert(t, at: 0)
+        searchHistory[accounts] = Array(list.prefix(10))
+        saveSearches()
+    }
+
+    func clearRecentSearches(including id: UUID? = nil) {
+        if let id {
+            guard searchHistory.keys.contains(where: { $0.contains(id) }) else { return }
+            searchHistory = searchHistory.filter { !$0.key.contains(id) }
+        } else {
+            searchHistory.removeAll()
+        }
+        saveSearches()
+    }
+
+    private func restoreSearches() {
+        let ids = Set(stored.map(\.id))
+        if let legacy = defaults.stringArray(forKey: "recentSearches") {
+            // The old list had no owners. Keep it together under the original All Accounts selection.
+            if !ids.isEmpty && !legacy.isEmpty { searchHistory[ids] = legacy }
+            saveSearches()
+        } else if let data = defaults.data(forKey: "recentSearches"),
+            let saved = try? JSONDecoder().decode([Set<UUID>: [String]].self, from: data)
+        {
+            searchHistory = saved.filter { !$0.key.isEmpty && $0.key.isSubset(of: ids) }
+            if saved.count != searchHistory.count { saveSearches() }
+        }
+    }
+
+    private func saveSearches() {
+        if searchHistory.isEmpty {
+            defaults.removeObject(forKey: "recentSearches")
+        } else {
+            defaults.set(try? JSONEncoder().encode(searchHistory), forKey: "recentSearches")
+        }
+    }
 
     // MARK: Deep links
 

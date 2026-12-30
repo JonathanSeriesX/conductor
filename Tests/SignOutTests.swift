@@ -26,7 +26,7 @@ import XCTest
         let state = AccountState(account: user, defaults: defaults)
         session.attach(state)
         state.rename("Private list")
-        session.recordSearch("private search")
+        session.recordSearch("private search", for: [user.id])
         session.addPreset(name: "Pinned", filters: Smart.assigned.filters(account: user.id))
         var saves = 0
         XCTAssertFalse(
@@ -39,7 +39,7 @@ import XCTest
         XCTAssertEqual(session.accounts, [user])
         XCTAssertTrue(session.state(user.id) === state)
         XCTAssertTrue(state.accepts(state.client))
-        XCTAssertEqual(session.recentSearches, ["private search"])
+        XCTAssertEqual(session.recentSearches(for: [user.id]), ["private search"])
         XCTAssertEqual(session.customPresets.map(\.name), ["Pinned"])
         XCTAssertEqual(defaults.string(forKey: "accountTitle.\(user.id)"), "Private list")
         XCTAssertEqual(DiskCache.load(String.self, account: user, name: "issue-QA-14"), "visible")
@@ -53,7 +53,7 @@ import XCTest
         XCTAssertTrue(session.accounts.isEmpty)
         XCTAssertFalse(session.isSignedIn)
         XCTAssertTrue(user.cacheAccess.isRemoved)
-        XCTAssertTrue(session.recentSearches.isEmpty)
+        XCTAssertTrue(session.recentSearches(for: [user.id]).isEmpty)
         XCTAssertTrue(session.customPresets.isEmpty)
         state.rename("Late rename")
         state.setColor("Late color")
@@ -72,6 +72,99 @@ import XCTest
         DiskCache.save("current", account: fresh, name: "issue-QA-14")
         XCTAssertNil(DiskCache.load(String.self, account: user, name: "issue-QA-14"))
         XCTAssertEqual(DiskCache.load(String.self, account: fresh, name: "issue-QA-14"), "current")
+    }
+
+    func testRecentSearchesFollowTheExactAccountSelectionAcrossLaunches() {
+        let defaults = preferences()
+        let a = account()
+        let b = account("second", site: a.site)
+        let c = account("third")
+        let session = Session(accounts: [a, b, c], defaults: defaults)
+        let mine = Smart.assigned.filters(account: a.id)
+        let theirs = Smart.assigned.filters(account: b.id)
+        let all = Smart.assigned.filters(account: nil)
+        var pair = all
+        pair.accounts = [b.id, a.id]
+        for (filters, query) in [(mine, "mine"), (theirs, "theirs"), (pair, "pair"), (all, "all")] {
+            let ids = session.searchAccounts(for: filters)
+            XCTAssertTrue(session.recentSearches(for: ids).isEmpty)
+            session.recordSearch(query, for: ids)
+        }
+
+        let next = Session(accounts: [c, b, a], defaults: defaults)
+        XCTAssertEqual(next.recentSearches(for: [a.id]), ["mine"])
+        XCTAssertEqual(next.recentSearches(for: [b.id]), ["theirs"])
+        XCTAssertEqual(next.recentSearches(for: [a.id, b.id]), ["pair"])
+        XCTAssertEqual(next.recentSearches(for: next.searchAccounts(for: all)), ["all"])
+        XCTAssertTrue(next.recentSearches(for: [c.id]).isEmpty)
+        XCTAssertTrue(next.recentSearches(for: [b.id, c.id]).isEmpty)
+    }
+
+    func testSignOutForgetsOnlySearchesThatIncludedTheRemovedAccount() {
+        let defaults = preferences()
+        let a = account()
+        let b = account("second", site: a.site)
+        let c = account("third")
+        let session = Session(accounts: [a, b, c], defaults: defaults)
+        session.recordSearch("mine", for: [a.id])
+        session.recordSearch("theirs", for: [b.id])
+        session.recordSearch("shared", for: [a.id, b.id])
+        session.recordSearch("unrelated", for: [b.id, c.id])
+        session.recordSearch("everyone", for: [a.id, b.id, c.id])
+        XCTAssertFalse(session.remove(a) { _ in false })
+        XCTAssertEqual(session.recentSearches(for: [a.id, b.id]), ["shared"])
+        XCTAssertTrue(session.remove(a) { $0 == [b, c] })
+        session.recordSearch("late", for: [a.id])
+        session.recordSearch("late", for: [a.id, b.id])
+        XCTAssertEqual(session.recentSearches(for: session.searchAccounts(for: ListFilters())), ["unrelated"])
+
+        let next = Session(accounts: [account(site: a.site), b, c], defaults: defaults)
+        XCTAssertTrue(next.recentSearches(for: [a.id]).isEmpty)
+        XCTAssertTrue(next.recentSearches(for: [a.id, b.id]).isEmpty)
+        XCTAssertTrue(next.recentSearches(for: [a.id, b.id, c.id]).isEmpty)
+        XCTAssertEqual(next.recentSearches(for: [b.id]), ["theirs"])
+        XCTAssertEqual(next.recentSearches(for: [b.id, c.id]), ["unrelated"])
+    }
+
+    func testLegacySearchesStayWithTheOriginalSelectionAndCanBeClearedInSettings() {
+        let defaults = preferences()
+        let a = account()
+        let b = account("second")
+        let c = account("third")
+        defaults.set(["old search"], forKey: "recentSearches")
+        let session = Session(accounts: [a, b], defaults: defaults)
+        XCTAssertEqual(session.recentSearches(for: [a.id, b.id]), ["old search"])
+        XCTAssertTrue(session.recentSearches(for: [a.id]).isEmpty)
+        XCTAssertTrue(session.recentSearches(for: [b.id]).isEmpty)
+
+        let expanded = Session(accounts: [a, b, c], defaults: defaults)
+        XCTAssertTrue(expanded.recentSearches(for: [a.id, b.id, c.id]).isEmpty)
+        XCTAssertEqual(expanded.recentSearches(for: [a.id, b.id]), ["old search"])
+        expanded.recordSearch("first", for: [a.id])
+        expanded.recordSearch("second", for: [b.id])
+        expanded.clearRecentSearches(including: a.id)
+        let next = Session(accounts: [a, b, c], defaults: defaults)
+        XCTAssertTrue(next.recentSearches(for: [a.id]).isEmpty)
+        XCTAssertTrue(next.recentSearches(for: [a.id, b.id]).isEmpty)
+        XCTAssertEqual(next.recentSearches(for: [b.id]), ["second"])
+        next.clearRecentSearches()
+        XCTAssertNil(defaults.object(forKey: "recentSearches"))
+        XCTAssertTrue(next.recentSearches(for: [b.id]).isEmpty)
+    }
+
+    func testRecentSearchesTrimDeduplicateAndKeepTenPerAccount() {
+        let a = account()
+        let b = account("second")
+        let session = Session(accounts: [a, b], defaults: preferences())
+        session.recordSearch("query 1", for: [b.id])
+        for n in 1...11 { session.recordSearch("query \(n)", for: [a.id]) }
+        session.recordSearch("  query 5\n", for: [a.id])
+        session.recordSearch(" x ", for: [a.id])
+        session.recordSearch("no account", for: [])
+        let expected = ["query 5"] + (2...11).reversed().filter { $0 != 5 }.map { "query \($0)" }
+        XCTAssertEqual(session.recentSearches(for: [a.id]), expected)
+        XCTAssertEqual(session.recentSearches(for: [b.id]), ["query 1"])
+        XCTAssertTrue(session.recentSearches(for: []).isEmpty)
     }
 
     func testRemovingUnreachableAccountOnSharedHostPreservesOtherOwnersAndGlobalPresets() throws {

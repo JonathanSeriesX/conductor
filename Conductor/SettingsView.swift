@@ -215,7 +215,7 @@ private struct SignOutDialog: ViewModifier {
         } message: { selected in
             let warning = String(
                 localized:
-                    "Signing out deletes this account’s sign-in details, cache, unsent drafts, saved filters, Bin items and reminders from this Mac. It also clears recent searches for all accounts. Nothing changes in Jira."
+                    "Signing out deletes this account’s sign-in details, cache, unsent drafts, saved filters, Bin items and reminders from this Mac. It also clears recent searches that included this account. Nothing changes in Jira."
             )
             if session.accounts.contains(where: { $0.id != selected.id && $0.site == selected.site }) {
                 let shared = String(localized: "Older reminders shared by accounts on this site will also be deleted.")
@@ -272,7 +272,18 @@ private struct AdvancedSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section("Search") {
-                Button("Clear Recent Searches") { session.clearRecentSearches() }
+                if session.accounts.count > 1 {
+                    Menu("Clear Recent Searches") {
+                        ForEach(session.accounts) { account in
+                            Button(account.label) { session.clearRecentSearches(including: account.id) }
+                        }
+                        Divider()
+                        Button("All Accounts") { session.clearRecentSearches() }
+                    }
+                    .fixedSize()
+                } else {
+                    Button("Clear Recent Searches") { session.clearRecentSearches() }
+                }
                 HStack {
                     Button("Clear Cache and Spotlight Index") {
                         Task {

@@ -1179,7 +1179,8 @@ struct IssueListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: IssueListStore
     var sidebarFocused: FocusState<Bool>.Binding
-    @State private var suggestions: [(display: String, completion: String)] = []
+    @State private var suggestingFor: Set<UUID>?
+    @State private var matches: [(display: String, completion: String)] = []
     @State private var savingFilter = false
     @State private var filterName = ""
     /// The search text the list last loaded for: only a change to it is typing, and waits out the debounce.
@@ -1343,7 +1344,7 @@ struct IssueListView: View {
             }
         }
         .onSubmit(of: .search) {
-            if filters.isKey { openKey() } else { session.recordSearch(filters.text) }
+            if filters.isKey { openKey() } else { session.recordSearch(filters.text, for: searchAccounts) }
         }
         // A pasted Jira link becomes its key at once, on the account of the link's site when one is signed in.
         .onChange(of: filters.text) { _, text in
@@ -1381,7 +1382,9 @@ struct IssueListView: View {
         .onDisappear { store.stopLoading() }
         .modifier(ListLoad(filters: filters, store: store, refresh: refreshTick, debouncedText: $debouncedText))
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
-        .task(id: SuggestionsKey(text: filters.text, focused: searchFocused)) { await updateSuggestions() }
+        .task(id: SuggestionsKey(text: filters.text, focused: searchFocused, accounts: searchAccounts)) {
+            await updateSuggestions()
+        }
         .task {
             // ponytail: a fixed 3-minute reload; a per-list "updated since" poll would be lighter if it ever matters.
             while !Task.isCancelled {
@@ -2037,6 +2040,17 @@ struct IssueListView: View {
     private struct SuggestionsKey: Hashable {
         let text: String
         let focused: Bool
+        let accounts: Set<UUID>
+    }
+
+    private var searchAccounts: Set<UUID> { session.searchAccounts(for: filters) }
+
+    /// Never offer the last selection’s suggestions while a new lookup starts. Read history directly
+    /// so clearing it in Settings also empties an open search field’s suggestions.
+    private var suggestions: [(display: String, completion: String)] {
+        guard searchFocused, let suggestingFor, suggestingFor == searchAccounts else { return [] }
+        if filters.text.isEmpty { return session.recentSearches(for: suggestingFor).map { ($0, $0) } }
+        return matches
     }
 
     /// The window's search field is being edited: its field editor has the keyboard.
@@ -2053,14 +2067,16 @@ struct IssueListView: View {
         if searchFocused { await Task.yield() }
         guard !Task.isCancelled else { return }
         guard searchFocused, Self.searchFieldEditing(NSApp.keyWindow?.firstResponder) else {
-            if !suggestions.isEmpty { suggestions = [] }
+            suggestingFor = nil
             return
         }
         let q = filters.text
-        if q.isEmpty {
-            suggestions = session.recentSearches.map { ($0, $0) }
-            return
+        let accounts = searchAccounts
+        if suggestingFor != accounts || q.isEmpty {
+            if !matches.isEmpty { matches = [] }
+            suggestingFor = accounts
         }
+        guard !q.isEmpty else { return }
         // Issues the app has seen whose key or summary matches, newest first: picking one puts its key in the
         // field, and ↩ opens it. Raw JQL gets the field and value help below instead.
         if !filters.isRawJQL {
@@ -2071,7 +2087,7 @@ struct IssueListView: View {
             let hits = await scan
             guard !Task.isCancelled else { return }
             if !hits.isEmpty {
-                suggestions = hits.map { (display: "\($0.key)  \($0.fields.summary)", completion: $0.key) }
+                matches = hits.map { (display: "\($0.key)  \($0.fields.summary)", completion: $0.key) }
                 return
             }
         }
@@ -2085,7 +2101,7 @@ struct IssueListView: View {
                 || fields.contains(where: { q.lowercased().hasPrefix($0.value.lowercased()) })
         else {
             // Tuples are not Equatable, so SwiftUI cannot tell [] from []; a write here redraws the list per keystroke.
-            if !suggestions.isEmpty { suggestions = [] }
+            if !matches.isEmpty { matches = [] }
             return
         }
         // "status = In" → values for status; "sta" → field names.
@@ -2101,7 +2117,7 @@ struct IssueListView: View {
             let values = (try? await c.jqlSuggestions(field: field, value: partial)) ?? []
             guard !Task.isCancelled else { return }
             let prefix = String(m.1) + field + " " + String(m.3) + " "
-            suggestions = values.prefix(8).map {
+            matches = values.prefix(8).map {
                 (
                     $0.displayName.replacingOccurrences(of: "<b>", with: "").replacingOccurrences(of: "</b>", with: ""),
                     prefix + $0.value + " "
@@ -2110,16 +2126,16 @@ struct IssueListView: View {
             return
         }
         guard let last = q.split(separator: " ", omittingEmptySubsequences: false).last else {
-            if !suggestions.isEmpty { suggestions = [] }
+            if !matches.isEmpty { matches = [] }
             return
         }
         let head = q.dropLast(last.count)
         let word = last.lowercased()
         guard !word.isEmpty else {
-            if !suggestions.isEmpty { suggestions = [] }
+            if !matches.isEmpty { matches = [] }
             return
         }
-        suggestions =
+        matches =
             fields
             .filter { $0.value.lowercased().hasPrefix(word) }
             .prefix(8)

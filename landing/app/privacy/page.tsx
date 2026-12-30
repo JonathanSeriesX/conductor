@@ -25,9 +25,9 @@ export default function Privacy() {
       <p>
         Signing out removes that account’s sign-in details, cache, drafts, saved
         filters, Bin items, reminders and notifications from this Mac. It also
-        clears recent searches for all accounts and older reminders shared by
-        accounts on the same site. Other accounts keep their shared filters.
-        Nothing changes in Jira or in files you saved separately.
+        clears recent searches that included that account and older reminders
+        shared by accounts on the same site. Other accounts keep their shared
+        filters. Nothing changes in Jira or in files you saved separately.
       </p>
 
       <h2>Over the network</h2>
