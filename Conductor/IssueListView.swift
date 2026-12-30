@@ -250,6 +250,7 @@ final class IssueListStore {
     @ObservationIgnored private var unshown = false
     /// What the load under way was asked for (see `load`).
     @ObservationIgnored private var asked: AnyHashable?
+    @ObservationIgnored private var refreshSeen = 0
     /// The list whose whole copy on disk has been taken in (see `restoreWhole`).
     @ObservationIgnored private var restored: ListKey?
 
@@ -478,9 +479,13 @@ final class IssueListStore {
     /// `request`: what the caller's task runs for. SwiftUI starts the list's task again with the same one while it
     /// puts the window together (75 ms into every launch): the load under way is that request's already, and started
     /// again it asked every site for its first page twice and showed the fresh rows that much later.
-    func load(_ f: ListFilters, accounts: [AccountState], request: AnyHashable? = nil) async {
+    /// `refresh`: a number that changes when the user asks for a refresh. VoiceOver hears what such a load changed,
+    /// and nothing of the reloads that follow a write, which has its own sentence.
+    func load(_ f: ListFilters, accounts: [AccountState], request: AnyHashable? = nil, refresh: Int = 0) async {
         let request = request.map { AnyHashable([$0, AnyHashable(accounts.map(\.id))]) }
         if let request, request == asked { return }
+        let wanted = refresh != refreshSeen
+        refreshSeen = refresh
         generation += 1
         let gen = generation
         asked = request
@@ -521,6 +526,7 @@ final class IssueListStore {
         isLoadingMore = false
         let queryKey = ListKey(accounts: states.map(\.id), jql: f.jql, typed: !cacheable)
         let opening = shownKey != queryKey
+        let before = wanted && !opening ? rows : nil
         // Each account's rows stay put (from cache on a new query, else what is shown) until its own fresh
         // page lands, so the list never collapses to the fastest site and then grows back.
         var sorted = false
@@ -648,6 +654,7 @@ final class IssueListStore {
         if cacheable { Self.prefetchDetails(rows) }
         await fill(gen: gen, started: started)
         guard gen == generation else { return }
+        if let before, !Self.same(before, rows) { Speech.refreshed(rows.count) }
         isLoading = false
         endPending = false  // a site that failed on the way: the spinner goes, the list stays where it is
         if let lastShown, lastShown == rows.last?.id { loadMore() }
@@ -1241,7 +1248,8 @@ struct IssueListView: View {
                 }
                 guard !Task.isCancelled else { return }
                 debouncedText = filters.text
-                await store.load(filters, accounts: session.states, request: key)
+                // Not the reload after a write, every three minutes or on coming back to the app.
+                await store.load(filters, accounts: session.states, request: key, refresh: session.refreshesAsked)
             }
         }
     }
@@ -1360,7 +1368,7 @@ struct IssueListView: View {
                 titleWidth: $titleWidth, sort: $filters.sort, filterName: $filterName, savingFilter: $savingFilter)
         )
         .alert("Save Filter", isPresented: $savingFilter) {
-            TextField("Filter name", text: $filterName)
+            namedField("Filter name", text: $filterName)
             Button("Save") {
                 session.addPreset(name: filterName.trimmingCharacters(in: .whitespaces), filters: filters)
             }
@@ -1726,7 +1734,7 @@ struct IssueListView: View {
         store.begin(rows.map(\.target))
         _ = state.writes.enqueue(rows.map(\.issue.key)) {
             do { try await op() } catch {
-                OutgoingWrites.shared.refused(rows.map(\.issue.key), owner: state.account.writeOwner)
+                OutgoingWrites.shared.refused(rows.map(\.issue.key), error, owner: state.account.writeOwner)
                 store.error = error.localizedDescription
             }
             for row in rows {
@@ -2170,7 +2178,9 @@ private struct ListToolbar: ViewModifier {
                                 Text("sorted by \(sort.field.headerTitle)")
                                 Image(systemName: sort.descending ? "arrow.down" : "arrow.up")
                                     .font(.caption2.weight(.bold))
+                                    .accessibilityLabel(sort.field.direction(descending: sort.descending))
                             }
+                            .accessibilityElement(children: .combine)
                         }
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                         .help("Sort order")
@@ -2328,7 +2338,11 @@ private struct IssueRows: View {
             waitForEnd: { wait in if store.endPending != wait { store.endPending = wait && !store.complete } },
             list: store.shownKey,
             // As the Refresh button beside the list; a load on its way is as fresh.
-            refresh: { if !store.isLoading { session.listTick += 1 } }
+            refresh: {
+                guard !store.isLoading else { return }
+                session.refreshesAsked += 1
+                session.listTick += 1
+            }
         )
         // Under the toolbar, the chips and the sidebar, as the List lay: its insets keep the rows clear of them.
         .ignoresSafeArea()
@@ -2520,6 +2534,21 @@ struct ListRowView: View, Equatable {
             expanded: expanded, toggle: toggle, pending: pending, tips: tips
         )
         .environment(\.jira, row.state)
+        // One stop for VoiceOver, where the row was seven: its press opens the issue, as Return does.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: row.issue.spokenLabel(site: site ? row.state.title : nil)))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { IssueWindows.open(row.target) }
+        .accessibilityActions {
+            Button("Copy Key") { copyToPasteboard(row.issue.key) }
+            if let toggle {
+                Button(action: toggle) {
+                    row.issue.isEpic
+                        ? (expanded ? Text("Collapse") : Text("Expand"))
+                        : Text(expanded ? "Hide subtasks" : "Show subtasks")
+                }
+            }
+        }
         .opacity(stale ? 0.45 : 1)
         // The table's own highlight, grey without focus, is off: the rows paint theirs.
         .foregroundStyle(emphasized ? AnyShapeStyle(Color.selectionText) : AnyShapeStyle(.foreground))
@@ -2674,17 +2703,22 @@ struct IssueMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     private func edit<T: Sendable>(
-        _ selected: [Issue], _ field: WritableKeyPath<Issue, T>, to value: (Issue) -> T,
+        _ selected: [Issue], _ field: WritableKeyPath<Issue, T>, to value: (Issue) -> T, saying: Speech = .save,
         send: @escaping @Sendable (JiraClient, String, T) async throws -> Void
     ) {
         let client = state.client
         let account = state.id
-        write(
-            state.writes.batch(
-                selected, field, to: value,
-                publish: { [session] keys, patch in
-                    session.announce(Set(keys.map { IssueTarget(accountID: account, key: $0) }), change: patch)
-                }, send: { key, previous in try await send(client, key, previous) }))
+        let batch = state.writes.batch(
+            selected, field, to: value,
+            publish: { [session] keys, patch in
+                session.announce(Set(keys.map { IssueTarget(accountID: account, key: $0) }), change: patch)
+            }, send: { key, previous in try await send(client, key, previous) })
+        // One sentence for a selection, not one per issue; by key, which every language's sentence takes.
+        let name = selected.map(\.key).joined(separator: ", ")
+        write {
+            try await batch()
+            await saying.confirmed(name)
+        }
     }
 
     var body: some View {
@@ -2729,7 +2763,8 @@ struct IssueMenu: View {
                             get: { t.to.id == issues.first?.fields.status.id },
                             set: { on in
                                 guard on else { return }
-                                edit(issues, \.fields.status, to: { _ in t.to }) { client, key, old in
+                                edit(issues, \.fields.status, to: { _ in t.to }, saying: .transition(t.to.name)) {
+                                    client, key, old in
                                     try await client.transition(key, to: t.id)
                                     await Bin.shared.put(.status(old), account: client.account, key: key)
                                 }
@@ -2896,6 +2931,7 @@ struct FilterChip: View {
             .modifier(FilterChipStyle(active: active, enabled: enabled))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         // The menu controller can also open an adjacent chip on hover, bypassing its button.
         .background { if enabled { ChipAnchor(id: id, menus: menus, items: items) } }
     }

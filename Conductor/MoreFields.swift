@@ -153,6 +153,7 @@ struct MoreFieldsCard<Rich: View>: View {
                     }
                 }
             }
+            .accessibilityElement(children: .combine)  // one stop that the field's name goes before, not one a person
         case .link(let url):
             Link(destination: url) {
                 Text(verbatim: url.absoluteString).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)

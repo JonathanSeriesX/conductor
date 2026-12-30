@@ -104,6 +104,7 @@ private struct AccountSettings: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Image(systemName: "circle.fill").foregroundStyle(st?.color ?? .secondary).imageScale(.small)
+                                .accessibilityHidden(true)  // the account's colour, beside its name
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(st?.title ?? host).fontWeight(.medium).lineLimit(1)
                                 Text(verbatim: "\(host)\n\(email)")
@@ -165,7 +166,7 @@ private struct AccountSettings: View {
 
     private func editor(_ st: AccountState) -> some View {
         HStack {
-            TextField("Name", text: $name).labelsHidden().textFieldStyle(.roundedBorder)
+            namedField("Name", text: $name).labelsHidden().textFieldStyle(.roundedBorder)
             Picker("Colour", selection: $color) {
                 ForEach(Palette.names, id: \.self) { value in
                     Label {

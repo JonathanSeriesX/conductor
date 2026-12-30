@@ -492,6 +492,7 @@ struct SidebarView: View {
                                 updatingToken = st.account
                             } label: {
                                 Image(systemName: "person.crop.circle.badge.exclamationmark")
+                                    .accessibilityLabel("Sign-in was rejected")
                             }
                             .buttonStyle(.plain).foregroundStyle(.orange)
                             .help(
@@ -499,7 +500,7 @@ struct SidebarView: View {
                                     ? "Sign in with Atlassian again."
                                     : "Showing cached data. Sign-in was rejected: click to enter a new token.")
                         } else if isDown(st) {
-                            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).help(
+                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline").foregroundStyle(.orange).help(
                                 "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
                             )
                             if downCount == 1 { reconnectButton }
@@ -586,6 +587,7 @@ struct SidebarView: View {
                                 updatingToken = account
                             } label: {
                                 Image(systemName: "person.crop.circle.badge.exclamationmark")
+                                    .accessibilityLabel("Sign-in was rejected")
                             }
                             .buttonStyle(.plain).foregroundStyle(.orange)
                             .help(
@@ -593,7 +595,7 @@ struct SidebarView: View {
                                     ? "Sign in with Atlassian again."
                                     : "Sign-in was rejected: click to enter a new token.")
                         } else {
-                            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).help(
+                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline").foregroundStyle(.orange).help(
                                 "Couldn't connect. \(error?.localizedDescription ?? "")")
                             if downCount == 1 { reconnectButton }
                         }
@@ -679,7 +681,7 @@ struct SidebarView: View {
         }
         .sheet(item: $updatingToken) { LoginView(isSheet: true, updating: $0) }
         .alert("Rename Account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Name", text: $newTitle)
+            namedField("Name", text: $newTitle)
             Button("Rename") {
                 renaming?.rename(newTitle)
                 renaming = nil
@@ -693,7 +695,7 @@ struct SidebarView: View {
             "Rename Filter",
             isPresented: Binding(get: { renamingPreset != nil }, set: { if !$0 { renamingPreset = nil } })
         ) {
-            TextField("Name", text: $newTitle)
+            namedField("Name", text: $newTitle)
             Button("Rename") {
                 if let p = renamingPreset { session.renamePreset(p.id, to: newTitle) }
                 renamingPreset = nil

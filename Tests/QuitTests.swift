@@ -116,10 +116,10 @@ final class QuitTests: XCTestCase {
     /// Its alert would go with the app: named at the next launch. Refused in an app that stays, the alert says it.
     @MainActor func testAWriteRefusedDuringTheQuitIsNamedToo() async {
         let out = OutgoingWrites(defaults: defaults)
-        out.refused(["QA-7"], owner: owner)
+        out.refused(["QA-7"], CancellationError(), owner: owner)
         _ = out.track(["QA-8"], owner: owner) {
             try? await Task.sleep(for: .milliseconds(50))
-            out.refused(["QA-8"], owner: self.owner)
+            out.refused(["QA-8"], CancellationError(), owner: self.owner)
         }
         _ = await quit(out)
         let said = out.takeUnsent() ?? ""

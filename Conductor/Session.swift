@@ -950,6 +950,8 @@ final class Session {
     }
     var focusSearchRequested = false
     var reloadTick = 0
+    /// The user's own refreshes (⌘R, the Refresh button, a pull): VoiceOver hears what one changed in the list.
+    @ObservationIgnored var refreshesAsked = 0
     /// Bumped after any write to an issue, so every list redraws with the change; issue pages reload themselves.
     var listTick = 0
     /// Per issue key, so a page of the same issue in another window follows a write made here.

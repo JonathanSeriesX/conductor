@@ -575,7 +575,7 @@ final class IssueDetailStore {
     /// meanwhile, on the window in front.
     func refused(_ target: IssueTarget, _ error: any Error, owner: Account.WriteOwner) {
         guard !owner.access.isRemoved else { return }
-        OutgoingWrites.shared.refused([target.key], owner: owner)
+        OutgoingWrites.shared.refused([target.key], error, owner: owner)
         let named = "\(target.key) — \(error.localizedDescription)"
         if paused {
             IssueWindows.report(named)
@@ -590,7 +590,7 @@ final class IssueDetailStore {
     @ObservationIgnored private var changed: Set<IssueTarget> = []
 
     func perform(
-        _ state: AccountState, key: String, ordered: Bool = true,
+        _ state: AccountState, key: String, ordered: Bool = true, saying: Speech? = .save,
         finish: @escaping @MainActor (Bool) -> Void = { _ in },
         refresh: @escaping @MainActor () -> Void,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
@@ -606,6 +606,7 @@ final class IssueDetailStore {
                 try await op(client)
                 state.writes.committed(key, id: id)
                 self.changed.insert(target)
+                saying?.confirmed(key)
                 ok = true
             } catch {
                 if !error.isCancelled { self.refused(target, error, owner: client.account.writeOwner) }
@@ -972,7 +973,7 @@ private struct IssuePage: View, @MainActor Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    part(summaryFocused) { $0.header }
+                    part(summaryFocused) { $0.header }.accessibilitySortPriority(2)
                     GlassGroup(spacing: 16) {
                         if embedded {
                             // The preview column is narrow: the fields go under the body, the first four above the comments.
@@ -993,6 +994,8 @@ private struct IssuePage: View, @MainActor Equatable {
                                     cards
                                     commentsCard
                                 }
+                                // VoiceOver reads the body before the fields, where it went by height across both.
+                                .accessibilitySortPriority(1)
                                 VStack(alignment: .leading, spacing: 16) {
                                     GlassCard {
                                         VStack(alignment: .leading, spacing: 14) {
@@ -1129,7 +1132,7 @@ private struct IssuePage: View, @MainActor Equatable {
                         refocus($summaryFocused)
                     }
                     .overlay(alignment: .topLeading) {
-                        TextField("Summary", text: Binding($ui.summaryDraft, or: ""), axis: .vertical)
+                        namedField("Summary", text: Binding($ui.summaryDraft, or: ""), axis: .vertical)
                             .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                             .textFieldStyle(.plain)
                             .lineLimit(1...)
@@ -1200,7 +1203,9 @@ private struct IssuePage: View, @MainActor Equatable {
                     .contextMenu {
                         part { page in
                             if let jira = page.jira, let issue = page.store.issue {
-                                IssueMenu(issues: [issue], state: jira) { op in page.run { _ in try await op() } }
+                                IssueMenu(issues: [issue], state: jira) { op in
+                                    page.run(saying: nil) { _ in try await op() }  // the menu says it itself
+                                }
                             }
                         }
                     }
@@ -1252,6 +1257,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 Text("Add a description…").foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                     .onTapGesture(perform: beginDescriptionEdit)
+                    .accessibilityAddTraits(.isButton).accessibilityAction(.default, beginDescriptionEdit)
             } else {
                 Text("No description").foregroundStyle(.tertiary)
             }
@@ -1435,7 +1441,7 @@ private struct IssuePage: View, @MainActor Equatable {
     private var reporterField: some View {
         field("Reporter") {
             HStack(spacing: 6) {
-                Avatar(user: shown.reporter, size: 20)
+                Avatar(user: shown.reporter, size: 20).accessibilityHidden(true)
                 Text(shown.reporter?.displayName ?? "—")
             }
         }
@@ -1475,9 +1481,9 @@ private struct IssuePage: View, @MainActor Equatable {
                 } label: {
                     HStack(spacing: 6) {
                         RemoteImage(url: shown.issuetype.iconUrl).frame(width: 14, height: 14)
+                            .accessibilityHidden(true)  // a second "Task" beside the name
                         Text(shown.issuetype.name)
                     }
-                    .accessibilityLabel("Type: \(shown.issuetype.name)")
                 }
                 .menuStyle(.button).buttonStyle(.plain).fixedSize()
                 .editable()
@@ -1891,7 +1897,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 Foldable(collapsed: Binding(get: { !open.wrappedValue }, set: { open.wrappedValue = !$0 }), gap: 6) {
                     fold in
                     HStack(spacing: 10) {
-                        Avatar(user: g.author, size: 26)  // the comments' size
+                        Avatar(user: g.author, size: 26).accessibilityHidden(true)  // the comments' size
                         Text(g.author?.displayName ?? String(localized: "Unknown")).font(.callout.weight(.semibold))
                         Text(verbatim: LogWorkView.format(g.seconds)).font(.callout).foregroundStyle(.secondary)
                         Spacer()
@@ -2075,7 +2081,7 @@ private struct IssuePage: View, @MainActor Equatable {
         let key = key
         let sent = Sent(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
         let land = landing(sent, in: \.thread)
-        return change(\.thread, sent.draft.id, { sent.show(in: &$0) }) {
+        return change(\.thread, sent.draft.id, saying: .comment, { sent.show(in: &$0) }) {
             await land(try await $0.addComment(key, body: doc, parentId: parent))
         }
     }
@@ -2358,13 +2364,13 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Return as soon as Jira accepts the write. A subsequent refresh must not hold up the editor.
     @discardableResult
     private func run(
-        ordered: Bool = true, finish: @escaping @MainActor (Bool) -> Void = { _ in },
+        ordered: Bool = true, saying: Speech? = .save, finish: @escaping @MainActor (Bool) -> Void = { _ in },
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard let jira, live else { return Task { false } }
         let key = key
         return store.perform(
-            jira, key: key, ordered: ordered, finish: finish,
+            jira, key: key, ordered: ordered, saying: saying, finish: finish,
             refresh: {
                 ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
                 session.touched(key)
@@ -2385,22 +2391,22 @@ private struct IssuePage: View, @MainActor Equatable {
 
     @discardableResult
     private func set<T>(
-        _ field: WritableKeyPath<Issue, T>, _ value: T,
+        _ field: WritableKeyPath<Issue, T>, _ value: T, saying: Speech = .save,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard live, let issue = store.issue, let jira else { return Task { false } }
-        return show({ $0[keyPath: field] = value }, jira.writes.stage(issue, field, value), op)
+        return show({ $0[keyPath: field] = value }, jira.writes.stage(issue, field, value), saying: saying, op)
     }
 
     /// As `set`, for one comment, link, file or work log, by its id.
     @discardableResult
     private func change<E: Identifiable>(
-        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true,
+        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true, saying: Speech = .save,
         _ edit: @escaping (inout [E]) -> Void, _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard live, let issue = store.issue, let jira else { return Task { false } }
         let (apply, finish) = jira.writes.stage(issue, list, id, edit)
-        return show(apply, finish, ordered: ordered, op)
+        return show(apply, finish, ordered: ordered, saying: saying, op)
     }
 
     /// Takes one out at once; Jira's refusal puts it back.
@@ -2470,6 +2476,7 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Shows a staged edit on every copy of the issue at once, and takes it back where Jira refuses it.
     private func show(
         _ patch: @escaping IssueWrites.Patch, _ finish: @escaping (Bool) -> IssueWrites.Patch?, ordered: Bool = true,
+        saying: Speech = .save,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         if var issue = store.issue {
@@ -2478,7 +2485,7 @@ private struct IssuePage: View, @MainActor Equatable {
         }
         session.announce([target], change: patch)
         return run(
-            ordered: ordered,
+            ordered: ordered, saying: saying,
             finish: { ok in
                 guard let rollback = finish(ok) else { return }
                 if store.displayed == target, var issue = store.issue {
@@ -2493,7 +2500,7 @@ private struct IssuePage: View, @MainActor Equatable {
         guard let t = store.transitions.first(where: { $0.id == id }), let old = store.issue?.fields.status else {
             return
         }
-        optimistic(\.status, t.to) {
+        set(\.fields.status, t.to, saying: .transition(t.to.name)) {
             try await $0.transition(key, to: id)
             await Bin.shared.put(.status(old), account: $0.account, key: key)
         }
@@ -2614,6 +2621,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 state.writes.committed(key, id: issue.id)
                 _ = finish(true)
                 session.touched(key)
+                Speech.save.confirmed(key)
             } catch {
                 if let undo = finish(false) { session.announce([old], change: undo) }
                 guard !state.account.cacheAccess.isRemoved else { return }
@@ -3421,7 +3429,7 @@ private struct DelayedSpinner: View {
     var size: ControlSize = .small
     @State private var shown = false
     var body: some View {
-        ProgressView().controlSize(size).opacity(shown ? 1 : 0)
+        ProgressView().controlSize(size).opacity(shown ? 1 : 0).accessibilityHidden(!shown)
             .task {
                 try? await Task.sleep(for: .milliseconds(300))
                 withAnimation(.easeOut(duration: 0.15)) { shown = true }

@@ -168,8 +168,15 @@ final class Bin {
             }
             // Sign-out may have removed the item or narrowed a shared preset before this task ran.
             guard let current = items.first(where: { $0.id == item.id }) else { return }
-            do { try await send(current, session: session) } catch {
-                OutgoingWrites.shared.refused([item.key], owner: owner)
+            do {
+                try await send(current, session: session)
+                if case .status(let status) = current.kind {
+                    Speech.transition(status.name).confirmed(item.key)
+                } else {
+                    Speech.save.confirmed(item.key)
+                }
+            } catch {
+                OutgoingWrites.shared.refused([item.key], error, owner: owner)
                 throw error
             }
         }
@@ -322,6 +329,7 @@ struct BinView: View {
                 List(bin.shown) { item in
                     HStack(spacing: 10) {
                         Image(systemName: item.symbol).foregroundStyle(.secondary).frame(width: 20)
+                            .accessibilityHidden(true)  // the title beside it says what the item is
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.callout.weight(.semibold))
                             Text(item.detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)

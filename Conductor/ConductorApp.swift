@@ -344,6 +344,7 @@ struct RootView: View {
                             // Where the issue page's Refresh sits, so it stays put as an issue is picked or let go.
                             ToolbarItem {
                                 Button {
+                                    session.refreshesAsked += 1
                                     session.listTick += 1
                                 } label: {
                                     Label("Refresh", systemImage: "arrow.clockwise")

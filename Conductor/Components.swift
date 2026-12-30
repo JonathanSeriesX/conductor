@@ -459,7 +459,7 @@ struct GlassCard<Content: View>: View {
     private func heading(_ title: LocalizedStringKey, inline: Bool, fold: @escaping () -> Void) -> some View {
         HStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(title).font(.headline).foregroundStyle(.secondary).fixedSize()
+                Text(title).font(.headline).foregroundStyle(.secondary).fixedSize().accessibilityAddTraits(.isHeader)
                 if inline, let hint { Text(hint).keyHint(.subheadline).accessibilityLabel(standaloneHint(hint)) }
                 if let detail { Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary) }
                 if inline { order }
@@ -630,6 +630,12 @@ func issues(_ n: Int, more: Bool = false) -> String {
     more ? String(localized: "\(n)+ issues") : String(localized: "\(n) issues")
 }
 
+/// A text field that VoiceOver names: outside a form, macOS shows a field's title as its placeholder only, which
+/// goes with the first character typed.
+@MainActor func namedField(_ title: LocalizedStringKey, text: Binding<String>, axis: Axis = .horizontal) -> some View {
+    TextField(title, text: text, axis: axis).accessibilityLabel(title)
+}
+
 /// A small-caps caption over a value: the issue page's fields and the New Issue window's.
 @MainActor func field<V: View>(_ name: LocalizedStringKey, hint: String? = nil, @ViewBuilder _ value: () -> V)
     -> some View
@@ -640,6 +646,7 @@ func issues(_ n: Int, more: Bool = false) -> String {
 /// The same under a name that is not the app's to translate.
 @MainActor func field<V: View>(_ name: Text, hint: String? = nil, @ViewBuilder _ value: () -> V) -> some View {
     let caption = name.textCase(.uppercase).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        .accessibilityHidden(true)  // each value says its field's name instead: one stop, not two
     return VStack(alignment: .leading, spacing: 4) {
         // "ASSIGNEE • A to assign to…" on one line where it fits; in a narrow column the hint takes a line of its own
         // rather than breaking mid-phrase.
@@ -655,7 +662,10 @@ func issues(_ n: Int, more: Bool = false) -> String {
                 }
             }
         }
-        value()
+        value().accessibilityLabel { value in
+            name
+            value
+        }
     }
 }
 
@@ -1217,6 +1227,7 @@ struct PageKeys: NSViewRepresentable {
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = true
         spinner.isHidden = true
+        spinner.setAccessibilityElement(false)  // the pull is a pointer's; VoiceOver has Refresh, and its result spoken
         sv.addSubview(spinner)
         sv.contentView.postsBoundsChangedNotifications = true
         let watch = {

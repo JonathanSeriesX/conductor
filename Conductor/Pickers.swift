@@ -172,7 +172,7 @@ struct LabelsEditor: View {
             Text("Labels").font(.headline)
             if labels.isEmpty { Text("No labels").foregroundStyle(.tertiary).font(.callout) }
             Wrap { ForEach(labels, id: \.self) { l in Chip(text: l) { labels.removeAll { $0 == l } } } }
-            TextField("New label · ↩ to add · ⌘↩ to save", text: $draft).textFieldStyle(.roundedBorder)
+            namedField("New label · ↩ to add · ⌘↩ to save", text: $draft).textFieldStyle(.roundedBorder)
                 .onSubmit(add).focused($focused)
                 .onKeyPress(.downArrow) { highlighted.step(1, count: matches.count) }
                 .onKeyPress(.upArrow) { highlighted.step(-1, count: matches.count) }
@@ -180,6 +180,9 @@ struct LabelsEditor: View {
                 .onChange(of: draft) {
                     highlighted = nil
                     if draft.contains(",") { add() }
+                }
+                .onChange(of: highlighted) {
+                    if let h = highlighted, matches.indices.contains(h) { Speech.post(matches[h]) }
                 }
             ForEach(Array(matches.enumerated()), id: \.element) { i, m in
                 Button {
@@ -268,7 +271,7 @@ struct WatchersView<Toggle: View>: View {
             if let users {
                 ForEach(users) { u in
                     HStack(spacing: 6) {
-                        Avatar(user: u, size: 20)
+                        Avatar(user: u, size: 20).accessibilityHidden(true)
                         Text(u.displayName)
                     }
                 }
@@ -322,7 +325,7 @@ struct ParentPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
-            TextField("Key or search", text: searchText).textFieldStyle(.roundedBorder).focused($focused)
+            namedField("Key or search", text: searchText).textFieldStyle(.roundedBorder).focused($focused)
                 // ↩ takes the typed key when the search found it, else the first result; an ineligible key stays put.
                 .onSubmit {
                     let k = query.trimmingCharacters(in: .whitespaces).uppercased()
@@ -404,7 +407,8 @@ struct LinkIssueView: View {
             Picker("This issue", selection: $relation) {
                 ForEach(relations, id: \.id) { Text($0.label).tag($0.id) }
             }
-            TextField("Search issues by key or text", text: searchText)
+            .accessibilityLabel("This issue")
+            namedField("Search issues by key or text", text: searchText)
                 .textFieldStyle(.roundedBorder).focused($linkFocused)
                 .onSubmit {
                     if picked == nil { picked = results.first }
@@ -457,7 +461,9 @@ struct LinkIssueView: View {
     private func step(_ by: Int) -> KeyPress.Result {
         guard !results.isEmpty else { return .ignored }
         let i = picked.flatMap(results.firstIndex) ?? -1
-        picked = results[max(0, min(results.count - 1, i + by))]
+        let row = results[max(0, min(results.count - 1, i + by))]
+        picked = row
+        Speech.post([row.key, row.summaryText].compactMap { $0 }.joined(separator: ", "))
         return .handled
     }
 
@@ -486,9 +492,9 @@ struct LogWorkView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Log Work").font(.headline)
-            TextField("Time spent, e.g. 1h 30m", text: $duration).textFieldStyle(.roundedBorder).onSubmit(log)
-            DatePicker("Started", selection: $started)
-            TextField("Comment (optional)", text: $comment).textFieldStyle(.roundedBorder).onSubmit(log)
+            namedField("Time spent, e.g. 1h 30m", text: $duration).textFieldStyle(.roundedBorder).onSubmit(log)
+            DatePicker("Started", selection: $started).accessibilityLabel("Started")
+            namedField("Comment (optional)", text: $comment).textFieldStyle(.roundedBorder).onSubmit(log)
             HStack {
                 if !duration.isEmpty, seconds == nil { Text("Use w, d, h, m").font(.caption).foregroundStyle(.red) }
                 Spacer()

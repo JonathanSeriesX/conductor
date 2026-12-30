@@ -135,7 +135,7 @@ struct HistoryView: View {
                 List(groups.filter { $0.items.contains { !$0.isNoise } }) { g in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Avatar(user: g.author, size: 18)
+                            Avatar(user: g.author, size: 18).accessibilityHidden(true)
                             Text(g.author?.displayName ?? String(localized: "Jira")).font(.callout.weight(.semibold))
                             Spacer()
                             Text(relativeTime(g.created)).font(.caption)

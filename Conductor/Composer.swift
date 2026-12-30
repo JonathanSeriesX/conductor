@@ -339,7 +339,7 @@ struct Composer: View {
                     accept(u)
                 } label: {
                     HStack(spacing: 8) {
-                        Avatar(user: u, size: 18)
+                        Avatar(user: u, size: 18).accessibilityHidden(true)
                         Text(u.displayName)
                         Spacer()
                     }
@@ -529,6 +529,7 @@ struct Composer: View {
                 Editor(binding: editorText, update: update(for: shown))
                     .equatable()
                     .focused(focus ?? $ownFocus)
+                    .accessibilityLabel(Text(placeholder))
             }
             .padding(6)
             .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
@@ -542,6 +543,7 @@ struct Composer: View {
                 if text.isEmpty {
                     Text(placeholder).foregroundStyle(.tertiary)
                         .padding(.horizontal, 11).padding(.vertical, 6).allowsHitTesting(false)
+                        .accessibilityHidden(true)  // the editor's name
                 }
             }
             .background(BoxView(typed: typed, edited: edited, rewrapped: rewrapped))
@@ -563,11 +565,9 @@ struct Composer: View {
                     let plain = e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
                     if !candidates.isEmpty, plain {
                         switch e.keyCode {
-                        case 125:
-                            highlighted = min(highlighted + 1, candidates.count - 1)
-                            return nil
-                        case 126:
-                            highlighted = max(highlighted - 1, 0)
+                        case 125, 126:
+                            highlighted = max(0, min(highlighted + (e.keyCode == 125 ? 1 : -1), candidates.count - 1))
+                            Speech.post(candidates[highlighted].displayName)
                             return nil
                         case 36, 48:
                             accept(candidates[highlighted])
@@ -818,7 +818,7 @@ struct PeoplePicker: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            TextField("Search people", text: $query).textFieldStyle(.roundedBorder)
+            namedField("Search people", text: $query).textFieldStyle(.roundedBorder)
                 .onKeyPress(.downArrow) { highlighted.step(1, count: picks.count) }
                 .onKeyPress(.upArrow) { highlighted.step(-1, count: picks.count) }
                 .onSubmit {
@@ -853,7 +853,7 @@ struct PeoplePicker: View {
                             row(lead + i) {
                                 onPick(u)
                             } label: {
-                                Avatar(user: u, size: 20)
+                                Avatar(user: u, size: 20).accessibilityHidden(true)
                                 Text(u.displayName)
                                 Spacer()
                                 if u.accountId == current?.accountId {
@@ -866,7 +866,10 @@ struct PeoplePicker: View {
                 // By the pick's own id, the one ForEach gives its row: an index as each row's id kept the lazy stack
                 // drawing the rows from before a search, whatever Jira answered (CON-311).
                 .onChange(of: highlighted) {
-                    if let h = highlighted, picks.indices.contains(h) { proxy.scrollTo(picks[h]?.id ?? "") }
+                    guard let h = highlighted, picks.indices.contains(h) else { return }
+                    proxy.scrollTo(picks[h]?.id ?? "")
+                    // The highlight is not keyboard focus, which stays in the field: VoiceOver is told the row.
+                    Speech.post(picks[h]?.displayName ?? String(localized: "Unassigned"))
                 }
             }
             // The list's height follows its rows, since a popover sizes itself to its content and a scroll view has

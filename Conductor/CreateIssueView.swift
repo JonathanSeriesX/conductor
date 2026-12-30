@@ -274,10 +274,20 @@ struct CreateIssueView: View {
             : m.error
     }
 
-    private func formField<Value: View>(_ name: LocalizedStringKey, @ViewBuilder _ value: () -> Value) -> some View {
+    /// `spoken`: the value is one control, which VoiceOver then reads with the field's name ("Assignee, Unassigned").
+    private func formField<Value: View>(
+        _ name: LocalizedStringKey, spoken: Bool = false, @ViewBuilder _ value: () -> Value
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            value()
+            Text(name).font(.caption.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(spoken)
+            if spoken {
+                value().accessibilityLabel { value in
+                    Text(name)
+                    value
+                }
+            } else {
+                value()
+            }
         }
     }
 
@@ -324,7 +334,7 @@ struct CreateIssueView: View {
                     }
             }
 
-            TextField("Summary", text: $m.summary, axis: .vertical)
+            namedField("Summary", text: $m.summary, axis: .vertical)
                 .font(.title3)
                 .textFieldStyle(.plain)
                 .focused($summaryFocused)
@@ -365,12 +375,12 @@ struct CreateIssueView: View {
 
             HStack(alignment: .top, spacing: 18) {
                 if m.has("assignee") {
-                    formField("Assignee") {
+                    formField("Assignee", spoken: true) {
                         Button {
                             showAssign = true
                         } label: {
                             HStack(spacing: 6) {
-                                Avatar(user: m.assignee, size: 18)
+                                Avatar(user: m.assignee, size: 18).accessibilityHidden(true)
                                 Text(m.assignee?.displayName ?? String(localized: "Unassigned")).foregroundStyle(
                                     m.assignee == nil ? .secondary : .primary)
                             }
@@ -400,7 +410,7 @@ struct CreateIssueView: View {
                     }
                 }
                 if m.has("parent") || m.parentRequired {
-                    formField(m.parentRequired ? "Parent (required)" : "Parent / Epic") {
+                    formField(m.parentRequired ? "Parent (required)" : "Parent / Epic", spoken: true) {
                         Button {
                             showParent = true
                         } label: {
@@ -423,7 +433,7 @@ struct CreateIssueView: View {
                 formField("Labels") {
                     Wrap {
                         ForEach(m.labels, id: \.self) { l in Chip(text: l) { m.labels.removeAll { $0 == l } } }
-                        TextField("Add label", text: $labelDraft)
+                        namedField("Add label", text: $labelDraft)
                             .textFieldStyle(.plain).font(.caption).frame(width: 110)
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(.quaternary.opacity(0.3), in: .capsule)
@@ -617,8 +627,9 @@ struct CreateIssueView: View {
                 Drafts.shared.removeCreate(request.id)
                 dismiss()
                 IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
+                Speech.post(String(localized: "Created \(created.key)"))
             } catch {
-                OutgoingWrites.shared.refused([String(localized: "New Issue")], owner: c.account.writeOwner)
+                OutgoingWrites.shared.refused([String(localized: "New Issue")], error, owner: c.account.writeOwner)
                 m.error = error.localizedDescription
             }
         }

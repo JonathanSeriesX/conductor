@@ -52,7 +52,9 @@ extension Account {
         return task
     }
 
-    func refused(_ names: [String], owner: Account.WriteOwner?) {
+    /// Every refusal comes through here, so here VoiceOver hears of it.
+    func refused(_ names: [String], _ error: any Error, owner: Account.WriteOwner?) {
+        Speech.failed(names.joined(separator: ", "), error)
         if quitting { refusals.append(Write(names: names, owner: owner)) }
     }
 

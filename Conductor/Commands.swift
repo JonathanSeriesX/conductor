@@ -215,7 +215,11 @@ struct AppCommands: Commands {
             // No Recently Viewed: issueHistory() is one account's, so All Accounts has no such list.
             Button("Watching") { go(.watching) }.keyboardShortcut("3")
             Divider()
-            Button("Refresh") { session.reloadTick += 1 }.keyboardShortcut("r")
+            Button("Refresh") {
+                session.refreshesAsked += 1
+                session.reloadTick += 1
+            }
+            .keyboardShortcut("r")
             Button("Refresh Projects") { Task { await session.refreshAll() } }
         }
         CommandGroup(before: .windowList) {

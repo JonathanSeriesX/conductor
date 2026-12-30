@@ -279,10 +279,12 @@ final class BoardStore {
             return
         }
         if current() {
+            let before = (cardsBoard, cardsSprint) == (id, sprintID) ? issues : nil
             let fresh = state?.writes.reconcile(all, since: versions, current: issues) ?? all
             // ponytail: ten seconds for Jira's board index to follow a rank (0.7 s measured); what a colleague ranks
             // within them shows with the next load.
             issues = ranking > 0 || ranked > asked - 10 ? Self.order(fresh, as: issues.map(\.key)) : fresh
+            if let before, before != issues { Speech.refreshed(issues.count) }
             (cardsBoard, cardsSprint) = (id, sprintID)
             saveSnapshot()
             if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
@@ -391,8 +393,9 @@ final class BoardStore {
                     confirmed = try await transfer(confirmed)
                     state.writes.committed(key, id: issue.id)
                     landed[key] = confirmed
+                    Speech.transition(confirmed.name).confirmed(key)
                 } catch {
-                    OutgoingWrites.shared.refused([key], owner: state.account.writeOwner)
+                    OutgoingWrites.shared.refused([key], error, owner: state.account.writeOwner)
                     if !error.isCancelled { self.error = error.localizedDescription }
                 }
             }
@@ -431,9 +434,10 @@ final class BoardStore {
                 }
                 try await state.client.rank(key, before: before, other)
                 ranked = .now
+                Speech.save.confirmed(key)
             } catch {
                 issues = Self.order(issues, as: old)
-                OutgoingWrites.shared.refused([key], owner: state.account.writeOwner)
+                OutgoingWrites.shared.refused([key], error, owner: state.account.writeOwner)
                 if !error.isCancelled { self.error = error.localizedDescription }
             }
             ranking -= 1
@@ -736,6 +740,7 @@ struct BoardView: View {
                             Text(f.name).modifier(FilterChipStyle(active: on))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
                         .help(f.jql)
                     }
                 }
@@ -780,7 +785,7 @@ struct BoardView: View {
         guard let state else { return }
         _ = state.writes.enqueue(keys) {
             do { try await op() } catch {
-                OutgoingWrites.shared.refused(keys, owner: state.account.writeOwner)
+                OutgoingWrites.shared.refused(keys, error, owner: state.account.writeOwner)
                 store.error = error.localizedDescription
             }
             for key in keys {
@@ -854,7 +859,9 @@ struct BoardColumnHeader: View {
         let over = column.max.map { count > $0 } ?? false
         HStack {
             Text(column.name).font(.headline)
+                .accessibilityAddTraits(.isHeader).accessibilityValue(Text(verbatim: issues(count)))
             Text(column.max.map { "\(count) / \($0)" } ?? "\(count)")
+                .accessibilityHidden(column.max == nil)  // the heading says the count; a limit is news of its own
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(over ? Color.white : .secondary)
                 .padding(.horizontal, 6).padding(.vertical, 1)
@@ -966,6 +973,15 @@ struct BoardColumn: View {
                     }
                 }
             }
+            // One stop for VoiceOver, where the card was six: its press opens the issue, its menu moves it (Change
+            // Status).
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: issue.spokenLabel()))
+            .accessibilityAddTraits(selection.contains(issue.key) ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction {
+                if let jira { IssueWindows.open(IssueTarget(accountID: jira.id, key: issue.key)) }
+            }
+            .accessibilityActions { Button("Copy Key") { copyToPasteboard(issue.key) } }
             .draggable(issue.key)
             .onTapGesture { select(issue.key) }
             .contextMenu {

@@ -229,7 +229,7 @@ struct LoginView: View {
             TextField(
                 "Site", text: $site,
                 prompt: serverHint ? Text(verbatim: "jira.example.com") : Text("yourteam.atlassian.net")
-            ).focused($editingSite).disabled(
+            ).accessibilityLabel("Site").focused($editingSite).disabled(
                 updating?.oauth != nil)
             // A personal access token names its user itself, so a Server site has no username field. While the
             // site is typed it stays, greyed, or "acme." (a Server until ".atlassian.net") would make it blink.
@@ -239,12 +239,14 @@ struct LoginView: View {
                     server ? "Username" : "Email", text: server ? .constant("") : $email,
                     prompt: server ? Text("Taken from the token") : Text(verbatim: "you@company.com")
                 )
+                .accessibilityLabel(server ? "Username" : "Email")
                 .disabled(server || (updating != nil && updating?.oauth == nil))
             }
             SecureField(
                 server ? "Personal access token" : "API token", text: $token,
                 prompt: Text(server ? "Personal access token" : "API token")
             )
+            .accessibilityLabel(server ? "Personal access token" : "API token")
             // With a nil content type, macOS still offers saved passwords for this form.
             .textContentType(.oneTimeCode)
             .focused($editingToken)

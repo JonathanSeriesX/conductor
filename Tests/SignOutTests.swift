@@ -421,8 +421,8 @@ import XCTest
                 let immediate = OutgoingWrites(defaults: defaults).takeUnsent() ?? ""
                 XCTAssertTrue(immediate.contains("QA-14, QA-16"), immediate)
                 XCTAssertFalse(immediate.contains("QA-15"))
-                writes.refused(["QA-15"], owner: a.writeOwner)
-                writes.refused(["QA-14", "QA-16"], owner: b.writeOwner)
+                writes.refused(["QA-15"], CancellationError(), owner: a.writeOwner)
+                writes.refused(["QA-14", "QA-16"], CancellationError(), owner: b.writeOwner)
                 writes.end(first)
                 writes.end(second)
             }
@@ -448,8 +448,8 @@ import XCTest
             let warning = writes.takeUnsent() ?? ""
             XCTAssertTrue(warning.contains("QA-15"))
             XCTAssertFalse(warning.contains("QA-14"))
-            writes.refused(["QA-14"], owner: user.writeOwner)
-            writes.refused(["QA-15"], owner: other.writeOwner)
+            writes.refused(["QA-14"], CancellationError(), owner: user.writeOwner)
+            writes.refused(["QA-15"], CancellationError(), owner: other.writeOwner)
             writes.end(first)
             writes.end(second)
         }
