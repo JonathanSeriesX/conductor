@@ -735,7 +735,7 @@ struct SidebarView: View {
             // The starred ones sit above already; a second row for the same list would light up with the first.
             ForEach(st.projects.filter { !st.starred.contains($0.key) }) { projectRow($0, st) }
         } label: {
-            tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color)
+            tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color, iconScale: 0.85)
         }
     }
 
@@ -772,11 +772,11 @@ struct SidebarView: View {
     /// A sidebar label whose icon carries the account colour; unified entries take the accent. Every icon goes grey
     /// with the window, as the system's own do. The colour is set here for every icon: one left to the system's
     /// sidebar tint went missing for a few frames while a reopened window became key.
-    private func tinted(_ title: String, symbol: String, color: Color?) -> some View {
+    private func tinted(_ title: String, symbol: String, color: Color?, iconScale: CGFloat = 1) -> some View {
         Label {
             Text(title)
         } icon: {
-            SidebarIcon(symbol: symbol, color: color ?? .accentColor)
+            SidebarIcon(symbol: symbol, color: color ?? .accentColor).scaleEffect(iconScale)
         }
     }
 
