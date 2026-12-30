@@ -200,14 +200,34 @@ final class ScrollTests: XCTestCase {
         try arrow(124, NSRightArrowFunctionKey)
         checkVisible()
 
-        var unsaved = filters
-        unsaved.reporter = .me
-        session.navigationRequest = unsaved
+        // A named list narrowed to two sites gets a temporary row, even though its title is unchanged.
+        let all = Smart.reported.filters(account: nil)
+        session.navigationRequest = all
+        settle()
+        checkVisible()
+        let reported = sidebar.selectedRow
+        var subset = all
+        subset.accounts = [state.id, session.states[0].id]
+        session.navigationRequest = subset
         settle()
         checkVisible()
         try arrow(123, NSLeftArrowFunctionKey)
         XCTAssertTrue(window.firstResponder === sidebar)
         checkVisible()
+        XCTAssertEqual(sidebar.selectedRow, 0)
+        XCTAssertEqual(session.navigationRequest, subset)
+        try arrow(124, NSRightArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, subset)
+        session.navigationRequest = all
+        settle()
+        XCTAssertEqual(sidebar.selectedRow, reported)
+        checkVisible()
+
+        var unsaved = filters
+        unsaved.reporter = .me
+        session.navigationRequest = unsaved
+        settle()
+        try arrow(123, NSLeftArrowFunctionKey)
         XCTAssertEqual(sidebar.selectedRow, 0)
         XCTAssertEqual(session.navigationRequest, unsaved)
         try arrow(125, NSDownArrowFunctionKey)

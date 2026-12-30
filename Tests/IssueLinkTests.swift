@@ -148,6 +148,23 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(session.windowOpened?.target, target)
     }
 
+    func testKeySearchUsesOnlySelectedAccounts() {
+        let first = account("first")
+        let second = account("second")
+        let third = account("third")
+        let session = Session(accounts: [])
+        attach(first, to: session)
+        attach(second, to: session, project: "OTHER")
+        attach(third, to: session)
+        var filters = ListFilters()
+        filters.text = " qa-14 "
+        XCTAssertNil(filters.targetForKey(in: session.states), "two sites have QA")
+        filters.accounts = [second.id, third.id]
+        XCTAssertEqual(filters.targetForKey(in: session.states), IssueTarget(accountID: third.id, key: "QA-14"))
+        filters.text = "UNKNOWN-1"
+        XCTAssertEqual(filters.targetForKey(in: session.states)?.accountID, second.id)
+    }
+
     func testBareLinkUsesSavedOrderWhenTwoSitesHaveItsProject() async throws {
         let first = account("first")
         let second = account("second")

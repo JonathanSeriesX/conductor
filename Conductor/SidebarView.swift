@@ -268,6 +268,17 @@ struct ListFilters: Hashable, Codable {
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isKey: Bool { query.range(of: #"^[A-Za-z][A-Za-z0-9_]+-\d+$"#, options: .regularExpression) != nil }
 
+    /// Return in a key search can only open a site included in the list. If several own the project,
+    /// leave the choice to the user. An uncatalogued project keeps the first included site as a fallback.
+    @MainActor func targetForKey(in states: [AccountState]) -> IssueTarget? {
+        let key = query.uppercased()
+        let project = key.prefix { $0 != "-" }
+        let sites = states.filter { includes($0.id) }
+        let owners = sites.filter { $0.projects.contains { $0.key == project } }
+        guard owners.count <= 1, let site = owners.first ?? sites.first else { return nil }
+        return IssueTarget(accountID: site.id, key: key)
+    }
+
     /// Jira refuses a search with no restriction at all ("unbounded"), so the list says so instead of asking.
     var isBounded: Bool { isRawJQL || isKey || !restrictions.isEmpty }
 
@@ -421,7 +432,10 @@ struct SidebarView: View {
         } else if session.states.count < 2 {
             return nil
         }
-        if let preset = session.preset(matching: filters) { return preset.filters }
+        // A subset can share an All Accounts title. Only a preset for the same sites owns the highlight.
+        if let preset = session.preset(matching: filters) {
+            return preset.filters.accounts == filters.accounts ? preset.filters : nil
+        }
         guard let state, let key = filters.project, state.projects.contains(where: { $0.key == key }),
             state.starred.contains(key) || projectsExpanded(state.id)
         else { return nil }
@@ -751,7 +765,7 @@ struct SidebarView: View {
     /// An entry deleted or hidden while on screen takes the list with it, to the project it was saved from, else to
     /// the first entry of its section: left alone, the list went on showing it with no row lit (CON-296).
     private func leave(_ p: Preset, by remove: () -> Void) {
-        let shown = session.preset(matching: filters)?.id == p.id
+        let shown = p.filters.accounts == filters.accounts && session.preset(matching: filters)?.id == p.id
         remove()
         guard shown else { return }
         var next = ListFilters()

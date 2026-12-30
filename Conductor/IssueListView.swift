@@ -1546,14 +1546,9 @@ struct IssueListView: View {
     /// decides, else the one account with that project; with several, no guess: the list shows a row per account
     /// and the keyboard goes to it, so ↓ picks one.
     private func openKey() {
-        let key = filters.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let project = key.prefix { $0 != "-" }
-        let owners = session.states.filter { filters.includes($0.id) }.filter {
-            $0.projects.contains { $0.key == project }
-        }
         searchFocused = false
-        if let st = filters.account.flatMap(session.state) ?? (owners.count > 1 ? nil : session.state(forKey: key)) {
-            selection = [IssueTarget(accountID: st.id, key: key)]
+        if let target = filters.targetForKey(in: session.states) {
+            selection = [target]
         } else {
             NSApp.keyWindow?.focusList()
         }
@@ -1708,7 +1703,7 @@ struct IssueListView: View {
         var projectRow = ListFilters()
         projectRow.account = filters.account
         projectRow.project = filters.project
-        // A few accounts picked on an All Accounts entry still light it up, but make a list of their own.
+        // A subset can inherit the title of an All Accounts entry and still be saved separately.
         return (preset.map { $0.filters.accounts != filters.accounts } ?? true)
             && filters != projectRow
     }
@@ -1803,34 +1798,37 @@ struct IssueListView: View {
         .environment(\.jira, filters.account.flatMap(session.state))
     }
 
+    /// Accounts decide which sites receive even a raw query or issue key. Keep the selector available
+    /// when every site is selected and when the query overrides the other filters.
+    private var accountChip: some View {
+        let states = session.states
+        let picked = states.filter { filters.includes($0.id) }
+        let title =
+            picked.count == states.count
+            ? String(localized: "All accounts")
+            : picked.count == 1
+                ? picked[0].title
+                : String(
+                    localized: "\(picked.count) accounts",
+                    comment: "Account filter chip: some of the signed-in accounts")
+        return FilterChip(id: "account", title: title, active: true, menus: chipMenus) {
+            let ids = Set(picked.map(\.id))
+            return [
+                ChipItem(String(localized: "All accounts"), selected: picked.count == states.count) {
+                    setAccounts(Set(states.map(\.id)))
+                }, .separator,
+            ]
+                + states.map { st in
+                    ChipItem(st.title, selected: ids.contains(st.id)) {
+                        let next = ids.symmetricDifference([st.id])
+                        if !next.isEmpty { setAccounts(next) }
+                    }
+                }
+        }
+    }
+
     private var chipList: [Chip] {
         var list: [Chip] = []
-        if session.states.count > 1 {
-            // Checkboxes: each account goes in or out of the list, never the last one; All accounts checks them all.
-            let picked = Set(session.states.map(\.id).filter(filters.includes))
-            list.append(
-                Chip(
-                    id: "account", name: String(localized: "Account"),
-                    title: picked.count == 1
-                        ? session.states.first { picked.contains($0.id) }?.title ?? ""
-                        : picked.count < session.states.count
-                            ? String(
-                                localized: "\(picked.count) accounts",
-                                comment: "Account filter chip: some of the signed-in accounts")
-                            : String(localized: "All accounts"),
-                    active: picked.count < session.states.count,
-                    items: [
-                        ChipItem(String(localized: "All accounts"), selected: false) {
-                            setAccounts(Set(session.states.map(\.id)))
-                        }, .separator,
-                    ]
-                        + session.states.map { st in
-                            ChipItem(st.title, selected: picked.contains(st.id)) {
-                                let ids = picked.symmetricDifference([st.id])
-                                if !ids.isEmpty { setAccounts(ids) }
-                            }
-                        }))
-        }
         if let st = filters.account.flatMap(session.state) {
             let projects = st.starredProjects + st.projects.filter { !st.starred.contains($0.key) }
             list.append(
@@ -1928,38 +1926,45 @@ struct IssueListView: View {
                 ] : [])
     }
 
-    /// Only the filters that are set get a chip; the rest wait under one Filter chip, so the column stays narrow.
+    /// After the account selector, show only active filters. The rest wait under Filter.
     private func chips(cleared: ListFilters) -> some View {
         let all = chipList
         let more = all.filter { !$0.active }
-        // A key or raw JQL ignores the chips: they go grey like an inactive window's, still legible.
         let muted = filters.isRawJQL || filters.isKey
         return HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(all.filter(\.active), id: \.id) { c in
-                        FilterChip(
-                            id: c.id, title: c.title, active: true, enabled: !muted, menus: chipMenus, items: c.items
-                        )
-                        .popover(isPresented: choosing(c.id), arrowEdge: .bottom) { personPicker }
-                    }
-                    if !more.isEmpty {
-                        FilterChip(
-                            id: "add", title: String(localized: "Filter"), symbol: "plus", active: false,
-                            menus: chipMenus,
-                            items: { more.map { ChipItem($0.name, children: $0.items()) } }
-                        )
-                        .help("Add a filter")
-                        .popover(isPresented: choosing("add"), arrowEdge: .bottom) { personPicker }
-                    }
-                    if filters != cleared {
-                        Button {
-                            filters = cleared
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    if session.states.count > 1 { accountChip }
+                    Group {
+                        ForEach(all.filter(\.active), id: \.id) { c in
+                            FilterChip(
+                                id: c.id, title: c.title, active: true, menus: chipMenus, items: c.items
+                            )
+                            .popover(isPresented: choosing(c.id), arrowEdge: .bottom) { personPicker }
                         }
-                        .buttonStyle(.plain).help("Clear filters")
+                        if !more.isEmpty {
+                            FilterChip(
+                                id: "add", title: String(localized: "Filter"), symbol: "plus", active: false,
+                                menus: chipMenus,
+                                items: { more.map { ChipItem($0.name, children: $0.items()) } }
+                            )
+                            .help("Add a filter")
+                            .popover(isPresented: choosing("add"), arrowEdge: .bottom) { personPicker }
+                        }
+                        if filters != cleared {
+                            Button {
+                                filters = cleared
+                            } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain).help("Clear filters")
+                        }
                     }
+                    .disabled(muted)
+                    .help(
+                        filters.isRawJQL
+                            ? "Filters don't apply to raw JQL"
+                            : filters.isKey ? "A key opens that issue whatever the filters" : "")
                 }
                 .padding(.horizontal, 10).padding(.top, 8 - toolbarGap).padding(.bottom, 8)
             }
@@ -1967,7 +1972,6 @@ struct IssueListView: View {
         }
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        .disabled(muted)
         // Inside one project of a site that hides its people, the ones the assignee picker keeps: the cached list at
         // once, the fresh one behind.
         .task(id: [filters.account?.uuidString, filters.project]) {
@@ -1983,9 +1987,6 @@ struct IssueListView: View {
             assignable = byName(now ?? [])
             if let list = await fresh.value, !Task.isCancelled { assignable = byName(list) }
         }
-        .help(
-            filters.isRawJQL
-                ? "Filters don't apply to raw JQL" : filters.isKey ? "A key opens that issue whatever the filters" : "")
     }
 
     // MARK: Search assist
@@ -2063,7 +2064,8 @@ struct IssueListView: View {
         // Issues the app has seen whose key or summary matches, newest first: picking one puts its key in the
         // field, and ↩ opens it. Raw JQL gets the field and value help below instead.
         if !filters.isRawJQL {
-            let (needle, peeks) = (q.trimmingCharacters(in: .whitespaces), session.states.map(\.peek))
+            let needle = q.trimmingCharacters(in: .whitespaces)
+            let peeks = session.states.filter { filters.includes($0.id) }.map(\.peek)
             // The next key cancels this scan as well as the suggestions that asked for it.
             async let scan = Self.newestKnown(matching: needle, in: peeks)
             let hits = await scan
@@ -2863,8 +2865,7 @@ struct FilterChip: View {
     let title: String
     var symbol: String?
     let active: Bool
-    /// False while a key or raw JQL search ignores the chips: set, but not lit.
-    var enabled = true
+    @Environment(\.isEnabled) private var enabled
     let menus: ChipMenuController
     let items: () -> [ChipItem]
 
@@ -2880,7 +2881,8 @@ struct FilterChip: View {
             .modifier(FilterChipStyle(active: active, enabled: enabled))
         }
         .buttonStyle(.plain)
-        .background(ChipAnchor(id: id, menus: menus, items: items))
+        // The menu controller can also open an adjacent chip on hover, bypassing its button.
+        .background { if enabled { ChipAnchor(id: id, menus: menus, items: items) } }
     }
 }
 
