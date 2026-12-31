@@ -1,10 +1,83 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import XCTest
 
 @testable import Conductor
 
+/// kept.atlassian.net: QA-1, in the list until `listed` is off, and read by key only once the test lets it.
+private final class KeptRowStub: StubProtocol {
+    struct Jira {
+        var listed = true
+        var (summary, labels) = ("old", ["first"])
+        var holds = false
+        var reply: Unchecked<() -> Void>?
+        var reads = 0
+    }
+    static let jira = Mutex(Jira())
+    static func release() {
+        let reply = jira.withLock { j in
+            defer { (j.reply, j.holds) = (nil, false) }
+            return j.reply
+        }
+        reply?.value()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "kept.atlassian.net" }
+
+    override func startLoading() {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let byKey = query.first { $0.name == "jql" }?.value?.hasPrefix("issuekey in") == true
+        let me = Unchecked(value: self)
+        let body = Self.jira.withLock { j -> String? in
+            let labels = j.labels.map { "\"\($0)\"" }.joined(separator: ",")
+            let row = issueJSON("QA-1", summary: j.summary, more: #","labels":[\#(labels)]"#)
+            let body = #"{"issues":[\#(byKey || j.listed ? row : "")],"isLast":true,"count":1}"#
+            if byKey { j.reads += 1 }
+            guard byKey, j.holds else { return body }
+            j.reply = Unchecked { me.value.answer(body) }
+            return nil
+        }
+        if let body { answer(body) }
+    }
+}
+
 final class ListPatchTests: XCTestCase {
+    /// CON-494: a row kept greyed is read again by key. The answer took back an edit made while it was on its way, and
+    /// no later reload brought the row, so the old value stayed.
+    @MainActor func testAGreyedRowKeepsAnEditMadeWhileItIsReadAgain() async throws {
+        URLProtocol.registerClass(KeptRowStub.self)
+        defer { URLProtocol.unregisterClass(KeptRowStub.self) }
+        for accepted in [false, true] {
+            KeptRowStub.jira.withLock { $0 = .init() }
+            let state = AccountState(
+                account: Account(site: URL(string: "https://kept.atlassian.net")!, email: "e", token: "t"))
+            let target = IssueTarget(accountID: state.id, key: "QA-1")
+            let store = IssueListStore()
+            let filters = ListFilters(account: state.id, text: "kept")
+            await store.load(filters, accounts: [state])
+            store.keep([target])
+            KeptRowStub.jira.withLock { ($0.listed, $0.holds, $0.labels) = (false, true, ["second"]) }
+            await store.load(filters, accounts: [state])
+            await waitFor { KeptRowStub.jira.withLock { $0.reply != nil } }
+
+            let issue = try XCTUnwrap(store.rows.first?.issue)
+            let finish = state.writes.stage(issue, \.fields.summary, "new")
+            store.patch([target]) { $0.fields.summary = "new" }
+            if accepted {
+                XCTAssertNil(finish(true))
+                state.writes.committed("QA-1", id: "1")
+                KeptRowStub.jira.withLock { $0.summary = "new" }
+            }
+            KeptRowStub.release()
+            // The rest of the row is Jira's.
+            await waitFor { store.rows.first?.issue.fields.labels == ["second"] }
+            XCTAssertEqual(store.rows.first?.issue.fields.summary, "new")
+            XCTAssertEqual(KeptRowStub.jira.withLock { $0.reads }, accepted ? 2 : 1)
+            if !accepted { XCTAssertNil(finish(true)) }
+        }
+    }
+
     @MainActor func testReopeningUsesAllCachedAccountsAndKeepsTheirPendingEditsSeparate() throws {
         func site(_ name: String) -> AccountState {
             AccountState(account: Account(site: URL(string: "https://\(name).atlassian.net")!, email: "e", token: "t"))

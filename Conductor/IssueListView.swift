@@ -1049,11 +1049,18 @@ final class IssueListStore {
         for group in Dictionary(grouping: rows.filter { ids.contains($0.id) }, by: \.state.id).values {
             let st = group[0].state
             let keys = group.map { "\"\($0.issue.key)\"" }.joined(separator: ",")
+            let versions = st.writes.versions
             guard let page = try? await Self.fetch(jql: "issuekey in (\(keys))", state: st, cache: false) else {
                 continue
             }
-            let fresh = Dictionary(page.issues.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+            // Keep a write made during the request, as `fetchPage` does.
+            let current = rows.filter { $0.state === st && ids.contains($0.id) }.map(\.issue)
+            let issues = st.writes.reconcile(page.issues, since: versions, current: current)
+            let fresh = Dictionary(issues.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
             edit({ $0.state === st && ids.contains($0.id) && fresh[$0.issue.key] != nil }, { $0 = fresh[$0.key]! })
+            // One accepted meanwhile kept its row as it was, and no reload brings the row again: ask once more.
+            let written = group.filter { versions[$0.issue.key] != st.writes.versions[$0.issue.key] }
+            if !written.isEmpty { await refetch(Set(written.map(\.id))) }
         }
     }
 
@@ -1180,7 +1187,7 @@ final class IssueListStore {
                     do {
                         try await fetchPage(id, gen: gen, size: page.state.client.largestPage)
                     } catch {
-                        if gen == generation { self.error = error.localizedDescription }
+                        if gen == generation { fail(error, cacheable: true) }
                     }
                 }
             }

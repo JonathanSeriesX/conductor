@@ -11,6 +11,8 @@ final class PagingStub: StubProtocol {
     static let asked = Mutex<[String]>([])
     /// The `fields` each request named, by the path's last component.
     static let fieldsAsked = Mutex<[String: String]>([:])
+    /// What every request fails with, once set.
+    static let failure = Mutex<URLError.Code?>(nil)
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "paging.atlassian.net" }
 
@@ -29,6 +31,10 @@ final class PagingStub: StubProtocol {
     }
 
     override func startLoading() {
+        if let code = Self.failure.withLock({ $0 }) {
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
         let url = request.url!
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let start = query.first { $0.name == "startAt" }?.value.flatMap(Int.init) ?? 0
@@ -489,6 +495,30 @@ final class PagingTests: XCTestCase {
             XCTAssertEqual(store.rows.count, 5076)
             XCTAssertFalse(store.hasMore)
         }
+    }
+
+    /// CON-494: offline past the prefetch limit, each scroll near the end raised an alert. Any other failure still says so.
+    @MainActor func testLoadingMoreOfflineSaysNothing() async {
+        defer { PagingStub.failure.withLock { $0 = nil } }
+        let state = AccountState(account: client.account)
+        let store = IssueListStore()
+        var filters = ListFilters()
+        filters.text = "project = LONGLIST"
+        await store.load(filters, accounts: [state])
+        XCTAssertEqual(store.rows.count, 5000)
+        for code in [URLError.Code.notConnectedToInternet, .cancelled] {
+            PagingStub.failure.withLock { $0 = code }
+            await store.loadMore()?.value
+            XCTAssertNil(store.error)
+            XCTAssertEqual(store.rows.count, 5000)
+            XCTAssertFalse(store.isLoading)
+        }
+        PagingStub.failure.withLock { $0 = .badServerResponse }
+        await store.loadMore()?.value
+        XCTAssertNotNil(store.error)
+        PagingStub.failure.withLock { $0 = nil }
+        await store.loadMore()?.value
+        XCTAssertEqual(store.rows.count, 5076)
     }
 
     /// The first comment page goes out beside the issue; the pages after it are asked for once each, and the thread
