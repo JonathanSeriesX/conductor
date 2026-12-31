@@ -326,11 +326,7 @@ struct ParentPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
             namedField("Key or search", text: searchText).textFieldStyle(.roundedBorder).focused($focused)
-                // ↩ takes the typed key when the search found it, else the first result; an ineligible key stays put.
-                .onSubmit {
-                    let k = query.trimmingCharacters(in: .whitespaces).uppercased()
-                    if let r = results.first(where: { $0.key == k }) ?? results.first { onSave(r.key) }
-                }
+                .onSubmit(save)
             List(results) { r in
                 Button {
                     if results.contains(r) { onSave(r.key) }
@@ -347,7 +343,7 @@ struct ParentPicker: View {
             HStack {
                 if current != nil { Button("Clear") { onSave(nil) }.glassButton() }
                 Spacer()
-                Button(verb) { if let r = results.first { onSave(r.key) } }.glassButton(prominent: true)
+                Button(verb, action: save).glassButton(prominent: true)
                     .disabled(results.isEmpty)
             }
         }
@@ -369,6 +365,12 @@ struct ParentPicker: View {
             guard !Task.isCancelled, query == requested else { return }
             results = found.filter { $0.key != key }
         }
+    }
+
+    /// ↩ and the button take the typed key when the search found it, else the first result; an ineligible key stays put.
+    private func save() {
+        let k = query.trimmingCharacters(in: .whitespaces).uppercased()
+        if let r = results.first(where: { $0.key == k }) ?? results.first { onSave(r.key) }
     }
 }
 

@@ -69,8 +69,11 @@ private struct GeneralSettings: View {
                         Task {
                             // First, or the new copy starts beside this one's wait and names writes about to land.
                             await OutgoingWrites.shared.landed(within: .seconds(5))
-                            _ = try? await NSWorkspace.shared.openApplication(
-                                at: Bundle.main.bundleURL, configuration: config)
+                            // With no new copy, quitting this one would leave none running.
+                            guard
+                                (try? await NSWorkspace.shared.openApplication(
+                                    at: Bundle.main.bundleURL, configuration: config)) != nil
+                            else { return }
                             // Not from inside the main queue's own block: see `OutgoingWrites.mayQuit`.
                             RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
                         }

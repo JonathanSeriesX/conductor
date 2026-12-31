@@ -1,7 +1,64 @@
-import AppKit
+import SwiftUI
+import Synchronization
 import XCTest
 
 @testable import Conductor
+
+/// picker.atlassian.net: a search for QA-1 finds QA-10 first, a sign-in never gets its answer.
+private final class PickerStub: StubProtocol {
+    static let signingIn = Mutex(false)
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "picker.atlassian.net" }
+    override func startLoading() {
+        switch request.url!.lastPathComponent {
+        case "picker": answer(#"{"sections":[{"issues":[{"key":"QA-10"},{"key":"QA-1"}]}]}"#)
+        case "myself": Self.signingIn.withLock { $0 = true }
+        default: answer("{}", status: 403)
+        }
+    }
+}
+
+/// SwiftUI tells what its views are to VoiceOver only while an assistive app is about, which sets this attribute. Its
+/// selector, declared here because AppKit's own is deprecated.
+@objc private protocol Assisted {
+    @objc(accessibilitySetValue:forAttribute:) func assist(_ on: NSNumber, _ attribute: String)
+}
+
+/// A view in a window of its own, off the screen, as VoiceOver finds it.
+@MainActor private final class SpokenWindow {
+    private let window: NSWindow
+
+    init(_ view: some View) {
+        window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.isReleasedWhenClosed = false
+        window.layoutIfNeeded()
+        assist(true)
+    }
+
+    func close() {
+        assist(false)
+        window.close()
+    }
+
+    private func assist(_ on: Bool) { (NSApp as AnyObject).assist?(on as NSNumber, "AXEnhancedUserInterface") }
+
+    private var views: [NSView] {
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        return all(window.contentView!)
+    }
+
+    func element(_ name: String) -> AnyObject? {
+        views.flatMap { $0.accessibilityChildren() ?? [] }.map { $0 as AnyObject }
+            .first { $0.accessibilityLabel?() == name }
+    }
+
+    /// Types into the window's last text field.
+    func type(_ text: String) throws {
+        let field = try XCTUnwrap(views.compactMap { $0 as? NSTextField }.last { $0.isEditable })
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+    }
+}
 
 @MainActor final class AccessibilityTests: XCTestCase {
     private var said: [String] = []
@@ -10,10 +67,12 @@ import XCTest
     override func setUp() async throws {
         sink = Speech.sink
         Speech.sink = { [unowned self] in said.append($0) }
+        URLProtocol.registerClass(PickerStub.self)
     }
 
     override func tearDown() async throws {
         if let sink { Speech.sink = sink }
+        URLProtocol.unregisterClass(PickerStub.self)
     }
 
     private struct Refusal: LocalizedError {
@@ -94,5 +153,33 @@ import XCTest
         writes.refused(["QA-15"], CancellationError(), owner: nil)
         writes.refused(["QA-16"], URLError(.cancelled), owner: nil)
         XCTAssertEqual(said, ["QA-14 — Field 'priority' cannot be set."])
+    }
+
+    // MARK: The parent picker and the sign-in card (CON-497)
+
+    private let picker = AccountState(
+        account: Account(site: URL(string: "https://picker.atlassian.net")!, email: "e@x.com", token: "t"))
+
+    /// Jira may list QA-10 before QA-1: Set takes the key typed, as ↩ does.
+    func testTheParentPickersButtonTakesTheTypedKey() async throws {
+        var saved: [String?] = []
+        let parent = SpokenWindow(
+            ParentPicker(current: nil, jql: "project = QA") { saved.append($0) }.environment(\.jira, picker))
+        defer { parent.close() }
+        try parent.type("QA-1")
+        await waitFor { parent.element("Set")?.isAccessibilityEnabled?() == true }
+        XCTAssertEqual(parent.element("Set")?.accessibilityPerformPress?(), true)
+        XCTAssertEqual(saved, ["QA-1"])
+    }
+
+    func testTheSignInButtonKeepsItsNameWhileBusy() async throws {
+        let card = SpokenWindow(
+            LoginView(isSheet: true, updating: picker.account).environment(Session(accounts: [])))
+        defer { card.close() }
+        try card.type("token")
+        await waitFor { card.element("Update")?.isAccessibilityEnabled?() == true }
+        XCTAssertEqual(card.element("Update")?.accessibilityPerformPress?(), true)
+        await waitFor { PickerStub.signingIn.withLock { $0 } }
+        await waitFor("the busy button has no name") { card.element("Update")?.isAccessibilityEnabled?() == false }
     }
 }

@@ -257,6 +257,7 @@ struct LoginView: View {
     }
 
     @ViewBuilder private var tokenActions: some View {
+        let action: LocalizedStringKey = updating != nil ? "Update" : isSheet ? "Add" : "Sign In"
         HStack {
             if isSheet {
                 Button("Cancel") { dismiss() }.glassButton().controlSize(.large).keyboardShortcut(.cancelAction)
@@ -265,9 +266,10 @@ struct LoginView: View {
                 if busy {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                 } else {
-                    Text(updating != nil ? "Update" : isSheet ? "Add" : "Sign In").frame(maxWidth: .infinity)
+                    Text(action).frame(maxWidth: .infinity)
                 }
             }
+            .accessibilityLabel(action)  // while busy it shows only the spinner
             .glassButton(prominent: true)
             .controlSize(.large)
             .disabled(!canSubmit)
