@@ -515,7 +515,6 @@ struct LogWorkView: View {
         if let s = seconds { onSubmit(s, comment, started) }
     }
 
-    /// "1w 2d 3h 30m" → seconds (Jira's 8h day, 5d week). Bare numbers mean minutes.
     /// Seconds → "1d 7h", as Jira writes time: 8-hour days, 5-day weeks.
     nonisolated static func format(_ seconds: Int) -> String {
         var m = seconds / 60
@@ -527,6 +526,7 @@ struct LogWorkView: View {
         return parts.isEmpty ? "0m" : parts.joined(separator: " ")
     }
 
+    /// "1w 2d 3h 30m" → seconds (Jira's 8h day, 5d week). Bare numbers mean minutes.
     nonisolated static func parseDuration(_ text: String) -> Int? {
         let t = text.trimmingCharacters(in: .whitespaces).lowercased()
         guard !t.isEmpty else { return nil }

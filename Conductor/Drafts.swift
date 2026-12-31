@@ -148,8 +148,8 @@ final class Drafts {
     private(set) var sendingReplies: Set<IssueTarget> = []
     // The list and the thread only need to know which editors have text, never each keystroke.
     private(set) var marks: [IssueTarget: IssueDraft.Mark] = [:]
-    @ObservationIgnored private(set) var issues: [IssueTarget: IssueDraft] = Drafts.load("issueDrafts") ?? [:]
-    @ObservationIgnored private(set) var creates: [CreateDraft] = Drafts.load("createDrafts") ?? [] {
+    @ObservationIgnored private(set) var issues: [IssueTarget: IssueDraft]
+    @ObservationIgnored private(set) var creates: [CreateDraft] {
         didSet {
             updateCreates()
             revision += 1
@@ -186,10 +186,14 @@ final class Drafts {
         }
     }
 
-    private let issueWriter = SnapshotWriter<[IssueTarget: IssueDraft]>(defaultsKey: "issueDrafts")
-    private let createWriter = SnapshotWriter<[CreateDraft]>(defaultsKey: "createDrafts")
+    private let issueWriter: SnapshotWriter<[IssueTarget: IssueDraft]>
+    private let createWriter: SnapshotWriter<[CreateDraft]>
 
-    private init() {
+    init(defaults: UserDefaults = .conductor) {
+        issues = Self.load("issueDrafts", defaults) ?? [:]
+        creates = Self.load("createDrafts", defaults) ?? []
+        issueWriter = SnapshotWriter(defaultsKey: "issueDrafts", defaults: defaults)
+        createWriter = SnapshotWriter(defaultsKey: "createDrafts", defaults: defaults)
         // A quit after submit doesn't tell us whether Jira accepted it. Recover the exact attempt
         // separately, leaving any subsequent typing in its editor.
         for (target, draft) in issues where draft.pendingComment != nil || draft.pendingReply != nil {
@@ -366,8 +370,8 @@ final class Drafts {
         createWriter.flush()
     }
 
-    private static func load<T: Decodable>(_ key: String) -> T? {
-        UserDefaults.conductor.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    private static func load<T: Decodable>(_ key: String, _ defaults: UserDefaults) -> T? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
 }

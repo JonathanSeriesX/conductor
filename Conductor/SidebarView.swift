@@ -673,13 +673,7 @@ struct SidebarView: View {
                         HStack {
                             Label("Working Offline", systemImage: "wifi.slash").foregroundStyle(.secondary)
                             Spacer()
-                            Button {
-                                Task { await session.reconnect() }
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
-                            .help("Try to reconnect now. Conductor also retries on its own every 20 seconds.")
+                            reconnectButton
                         }
                     }
                     if !warming.isEmpty {

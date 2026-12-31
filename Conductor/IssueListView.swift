@@ -374,9 +374,7 @@ final class IssueListStore {
 
     /// Takes a change announced from elsewhere (a card moved on a board): the row shows it before any reload.
     func apply(_ c: Session.IssueChange) {
-        edit(c.targets) { issue in
-            if let fresh = c.issue { if fresh.key == issue.key { issue = fresh } } else { c.change?(&issue) }
-        }
+        edit(c.targets) { c.change?(&$0) }
     }
 
     /// Changes the rows' copies of `targets` at once, ahead of Jira's answer.
@@ -1275,7 +1273,6 @@ struct IssueListView: View {
     /// The toolbar title item's width, for the main window to size the column by.
     @Binding var titleWidth: CGFloat
     @Environment(Session.self) private var session
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: IssueListStore
@@ -1944,18 +1941,17 @@ struct IssueListView: View {
     private var chipList: [Chip] {
         var list: [Chip] = []
         if let st = filters.account.flatMap(session.state) {
-            let projects = st.starredProjects + st.projects.filter { !st.starred.contains($0.key) }
             list.append(
                 Chip(
                     id: "project", name: String(localized: "Project"),
-                    title: projects.first { $0.key == filters.project }?.name ?? filters.project
+                    title: st.projects.first { $0.key == filters.project }?.name ?? filters.project
                         ?? String(localized: "Any project"), active: filters.project != nil,
                     items: [
                         ChipItem(String(localized: "Any project"), selected: filters.project == nil) {
                             filters.project = nil
                         }, .separator,
                     ]
-                        + projects.map { p in
+                        + (st.starredProjects + st.projects.filter { !st.starred.contains($0.key) }).map { p in
                             ChipItem(p.name, selected: filters.project == p.key) { filters.project = p.key }
                         }))
         }
@@ -2832,10 +2828,6 @@ struct IssueRow: View {
         }
         .padding(.vertical, 4)
         .padding(.leading, indentation)
-        // The separator runs from the summary to the row's end on every row; a row with a chevron button would
-        // otherwise get its own, shorter guess.
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 26 + indentation }
-        .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] }
     }
 }
 

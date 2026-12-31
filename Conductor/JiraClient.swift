@@ -449,11 +449,9 @@ struct JiraClient: Sendable {
 
     /// Raw bytes for images hosted on the site (avatars, thumbnails). Adds auth only for our own host.
     func data(for url: URL) async throws -> Data {
-        guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         var req = URLRequest(url: url)
         req.httpShouldHandleCookies = false
         let (data, resp) = try await perform(req, session: mediaSession)
-        guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw JiraError(status: status, data: data, server: server) }
         return data
@@ -931,7 +929,11 @@ struct JiraClient: Sendable {
         }
         var names: [String: String] = [:]
         await withTaskGroup(of: (String, String)?.self) { group in
-            for a in atts { group.addTask { await mediaID(of: a).map { ($0, a.filename) } } }
+            for (n, a) in atts.enumerated() {
+                // Four at a time, as in `mentionNames`: a prefetch names the files of eight issues at once.
+                if n >= 4, let p = await group.next() ?? nil { names[p.0] = p.1 }
+                group.addTask { await mediaID(of: a).map { ($0, a.filename) } }
+            }
             for await p in group { if let p { names[p.0] = p.1 } }
         }
         var i = issue
@@ -1484,7 +1486,7 @@ struct EpicFields: Codable, Hashable, Sendable {
 
     static func load() -> [Account] {
         // A hosted unit test must never restore real accounts or start their background sync.
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return [] }
+        if ConductorApp.hostingTests { return [] }
         var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -1507,7 +1509,7 @@ struct EpicFields: Codable, Hashable, Sendable {
     }
 
     @discardableResult static func save(_ accounts: [Account]) -> Bool {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return true }
+        if ConductorApp.hostingTests { return true }
         guard !isUnavailable, let data = try? JSONEncoder().encode(accounts) else { return false }
         if accounts.isEmpty {
             let status = SecItemDelete(query as CFDictionary)

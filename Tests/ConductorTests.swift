@@ -1631,7 +1631,6 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(sprint.id, 1)
         XCTAssertEqual(sprint.name, "QA, Sprint 1")
         XCTAssertEqual(sprint.state, "active")
-        XCTAssertEqual(sprint.originBoardId, 3)
     }
 
     func testEpicLinkReadsAsTheParentAndEpicsHaveALevel() throws {
@@ -2086,7 +2085,7 @@ final class NestAndBoardColumnTests: XCTestCase {
             check()
             var later = try issue("A-2", parent: "A-1", minute: 45)
             later.fields.issuetype = child.fields.issuetype
-            store.apply(.init(targets: [target], issue: later))
+            store.apply(.init(targets: [target], change: { [later] in $0 = later }))
             check()
             store.patch([target]) { $0.fields.parent = nil }
             check()

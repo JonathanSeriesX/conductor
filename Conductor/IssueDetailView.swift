@@ -97,10 +97,7 @@ final class IssueDetailStore {
     private(set) var draftUnavailable = false
 
     var priorities: [Priority] {
-        editMeta?.fields["priority"]?.allowedValues?.compactMap { v in
-            guard let o = v.object, let id = o["id"]?.string, let name = o["name"]?.string else { return nil }
-            return Priority(id: id, name: name, iconUrl: o["iconUrl"]?.string.flatMap(URL.init))
-        } ?? []
+        editMeta?.fields["priority"]?.allowedValues?.compactMap(Priority.init(allowed:)) ?? []
     }
 
     func canEdit(_ field: String?) -> Bool { field.flatMap { editMeta?.fields[$0] } != nil }
@@ -567,13 +564,9 @@ final class IssueDetailStore {
 
     /// Takes a change announced from elsewhere (a card moved on a board) before this page's own reload.
     func apply(_ c: Session.IssueChange) {
-        guard let displayed, c.targets.contains(displayed) else { return }
-        if let i = c.issue {
-            if i.key == displayed.key { update(\.issue, i) }
-        } else if let change = c.change, var i = issue {
-            change(&i)
-            update(\.issue, i)
-        }
+        guard let displayed, c.targets.contains(displayed), let change = c.change, var i = issue else { return }
+        change(&i)
+        update(\.issue, i)
     }
 
     /// Takes back a failed write's provisional `value`, while the page still shows that issue and the field still
@@ -656,6 +649,28 @@ final class IssueDetailStore {
             IssueWindows.report(named)
         } else {
             self.error = displayed == target ? error.localizedDescription : named
+        }
+    }
+
+    /// Shows a staged edit on every copy of the issue at once, and takes it back where Jira refuses it. `send` starts
+    /// the write and calls what it is given with the answer.
+    func show(
+        _ patch: @escaping IssueWrites.Patch, _ finish: @escaping (Bool) -> IssueWrites.Patch?,
+        on target: IssueTarget, in session: Session,
+        send: (@escaping @MainActor (Bool) -> Void) -> Task<Bool, Never>
+    ) -> Task<Bool, Never> {
+        if var issue {
+            patch(&issue)
+            self.issue = issue
+        }
+        session.announce([target], change: patch)
+        return send { ok in
+            guard let rollback = finish(ok) else { return }
+            if self.displayed == target, var issue = self.issue {
+                rollback(&issue)
+                self.issue = issue
+            }
+            session.announce([target], change: rollback)
         }
     }
 
@@ -2710,6 +2725,15 @@ private struct IssuePage: View, @MainActor Equatable {
         Task { if !(await write.value) { ui.refusedLog = (t, entry) } }
     }
 
+    /// `key` as this Mac knows it; the bare key where it is in no list.
+    private func knownRef(_ key: String) -> IssueRef {
+        let known = jira?.peek[key]
+        return IssueRef(
+            id: known?.id ?? key, key: key,
+            fields: .init(
+                summary: known?.fields.summary ?? "", status: known?.fields.status, issuetype: known?.fields.issuetype))
+    }
+
     /// `from` <the type's outward wording> `to`, this issue being either: the row names the other as this Mac knows it.
     private func addLink(_ name: String, from: String, to: String) {
         let op: @Sendable (JiraClient) async throws -> Void = { try await $0.link(type: name, from: from, to: to) }
@@ -2718,11 +2742,7 @@ private struct IssuePage: View, @MainActor Equatable {
             return
         }
         let other = from == key ? to : from
-        let known = jira?.peek[other]
-        let ref = IssueRef(
-            id: known?.id ?? other, key: other,
-            fields: .init(
-                summary: known?.fields.summary ?? "", status: known?.fields.status, issuetype: known?.fields.issuetype))
+        let ref = knownRef(other)
         let sent = Sent(
             IssueLink(
                 id: PendingID.new(), type: type, inwardIssue: from == key ? nil : ref,
@@ -2731,27 +2751,12 @@ private struct IssuePage: View, @MainActor Equatable {
         change(\.fields.issuelinks, sent.draft.id, { sent.show(in: &$0) }, op)
     }
 
-    /// Shows a staged edit on every copy of the issue at once, and takes it back where Jira refuses it.
     private func show(
         _ patch: @escaping IssueWrites.Patch, _ finish: @escaping (Bool) -> IssueWrites.Patch?, ordered: Bool = true,
         saying: Speech = .save,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
-        if var issue = store.issue {
-            patch(&issue)
-            store.issue = issue
-        }
-        session.announce([target], change: patch)
-        return run(
-            ordered: ordered, saying: saying,
-            finish: { ok in
-                guard let rollback = finish(ok) else { return }
-                if store.displayed == target, var issue = store.issue {
-                    rollback(&issue)
-                    store.issue = issue
-                }
-                session.announce([target], change: rollback)
-            }, op)
+        store.show(patch, finish, on: target, in: session) { run(ordered: ordered, saying: saying, finish: $0, op) }
     }
 
     private func transition(_ id: String) {
@@ -2768,14 +2773,7 @@ private struct IssuePage: View, @MainActor Equatable {
     private func setParent(_ new: String?) {
         let old = store.issue?.fields.parent?.key
         let subtask = store.issue?.fields.issuetype.isSubtask == true
-        let parent = new.map { key in
-            let cached = jira?.peek[key]
-            let fields = cached?.fields
-            return IssueRef(
-                id: cached?.id ?? key, key: key,
-                fields: .init(
-                    summary: fields?.summary ?? "", status: fields?.status, issuetype: fields?.issuetype))
-        }
+        let parent = new.map { knownRef($0) }
         optimistic(\.parent, parent) {
             try await $0.editIssue(key, fields: $0.parentFields(new, subtask: subtask))
             await Bin.shared.put(.parent(old), account: $0.account, key: key)

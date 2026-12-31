@@ -501,8 +501,6 @@ final class IssueOutline: NSOutlineView {
 
     override func scrollToEndOfDocument(_ sender: Any?) {
         if coordinator?.toEnd() == true { return }
-        // On the last row even right after a resize, before the rows off screen are measured again.
-        coordinator?.measureAll()
         super.scrollToEndOfDocument(sender)
     }
 
@@ -1604,19 +1602,6 @@ extension IssueTable {
             }
         }
 
-        /// Every row not measured for its content at the column's width, in the sizer unless it shows.
-        @objc func measureAll() {
-            guard attached, !measuring, let outline, outline.window != nil, outline.bounds.width > 0 else { return }
-            measuring = true
-            defer { measuring = false }
-            let width = outline.bounds.width
-            measuredWidth = width
-            for (i, item) in items.enumerated() where !holds(i, item.id, width) {
-                take(i, item.id, width, keep: false)
-            }
-            note()
-        }
-
         private func holds(_ i: Int, _ id: String, _ width: CGFloat) -> Bool {
             guard let had = heights[id], had.width == width, let key = had.key else { return false }
             // The rows alone, not the whole `IssueTable` with its closures and binding copied for every row of every
@@ -1821,8 +1806,7 @@ extension IssueTable {
             guard let p = parent else { return }
             let keys = p.rows.map(\.row).filter { p.selection.contains($0.target) }.map(\.issue.key)
             guard !keys.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects([keys.joined(separator: " ") as NSString])
+            copyToPasteboard(keys.joined(separator: " "))
         }
     }
 }

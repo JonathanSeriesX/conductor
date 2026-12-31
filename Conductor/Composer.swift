@@ -239,7 +239,7 @@ struct Composer: View {
             typed.ahead?.text = written
         }
         // The placeholder and the owner's button follow an empty or a blank text at once.
-        guard written.isEmpty == text.isEmpty, Self.isBlank(written) == Self.isBlank(text) else {
+        guard written.isEmpty == text.isEmpty, hasText(written) == hasText(text) else {
             return handOver(typed)
         }
         // Once the text view is done with the edit, which its layout and its caret wait for.
@@ -256,10 +256,6 @@ struct Composer: View {
     private func rewrapped() {
         guard typed.ahead != nil else { return }
         DispatchQueue.main.async { looks += 1 }  // not in the layout pass that brought the width
-    }
-
-    private static func isBlank(_ text: String) -> Bool {
-        text.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains)
     }
 
     /// Whether what `tv` shows has just grown or shrunk past the box, by the lines the text view has laid out anyway.
@@ -480,6 +476,12 @@ struct Composer: View {
         }
     }
 
+    static func native(_ value: String) -> String {
+        var value = value
+        value.makeContiguousUTF8()
+        return value
+    }
+
     /// TextEditor can hand back a bridged NSString on every edit. Convert once at
     /// the binding boundary so subsequent SwiftUI comparisons and text layout
     /// don't repeatedly traverse that storage on the main thread (CON-315).
@@ -487,8 +489,7 @@ struct Composer: View {
         Binding(
             get: { current },
             set: { value in
-                var value = value
-                value.makeContiguousUTF8()
+                let value = Self.native(value)
                 typed.ahead = nil
                 text = value
                 listen()

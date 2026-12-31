@@ -135,11 +135,9 @@ enum DiskCache {
         await Task.detached(priority: .userInitiated) { load(T.self, account: account, name: name) }.value
     }
 
-    /// `asOf` dates the file (its modification date) to when what it holds was current, rather than when it was written.
-    static func save(_ value: some Encodable, account: Account, name: String, asOf: Date? = nil) {
+    static func save(_ value: some Encodable, account: Account, name: String) {
         guard let url = writableFile(account, name), let data = try? JSONEncoder().encode(value) else { return }
         try? data.write(to: url, options: .atomic)
-        if let asOf { try? FileManager.default.setAttributes([.modificationDate: asOf], ofItemAtPath: url.path) }
     }
 
     /// When `name` was written, or the date it was saved as of.
@@ -149,8 +147,8 @@ enum DiskCache {
     }
 
     /// Encodes and writes in the background; a cache never needs to wait for the disk.
-    static func saveAsync(_ value: some Encodable & Sendable, account: Account, name: String, asOf: Date? = nil) {
-        queue.async { save(value, account: account, name: name, asOf: asOf) }
+    static func saveAsync(_ value: some Encodable & Sendable, account: Account, name: String) {
+        queue.async { save(value, account: account, name: name) }
     }
 
     /// The last whole list queued by one page. ListRow is immutable, so an unchanged row
@@ -327,7 +325,7 @@ enum DiskCache {
     /// Keep a slow index write ahead of the deletion on sign-out, and that deletion ahead of a fresh sign-in.
     private static var pending: Task<Void, Never>?
     private static func submit(_ operation: @escaping @Sendable () async throws -> Void) {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        guard !ConductorApp.hostingTests else { return }
         pending = Task.detached(priority: .utility) { [pending] in
             await pending?.value
             do { try await operation() } catch { NSLog("Spotlight update failed: %@", error.localizedDescription) }

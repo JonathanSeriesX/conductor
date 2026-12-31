@@ -292,21 +292,28 @@ final class AccountState: Identifiable {
         guard !todo.isEmpty else { return }
         let version = credentialVersion
         Task { @MainActor in
-            for i in todo { await warmWorkflow(of: i, version: version) }
+            var warmed = false
+            for i in todo { if await warmWorkflow(of: i, version: version) { warmed = true } }
+            if warmed { saveWorkflows() }
         }
     }
 
-    /// Transitions and the edit screen of one issue, kept for every issue sharing its workflow.
-    private func warmWorkflow(of i: Issue, version: Int) async {
+    /// Transitions and the edit screen of one issue, kept for every issue sharing its workflow. False once the sign-in
+    /// it was asked for is over. The caller saves after its last one: the two files run to a megabyte.
+    private func warmWorkflow(of i: Issue, version: Int) async -> Bool {
         let k = Self.workflowKey(i)
         defer { warming.remove(k) }
-        guard isCurrent(version) else { return }
+        guard isCurrent(version) else { return false }
         let transitions = try? await client.transitions(i.key)
-        guard isCurrent(version) else { return }
+        guard isCurrent(version) else { return false }
         if let transitions { transitionsByWorkflow[k] = transitions }
         let meta = try? await client.editMeta(i.key)
-        guard isCurrent(version) else { return }
+        guard isCurrent(version) else { return false }
         if let meta { editMetaByWorkflow[k] = meta }
+        return true
+    }
+
+    private func saveWorkflows() {
         DiskCache.saveAsync(transitionsByWorkflow, account: account, name: "workflows-transitions")
         DiskCache.saveAsync(editMetaByWorkflow, account: account, name: "workflows-editmeta")
     }
@@ -358,8 +365,9 @@ final class AccountState: Identifiable {
             )
         }
         let jql = "(" + scopes.joined(separator: ") OR (") + ") ORDER BY updated DESC"
-        // ponytail: a count request for the bar; the page loop below does the work and tolerates the count being off.
-        let total = max(1, (try? await client.approximateCount(jql: jql)) ?? 100)
+        // ponytail: a count request for the bar, which only the first pass shows; the page loop below does the work and
+        // tolerates the count being off.
+        let total = warmIsFirst ? max(1, (try? await client.approximateCount(jql: jql)) ?? 100) : 100
         let warmedFile = "warmed-" + Self.prefetchedFile
         let last: Warmed? = await DiskCache.loadAsync(account: account, name: warmedFile)
         guard isCurrent(version) else { return }
@@ -416,11 +424,14 @@ final class AccountState: Identifiable {
             byWorkflow[Self.workflowKey(i)] = i
         }
         warmLabel = String(localized: "Reading workflows…")
+        var warmed = false
         for (n, i) in byWorkflow.values.enumerated() {
-            await warmWorkflow(of: i, version: version)
-            guard isCurrent(version) else { return }
+            guard await warmWorkflow(of: i, version: version) else { break }
+            warmed = true
             warmProgress = 0.7 + 0.15 * Double(n + 1) / Double(byWorkflow.count)
         }
+        if warmed { saveWorkflows() }
+        guard isCurrent(version) else { return }
 
         // Children of epics, one query per page rather than one per epic.
         let epics = issues.filter { ($0.fields.issuetype.hierarchyLevel ?? 0) >= 1 }.map(\.key)
@@ -935,8 +946,9 @@ final class AccountState: Identifiable {
             if let disk = await DiskCache.loadAsync(T.self, account: account, name: name), memos[name] == nil {
                 memos[name] = disk
             }
+            // Held until Jira answers, so pages opened meanwhile do not ask again.
+            _ = await memo(name, fetch: fetch).fresh.value
             warmingMemos.remove(name)
-            _ = memo(name, fetch: fetch)
         }
     }
     @ObservationIgnored private var warmingMemos: Set<String> = []
@@ -1050,11 +1062,10 @@ final class Session {
     struct IssueChange {
         let targets: Set<IssueTarget>
         var change: ((inout Issue) -> Void)?
-        var issue: Issue?
     }
     let issueChanges = PassthroughSubject<IssueChange, Never>()
-    func announce(_ targets: Set<IssueTarget>, change: ((inout Issue) -> Void)? = nil, issue: Issue? = nil) {
-        issueChanges.send(IssueChange(targets: targets, change: change, issue: issue))
+    func announce(_ targets: Set<IssueTarget>, change: ((inout Issue) -> Void)? = nil) {
+        issueChanges.send(IssueChange(targets: targets, change: change))
     }
     var draftsRequested = false
     var outboxRequested: UUID?
@@ -1147,8 +1158,7 @@ final class Session {
                 return Account(site: site, email: email, token: token)
             }
             // Only over a keychain that answered: merged into a locked one's empty list they would replace it.
-            if accounts == nil, env["XCTestConfigurationFilePath"] == nil, !envAccounts.isEmpty, !Keychain.isUnavailable
-            {
+            if accounts == nil, !ConductorApp.hostingTests, !envAccounts.isEmpty, !Keychain.isUnavailable {
                 // An explicit switch to OAuth survives the next Xcode launch with an old API token in the environment.
                 for a in envAccounts {
                     if let i = stored.firstIndex(where: { $0.id == a.id }) {
@@ -1182,7 +1192,7 @@ final class Session {
 
     /// Only after we know which accounts are still signed in.
     private static func reportUnsent() {
-        guard !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+        guard !Keychain.isUnavailable, !ConductorApp.hostingTests,
             !OutgoingWrites.shared.quitting, let message = OutgoingWrites.shared.takeUnsent()
         else { return }
         IssueWindows.report(message)
@@ -1206,7 +1216,7 @@ final class Session {
     }
 
     private static func migrateCaches(for accounts: [Account]) {
-        guard !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+        guard !Keychain.isUnavailable, !ConductorApp.hostingTests else {
             return
         }
         DiskCache.migrateLegacyFolders(for: accounts)
@@ -1268,7 +1278,7 @@ final class Session {
         // A locked Keychain can return no accounts until the first unlock. Wait for the real list.
         if !Keychain.isUnavailable
             && (defaults !== UserDefaults.standard
-                || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
+                || !ConductorApp.hostingTests)
         {
             restoreSearches()
             // These old issue keys have no owner. Never copy them to whichever account opens the page first.
@@ -1596,7 +1606,7 @@ final class Session {
         // Guard the installed app’s history even if a test explicitly passes .standard.
         guard
             defaults !== UserDefaults.standard
-                || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+                || !ConductorApp.hostingTests
         else { return }
         if let data = defaults.data(forKey: "lastList"),
             (try? JSONDecoder().decode(ListFilters.self, from: data))?.includes(id) != false

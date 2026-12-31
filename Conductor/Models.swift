@@ -140,9 +140,8 @@ struct Sprint: Codable, Hashable, Sendable, Identifiable {
     let id: Int
     let name: String
     let state: String
-    let originBoardId: Int?
 
-    private enum CodingKeys: String, CodingKey { case id, name, state, originBoardId }
+    private enum CodingKeys: String, CodingKey { case id, name, state }
 
     init(from decoder: Decoder) throws {
         // Server's sprint field holds Java's toString of each sprint:
@@ -159,14 +158,12 @@ struct Sprint: Codable, Hashable, Sendable, Identifiable {
             self.id = id
             name = value("name") ?? ""
             state = value("state")?.lowercased() ?? ""
-            originBoardId = value("rapidViewId").flatMap(Int.init)
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         state = try c.decode(String.self, forKey: .state).lowercased()
-        originBoardId = try c.decodeIfPresent(Int.self, forKey: .originBoardId)
     }
 
     private static let serverKeys = [
@@ -557,9 +554,6 @@ struct WorklogPage: Codable, Hashable, Sendable {
 struct TimeTracking: Codable, Hashable, Sendable {
     let originalEstimate: String?
     let remainingEstimate: String?
-    let timeSpent: String?
-    let originalEstimateSeconds: Int?
-    let remainingEstimateSeconds: Int?
     let timeSpentSeconds: Int?
 }
 
@@ -607,7 +601,6 @@ struct CreateMetaFields: Decodable, Sendable {
 
 struct EditField: Codable, Hashable, Sendable {
     let name: String
-    let operations: [String]
     let schema: FieldSchema
     let allowedValues: [JSONValue]?
 }
@@ -675,15 +668,9 @@ struct JQLAutocomplete: Codable, Sendable {
     struct Field: Codable, Sendable {
         let value: String
         let displayName: String
-        let operators: [String]?
         let auto: String?
     }
-    struct Function: Codable, Sendable {
-        let value: String
-        let displayName: String
-    }
     let visibleFieldNames: [Field]
-    let visibleFunctionNames: [Function]
 }
 
 struct JQLSuggestions: Codable, Sendable {

@@ -343,7 +343,7 @@ struct LoginView: View {
                     account.id = updating.id
                 }
                 try await session.add(account, replacing: updating)
-                // The first account: the onChange above hands the card over to the list window.
+                // The first account: the `onAppear` in `body` hands the card over to the list window.
                 if isSheet { dismiss() }
             } catch {
                 // A site that failed to sign in, a mistyped one too, left Working Offline up with nothing to retry.

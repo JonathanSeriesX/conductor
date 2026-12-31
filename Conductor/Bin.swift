@@ -282,9 +282,10 @@ final class SnapshotWriter<Value: Encodable & Sendable>: @unchecked Sendable {
         }
     }
 
-    init(defaultsKey key: String, delay: TimeInterval = 0) {
+    init(defaultsKey key: String, defaults: UserDefaults = .conductor, delay: TimeInterval = 0) {
         self.delay = delay
-        persist = { UserDefaults.conductor.set($0, forKey: key) }
+        nonisolated(unsafe) let defaults = defaults
+        persist = { defaults.set($0, forKey: key) }
     }
 
     /// A later call before the write replaces the queued value.

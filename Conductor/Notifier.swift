@@ -63,12 +63,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private var enabled: Bool { UserDefaults.conductor.object(forKey: "notificationsEnabled") as? Bool ?? true }
 
-    static func minutes(_ account: Account, setting: Int, background: Bool = false) -> Int {
+    #if APP_STORE
+        static let appStore = true
+    #else
+        static let appStore = false
+    #endif
+
+    static func minutes(
+        _ account: Account, setting: Int, background: Bool = false, appStore: Bool = Notifier.appStore
+    ) -> Int {
         if setting != 0 { return max(1, setting) }
         guard account.oauth != nil else { return 3 }
-        #if !APP_STORE
-            if background { return 10 }
-        #endif
+        if background, !appStore { return 10 }
         return 5
     }
 
@@ -129,7 +135,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if session?.accounts.contains(where: { $0.site == account.site }) != true {
             announced = announced.filter { $0.site != account.site }
         }
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        guard !ConductorApp.hostingTests else { return }
         let cleanup = Self.write {
             let center = UNUserNotificationCenter.current()
             let pending = await center.pendingNotificationRequests()

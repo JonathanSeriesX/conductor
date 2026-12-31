@@ -43,7 +43,7 @@ struct ConductorApp: App {
     }
 
     // The test host has no Keychain accounts, but shares the installed app's saved window state.
-    nonisolated fileprivate static let hostingTests =
+    nonisolated static let hostingTests =
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {

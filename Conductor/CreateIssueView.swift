@@ -5,6 +5,14 @@ struct ProjectChoice: Hashable {
     let accountID: UUID
 }
 
+extension Priority {
+    /// One of the values a create or edit screen offers for the priority.
+    init?(allowed value: JSONValue) {
+        guard let o = value.object, let id = o["id"]?.string, let name = o["name"]?.string else { return nil }
+        self.init(id: id, name: name, iconUrl: o["iconUrl"]?.string.flatMap(URL.init))
+    }
+}
+
 /// What a New Issue window opens with: the list's project, or an issue's project and key for a subtask or a clone.
 struct CreateRequest: Hashable, Codable {
     /// Every New Issue is a window of its own; Go > Drafts brings a closed one back under the same id.
@@ -95,10 +103,7 @@ final class CreateIssueModel {
     ]
 
     var priorities: [Priority] {
-        fields.first { $0.fieldId == "priority" }?.allowedValues?.compactMap { v in
-            guard let o = v.object, let id = o["id"]?.string, let name = o["name"]?.string else { return nil }
-            return Priority(id: id, name: name, iconUrl: o["iconUrl"]?.string.flatMap(URL.init))
-        } ?? []
+        fields.first { $0.fieldId == "priority" }?.allowedValues?.compactMap(Priority.init(allowed:)) ?? []
     }
     /// Before the create screen is known the usual fields are assumed, so the window opens at its full height
     /// rather than growing as they arrive.
@@ -268,7 +273,8 @@ struct CreateIssueView: View {
             labels: m.labels, parentKey: m.parentKey, lossyClone: m.lossyClone)
     }
     private var labelMatches: [String] {
-        Labels.matches(labelDraft, in: allLabels + fetchedLabels, excluding: m.labels)
+        labelDraft.isEmpty
+            ? [] : Labels.matches(labelDraft, in: allLabels + fetchedLabels, excluding: m.labels)
     }
     /// One line in the footer: the summary limit before the request, else what Jira answered. It takes no
     /// room of its own, so the window keeps its height.
@@ -300,10 +306,7 @@ struct CreateIssueView: View {
             HStack(spacing: 10) {
                 ProjectPopUp(
                     choice: $m.choice,
-                    sections: session.states.map { st in
-                        .init(
-                            title: st.title, choices: st.projects.map { ProjectChoice(project: $0, accountID: st.id) })
-                    }
+                    sections: session.states.map { .init(title: $0.title, accountID: $0.id, projects: $0.projects) }
                 )
                 .disabled(parentKey != nil)
 
@@ -684,7 +687,8 @@ private struct ProjectPopUp: NSViewRepresentable {
     let sections: [Projects]
     struct Projects: Equatable {
         let title: String
-        let choices: [ProjectChoice]
+        let accountID: UUID
+        let projects: [Project]
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -711,9 +715,9 @@ private struct ProjectPopUp: NSViewRepresentable {
             for (i, s) in sections.enumerated() {
                 if i > 0 { menu.addItem(.separator()) }
                 if sections.count > 1 { menu.addItem(.sectionHeader(title: s.title)) }
-                for p in s.choices {
-                    let item = NSMenuItem(title: p.project.name, action: nil, keyEquivalent: "")
-                    item.representedObject = p
+                for p in s.projects {
+                    let item = NSMenuItem(title: p.name, action: nil, keyEquivalent: "")
+                    item.representedObject = ProjectChoice(project: p, accountID: s.accountID)
                     menu.addItem(item)
                 }
             }

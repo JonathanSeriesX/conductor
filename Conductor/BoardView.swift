@@ -362,11 +362,7 @@ final class BoardStore {
         var cards = issues
         for i in cards.indices where touched.contains(cards[i].key) {
             latestRefresh[cards[i].key] = nil
-            if let fresh = change.issue, fresh.key == cards[i].key {
-                cards[i] = fresh
-            } else {
-                change.change?(&cards[i])
-            }
+            change.change?(&cards[i])
         }
         issues = cards
     }

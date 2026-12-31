@@ -322,10 +322,10 @@ private struct InactiveDim: ViewModifier {
 
 /// "Today", "Yesterday", "In 3 days", "Next month": whole days from today, in the user's language, as Mail dates
 /// its rows. Within two weeks the count is exact; "next week" alone would cover 6 to 13 days.
-@MainActor func relativeDay(_ date: Date) -> String {
+@MainActor func relativeDay(_ date: Date, now: Date = .now) -> String {
     let cal = Calendar.current
     let day = cal.startOfDay(for: date)
-    let today = cal.startOfDay(for: .now)
+    let today = cal.startOfDay(for: now)
     // Many rows on a page share a day. Keep a bounded set of formatted labels, valid only
     // for the same calendar, time zone, locale and local day.
     let locale = Locale.current
@@ -353,10 +353,13 @@ private struct InactiveDim: ViewModifier {
 /// When a comment, a change or a Bin entry was made: within today the minutes and hours ("3 hours ago"), on any other
 /// day `relativeDay`, so an age reads as the list row says it. `.relative(presentation: .named)` counts calendar weeks
 /// and read a change from 9 days back as "2 weeks ago" ("vor 2 Wochen") beside the list's "9 days ago".
-@MainActor func relativeTime(_ date: Date) -> String {
-    Calendar.current.isDateInToday(date)
-        ? relativeDayFormatter.localizedString(for: date, relativeTo: .now) : relativeDay(date)
+@MainActor func relativeTime(_ date: Date, now: Date = ageClock()) -> String {
+    Calendar.current.isDate(date, inSameDayAs: now)
+        ? relativeDayFormatter.localizedString(for: date, relativeTo: now) : relativeDay(date, now: now)
 }
+
+/// The time ages count to. Only a test sets it.
+@MainActor var ageClock: () -> Date = { .now }
 
 @MainActor private let relativeDayFormatter: RelativeDateTimeFormatter = {
     let f = RelativeDateTimeFormatter()
@@ -1222,7 +1225,6 @@ struct ToolbarBand: View {
         .allowsHitTesting(false)
     }
 
-    /// The bar material is the titlebar's; the hairline is the one the window draws under its toolbar.
     /// A light blur, dimmed by half, ending at the hairline: what the window draws under its own toolbar, where
     /// the content stays visible through it.
     private var band: some View {

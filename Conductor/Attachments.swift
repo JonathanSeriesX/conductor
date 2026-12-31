@@ -8,6 +8,8 @@ struct AttachmentTile: View {
     var onPreview: (URL) -> Void
     @Environment(\.jira) private var jira
     @State private var busy = false
+    /// The download a hover started, which a click meanwhile waits for.
+    @State private var fetch: (file: Attachment, task: Task<URL?, Never>)?
     private var client: JiraClient? { jira?.client }
 
     var body: some View {
@@ -38,8 +40,12 @@ struct AttachmentTile: View {
         // ponytail: a hover fetches files under 25 MB so a drag out has the file; a bigger one only drags once
         // it was previewed, opened or copied.
         .onHover { inside in
-            guard inside, attachment.size < 25_000_000, let client else { return }
-            Task { _ = await AttachmentOpener.download(attachment, client: client) }
+            guard inside, !busy, fetch?.file != attachment, attachment.size < 25_000_000, let client else { return }
+            let task = Task {
+                defer { fetch = nil }
+                return await AttachmentOpener.download(attachment, client: client)
+            }
+            fetch = (attachment, task)
         }
         .onDrag { client.flatMap { AttachmentOpener.dragItem(attachment, client: $0) } ?? NSItemProvider() }
     }
@@ -49,7 +55,11 @@ struct AttachmentTile: View {
         busy = true
         Task {
             defer { busy = false }
-            if let url = await AttachmentOpener.download(attachment, client: client) { onPreview(url) }
+            var url: URL?
+            if let fetch, fetch.file == attachment { url = await fetch.task.value }
+            // None under way, or it failed: the click asks for itself.
+            if url == nil { url = await AttachmentOpener.download(attachment, client: client) }
+            if let url { onPreview(url) }
         }
     }
 }

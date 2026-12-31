@@ -1233,14 +1233,20 @@ class CommentTextView: NSTextView {
         .copy
     }
 
-    /// The attachment cell under the pointer, with its frame.
-    private func cell(at event: NSEvent) -> (cell: NSTextAttachmentCell, frame: NSRect)? {
+    /// The glyph nearest the pointer, and the pointer in the text container's coordinates.
+    private func nearestGlyph(to event: NSEvent) -> (Int, NSPoint, NSLayoutManager, NSTextContainer, NSTextStorage)? {
         let o = textContainerOrigin
         let p = convert(event.locationInWindow, from: nil).applying(.init(translationX: -o.x, y: -o.y))
         guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else {
             return nil
         }
-        let glyph = lm.glyphIndex(for: p, in: tc)
+        return (lm.glyphIndex(for: p, in: tc), p, lm, tc, storage)
+    }
+
+    /// The attachment cell under the pointer, with its frame.
+    private func cell(at event: NSEvent) -> (cell: NSTextAttachmentCell, frame: NSRect)? {
+        let o = textContainerOrigin
+        guard let (glyph, p, lm, tc, storage) = nearestGlyph(to: event) else { return nil }
         let frame = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: tc)
         guard frame.contains(p) else { return nil }
         let i = lm.characterIndexForGlyph(at: glyph)
@@ -1253,12 +1259,7 @@ class CommentTextView: NSTextView {
 
     /// An attribute of the text under the pointer; nil off the text (to the right of a short line, say).
     private func attribute(_ key: NSAttributedString.Key, at event: NSEvent) -> Any? {
-        let o = textContainerOrigin
-        let p = convert(event.locationInWindow, from: nil).applying(.init(translationX: -o.x, y: -o.y))
-        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else {
-            return nil
-        }
-        let glyph = lm.glyphIndex(for: p, in: tc)
+        guard let (glyph, p, lm, _, storage) = nearestGlyph(to: event) else { return nil }
         guard lm.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).contains(p) else { return nil }
         return storage.attribute(key, at: lm.characterIndexForGlyph(at: glyph), effectiveRange: nil)
     }
@@ -1576,7 +1577,7 @@ extension ADFNode {
         case "bulletList", "orderedList":
             list(node, ctx, before: before, ordered: node.type == "orderedList")
         case "codeBlock":
-            // ponytail: an unwrapped block wraps here too; the SwiftUI card scrolled it sideways.
+            // ponytail: an unwrapped block wraps here too instead of scrolling sideways.
             var c = ctx
             c.blocks.append(CodeBlock(topMargin: before))
             let code = node.plainText.trimmingCharacters(in: .newlines)
@@ -2200,8 +2201,8 @@ final class SymbolCell: NSTextAttachmentCell {
     }
 }
 
-/// A media item that is not one of the issue's files: its name after a photo symbol in a grey capsule, as the
-/// SwiftUI card's `Label` chip. Never wider than the line: a long name gives way in the middle.
+/// A media item that is not one of the issue's files: its name after a photo symbol in a grey capsule.
+/// Never wider than the line: a long name gives way in the middle.
 class ChipCell: MediaCell {
     private let text: NSAttributedString
     private let symbol: NSImage
