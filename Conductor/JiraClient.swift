@@ -584,6 +584,19 @@ struct JiraClient: Sendable {
             ], nextPageToken: nextPageToken, written: written)
     }
 
+    /// Every child of `keys`, oldest first, to the last page: a search alone brings 50. Subtasks have a card of their
+    /// own.
+    func children(_ keys: [String]) async throws -> [Issue] {
+        var (issues, token) = ([Issue](), nil as String?)
+        repeat {
+            let page = try await search(
+                jql: childrenJQL(keys) + " ORDER BY created ASC", nextPageToken: token, maxResults: largestPage)
+            issues += page.issues
+            token = page.isLast == true || page.issues.isEmpty ? nil : page.nextPageToken
+        } while token != nil
+        return issues.filter { !$0.fields.issuetype.isSubtask }
+    }
+
     /// One page of issues, for `search` and `boardIssues`.
     private func page(
         _ path: String, query: [String: String], base: URL? = nil, nextPageToken: String?, written: [String]

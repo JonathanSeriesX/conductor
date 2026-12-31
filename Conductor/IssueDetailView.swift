@@ -410,12 +410,8 @@ final class IssueDetailStore {
             let i = pending ?? check?.issue ?? Task { try await client.issue(key) }
             async let t = if let check { try await check.transitions.value } else { try await client.transitions(key) }
             async let m = if let check { try await check.editMeta.value } else { try await client.editMeta(key) }
-            async let kids: SearchPage? =
-                if let check {
-                    try await check.children.value
-                } else {
-                    full ? try await client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC") : nil
-                }
+            async let kids: [Issue]? =
+                if let check { try await check.children.value } else { full ? try await client.children([key]) : nil }
             async let types: [LinkType]? =
                 if let check { await check.linkTypes.value } else { full ? await state.linkTypes() : nil }
             let fresh = try await i.value
@@ -457,8 +453,8 @@ final class IssueDetailStore {
             }
             if let meta, !sameMeta { editMeta = meta }
             if full {
-                if let page = try? await kids, current() {
-                    update(\.children, page.issues.filter { !$0.fields.issuetype.isSubtask })
+                if let list = try? await kids, current() {
+                    update(\.children, list)
                     DiskCache.saveAsync(children, account: state.account, name: "children-\(key)")
                 }
                 let list = await types
@@ -552,10 +548,8 @@ final class IssueDetailStore {
             return await load(state, key: key, check: check)
         }
         guard wanted, issue?.isEpic == true,
-            let page = try? await check.children.value, current()
+            let list = try? await check.children.value, current(), list != children
         else { return }
-        let list = page.issues.filter { !$0.fields.issuetype.isSubtask }
-        guard list != children else { return }
         children = list
         DiskCache.saveAsync(list, account: state.account, name: "children-\(key)")
         prefetchRelated(state, check: check)
@@ -599,11 +593,11 @@ final class IssueDetailStore {
     }
 
     /// Full records for everything this page can open with a click: subtasks, children, the parent and linked
-    /// issues. One batched request, skipping what is already on disk.
+    /// issues. One batched request, skipping what is already on disk; of more than its 50, the rest on the next load.
     private func prefetchRelated(_ state: AccountState, check: AccountState.IssueCheck?) {
         let keys = Self.relatedKeys(of: issue, children: children)
         for k in keys where related[k] == nil { if let p = state.peek[k] { related[k] = p } }
-        let missing = Set(keys).filter { state.prefetched[$0] == nil || state.peek[$0] == nil }
+        let missing = Set(keys.filter { state.prefetched[$0] == nil || state.peek[$0] == nil }.prefix(50))
         guard !missing.isEmpty else { return }
         guard let key else { return }
         Task { @MainActor in

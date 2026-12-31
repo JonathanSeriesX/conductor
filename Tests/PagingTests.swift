@@ -221,6 +221,145 @@ final class ListSyncTests: XCTestCase {
     }
 }
 
+/// epics.atlassian.net: open epics E-1 to E-4, the newest first and one to a search page, and their children, the
+/// oldest first, all of E-1's before E-2's.
+final class EpicStub: StubProtocol {
+    struct Jira {
+        var children = ["E-1": 230, "E-2": 3, "E-4": 1]
+        var linkTypes = ["Blocks"]
+        /// Children searches by where they start, issues whose details were fetched, and link type requests.
+        var (childPages, details, linkTypeReads) = ([Int](), [String](), 0)
+        /// The rows each children search asked for.
+        var childSizes: [Int] = []
+        /// How many issues each request for details named.
+        var batches: [Int] = []
+        /// The last page of the epics waits here for the test.
+        var holds = false
+        var reply: Unchecked<() -> Void>?
+    }
+    static let jira = Mutex(Jira())
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "epics.atlassian.net" }
+
+    override func startLoading() {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in query.first { $0.name == name }?.value }
+        let start = value("nextPageToken").flatMap(Int.init) ?? 0
+        let jql = value("jql") ?? ""
+        let keys = jql.matches(of: /E-\d/).map { String($0.output) }
+        func epic(_ key: String) -> String {
+            #"{"id":"\#(key)","key":"\#(key)","fields":{"summary":"s","updated":"2026-12-0\#(9 - Int(key.suffix(1))!)T10:00:00.000+0000","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"2","name":"Epic","hierarchyLevel":1}}}"#
+        }
+        func page(_ all: [String], size: Int) -> String {
+            let end = min(start + size, all.count)
+            let next = end < all.count ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
+            return #"{"issues":[\#(all[start..<end].joined(separator: ","))],\#(next)}"#
+        }
+        let (status, body, holds): (Int, String, Bool) = Self.jira.withLock { j in
+            switch request.url!.lastPathComponent {
+            case "issueLinkType":
+                j.linkTypeReads += 1
+                let types = j.linkTypes.map { #"{"id":"\#($0)","name":"\#($0)","inward":"in","outward":"out"}"# }
+                return (200, #"{"issueLinkTypes":[\#(types.joined(separator: ","))]}"#, false)
+            case "jql" where jql.hasPrefix("parent in"):
+                j.childPages.append(start)
+                let size = value("maxResults").flatMap(Int.init) ?? 50
+                j.childSizes.append(size)
+                let all = keys.flatMap { key in
+                    (0..<(j.children[key] ?? 0)).map {
+                        issueJSON(
+                            "C\(key.suffix(1))-\($0)", id: "\(key)|\($0)",
+                            more: #","parent":{"id":"0","key":"\#(key)","fields":{"summary":"p"}}"#)
+                    }
+                }
+                return (200, page(all, size: size), false)
+            case "jql" where jql.hasPrefix("issuekey in"):
+                j.details += keys.sorted()
+                j.batches.append(jql.split(separator: ",").count)
+                return (200, #"{"issues":[\#(keys.map(epic).joined(separator: ","))],"isLast":true}"#, false)
+            case "jql":
+                return (200, page((1...4).map { epic("E-\($0)") }, size: 1), j.holds && start == 3)
+            case let key where key.hasPrefix("E-"): return (200, epic(key), false)
+            default: return (404, "{}", false)
+            }
+        }
+        guard holds else { return answer(body, status: status) }
+        let me = Unchecked(value: self)
+        Self.jira.withLock { $0.reply = Unchecked { me.value.answer(body, status: status) } }
+    }
+}
+
+/// What the pass behind a launch keeps for the issue pages, and what the pages ask for themselves.
+final class WarmPassTests: XCTestCase {
+    private let account = Account(site: URL(string: "https://epics.atlassian.net")!, email: "e", token: "t")
+
+    override func setUp() async throws {
+        URLProtocol.registerClass(EpicStub.self)
+        EpicStub.jira.withLock { $0 = .init() }
+        await DiskCache.drained()
+        try? FileManager.default.removeItem(at: DiskCache.folder(account))
+    }
+    override func tearDown() async throws {
+        URLProtocol.unregisterClass(EpicStub.self)
+        await DiskCache.drained()
+        try? FileManager.default.removeItem(at: DiskCache.folder(account))
+        UserDefaults.conductor.removeObject(forKey: Spotlight.wholeKey(account.id.uuidString))
+    }
+
+    @MainActor private func children(_ key: String) async -> [String]? {
+        await DiskCache.drained()
+        return DiskCache.load([Issue].self, account: account, name: "children-\(key)")?.map(\.key)
+    }
+
+    /// CON-485: an epic of 80 children showed the first 50. A page of them is a request; one page stays one request.
+    @MainActor func testAnEpicShowsItsChildrenToTheLast() async {
+        let state = AccountState(account: account)
+        let store = IssueDetailStore()
+        await store.load(state, key: "E-1")
+        XCTAssertEqual(store.children.map(\.key), (0..<230).map { "C1-\($0)" })
+        XCTAssertEqual(EpicStub.jira.withLock { $0.childPages }, [0, 100, 200])
+        let saved = await children("E-1")
+        XCTAssertEqual(saved?.count, 230)
+        // Details for what one search answers, as before; the next load asks for the next ones.
+        await waitFor { EpicStub.jira.withLock { !$0.batches.isEmpty } }
+        XCTAssertEqual(EpicStub.jira.withLock { $0.batches }, [50])
+
+        // The app comes back: the children alone are asked for.
+        EpicStub.jira.withLock { ($0.children["E-1"], $0.childPages) = (80, []) }
+        await store.check(state, key: "E-1", children: true)
+        XCTAssertEqual(store.children.count, 80)
+        XCTAssertEqual(EpicStub.jira.withLock { $0.childPages }, [0])
+    }
+
+    /// CON-485: the pass reads one page of every epic's children, and saved no children for those not on it. It still
+    /// costs one request of 50 rows; only a page that holds them all is saved.
+    @MainActor func testTheWarmPassKeepsEveryEpicsChildren() async throws {
+        let state = AccountState(account: account)
+        let seed = try state.client.decoder.decode(Issue.self, from: Data(issueJSON("OLD-1").utf8))
+        for n in 1...4 { DiskCache.saveAsync([seed], account: account, name: "children-E-\(n)") }
+        // 51 children, one more than the page holds.
+        EpicStub.jira.withLock { $0.children = ["E-1": 47, "E-2": 3, "E-4": 1] }
+        await state.warm()
+        XCTAssertEqual(EpicStub.jira.withLock { $0.childPages }, [0])
+        XCTAssertEqual(EpicStub.jira.withLock { $0.childSizes }, [50])
+        for n in 1...4 {
+            let saved = await children("E-\(n)")
+            XCTAssertEqual(saved, ["OLD-1"], "E-\(n)")
+        }
+
+        // 50, and the page is the whole answer: an epic without any has none.
+        EpicStub.jira.withLock { ($0.children["E-1"], $0.childPages, $0.childSizes) = (46, [], []) }
+        UserDefaults.conductor.removeObject(forKey: Spotlight.wholeKey(account.id.uuidString))  // the whole scope again
+        await state.warm()
+        XCTAssertEqual(EpicStub.jira.withLock { $0.childPages }, [0])
+        XCTAssertEqual(EpicStub.jira.withLock { $0.childSizes }, [50])
+        for (key, count) in [("E-1", 46), ("E-2", 3), ("E-3", 0), ("E-4", 1)] {
+            let saved = await children(key)
+            XCTAssertEqual(saved, (0..<count).map { "C\(key.suffix(1))-\($0)" }, key)
+        }
+    }
+}
+
 final class PagingTests: XCTestCase {
     private let client = JiraClient(
         account: Account(site: URL(string: "https://paging.atlassian.net")!, email: "e", token: "t"))

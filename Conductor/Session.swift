@@ -433,10 +433,12 @@ final class AccountState: Identifiable {
         if warmed { saveWorkflows() }
         guard isCurrent(version) else { return }
 
-        // Children of epics, one query per page rather than one per epic.
+        // Children of epics, one page for them all rather than one query per epic. Saved only when that page is the whole
+        // answer: with more to come, any epic may lack some or all of its children, and what the disk has stays.
         let epics = issues.filter { ($0.fields.issuetype.hierarchyLevel ?? 0) >= 1 }.map(\.key)
         if !epics.isEmpty,
-            let kids = try? await client.search(jql: client.childrenJQL(epics) + " ORDER BY created ASC")
+            let kids = try? await client.search(jql: client.childrenJQL(epics) + " ORDER BY created ASC"),
+            kids.isLast == true || kids.nextPageToken == nil
         {
             guard isCurrent(version) else { return }
             let grouped = Dictionary(
@@ -714,7 +716,7 @@ final class AccountState: Identifiable {
         lazy var issue = Task { try await client.issue(key) }
         lazy var transitions = Task { try await client.transitions(key) }
         lazy var editMeta = Task { try await client.editMeta(key) }
-        lazy var children = Task { try await client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC") }
+        lazy var children = Task { try await client.children([key]) }
         lazy var linkTypes = Task { await state.linkTypes() }
         lazy var moreFields = Task { try await client.moreFields(key) }
 
