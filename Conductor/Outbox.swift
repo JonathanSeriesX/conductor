@@ -31,6 +31,8 @@ struct OutboxItem: Identifiable, Codable, Equatable, Sendable {
             {
                 return .notSent(error.localizedDescription)
             }
+            // The sign-in could not be renewed, so Jira never took the write.
+            if error is OAuth.Failure { return .notSent(error.localizedDescription) }
             // A timeout, a dropped connection or a gateway error can follow a successful write.
             return .checking
         }
@@ -155,7 +157,7 @@ final class Outbox {
         }
     }
     let posted = PassthroughSubject<OutboxItem, Never>()
-    @ObservationIgnored private var checks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var checks: [UUID: (client: JiraClient, task: Task<Void, Never>)] = [:]
 
     init(defaults: UserDefaults = .conductor) {
         self.defaults = defaults
@@ -195,7 +197,7 @@ final class Outbox {
     }
 
     func remove(_ id: UUID) {
-        checks.removeValue(forKey: id)?.cancel()
+        checks.removeValue(forKey: id)?.task.cancel()
         items.removeAll { $0.id == id }
     }
 
@@ -251,14 +253,19 @@ final class Outbox {
     static let deadlines = [0, 1, 2, 4, 8, 15, 30]
 
     func check(_ item: OutboxItem, session: Session) {
-        guard checks[item.id] == nil, items.contains(item) else { return }
+        guard items.contains(item) else { return }
         guard let state = session.state(item.accountID), let author = state.me?.accountId else {
             set(item.id, .waiting)
             return
         }
+        if let running = checks[item.id] {
+            // A check begun with an earlier sign-in can take no answer any more: start over with the new one.
+            guard !state.accepts(running.client) else { return }
+            running.task.cancel()
+        }
         let client = state.client
         set(item.id, .checking)
-        checks[item.id] = Task {
+        let task = Task {
             defer { if !Task.isCancelled { checks[item.id] = nil } }
             let start = ContinuousClock.now
             var since = Date.distantPast
@@ -291,6 +298,7 @@ final class Outbox {
             }
             set(item.id, .unconfirmed)
         }
+        checks[item.id] = (client, task)
     }
 
     func retry(_ item: OutboxItem, session: Session) {

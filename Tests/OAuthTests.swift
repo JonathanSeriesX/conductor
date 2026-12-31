@@ -216,6 +216,23 @@ private final class OAuthStub: StubProtocol {
         XCTAssertEqual(rotations, 2)
     }
 
+    /// The sign-in failed before the comment went out: Outbox offers Retry rather than ask Jira for it.
+    func testACommentWhoseSignInCannotBeRefreshedOrSavedIsNotSent() async throws {
+        let refused = account(expires: .distantPast)
+        let unsaved = account(expires: .distantPast)
+        unsaved.oauth?.save = { false }
+        for (a, status) in [(refused, 502), (unsaved, 200)] {
+            OAuthStub.state.withLock { ($0.requests, $0.refreshStatus) = ([], status) }
+            do {
+                _ = try await JiraClient(account: a).addComment("QA-14", body: .document(markdown: "Text"))
+                XCTFail("Sent without a sign-in")
+            } catch {
+                XCTAssertEqual(OutboxItem.Delivery.failure(error), .notSent(error.localizedDescription))
+            }
+            XCTAssertEqual(requests.map(\.url?.path), ["/oauth/refresh"])
+        }
+    }
+
     func testARevokedSignInMarksItsAccount() async throws {
         let session = Session(accounts: [])
         let st = try await session.add(account())

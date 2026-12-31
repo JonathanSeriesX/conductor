@@ -17,6 +17,9 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(Status.failure(URLError(.networkConnectionLost)), .checking)
         XCTAssertEqual(Status.failure(URLError(.timedOut)), .checking)
         XCTAssertEqual(Status.failure(CancellationError()), .checking)
+        for failure in [OAuth.Failure.signIn, .save] {
+            XCTAssertEqual(Status.failure(failure), .notSent(failure.localizedDescription))
+        }
         for status in [408, 500, 502, 503, 504] {
             XCTAssertEqual(Status.failure(JiraError(status: status, data: Data())), .checking)
         }
@@ -367,6 +370,30 @@ final class OutboxTests: XCTestCase {
         defer { session.remove(fresh) }
         let left = await left(5)
         XCTAssertEqual(left, Array(Self.saved.prefix(5)))
+        XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
+    }
+
+    /// The check that was running can no longer take an answer: the new sign-in looks from the start.
+    @MainActor func testSigningInAgainDuringACheckChecksWithTheNewSignIn() async throws {
+        OutboxStub.jira.withLock { $0.has = false }
+        let (session, _) = try signedIn()
+        let box = Outbox.shared
+        var receipts: [OutboxItem] = []
+        let receipt = box.posted.sink { receipts.append($0) }
+        defer { receipt.cancel() }
+        let item = OutboxItem(
+            accountID: account.id,
+            content: .message(key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:])))
+        box.failed(item, error: URLError(.timedOut), session: session)
+        await waitFor { asked == ["GET comment"] }
+        OutboxStub.jira.withLock { $0.has = true }
+        var fresh = account
+        fresh.token = "fresh"
+        _ = try await session.add(fresh)
+        defer { session.remove(fresh) }
+        await waitFor("still checking") { !receipts.isEmpty }
+        XCTAssertEqual(receipts.map(\.id), [item.id])
+        XCTAssertFalse(box.items.contains { $0.id == item.id })
         XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
     }
 
