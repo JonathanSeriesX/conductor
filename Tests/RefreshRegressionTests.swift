@@ -503,6 +503,17 @@ final class RefreshRegressionTests: XCTestCase {
         try await verify("arrival at the end") { $0.comments = 45 }
         try await verify("grow above the end") { $0.paragraphs = 90 }
         try await verify("shrink above the end") { $0.paragraphs = 0 }
+        // SwiftUI can scroll again after AppKit has already kept the row in place (CON-462).
+        if newest {
+            try await verify("description grows and comments arrive at the end") {
+                $0.paragraphs = 90
+                $0.comments = 59
+            }
+            try await verify("description shrinks and comments disappear at the end") {
+                $0.paragraphs = 0
+                $0.comments = 49
+            }
+        }
 
         // A refresh at the very top must leave the page there even if the first comment is visible.
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: -scroll.contentInsets.top))

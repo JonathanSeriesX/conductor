@@ -1063,6 +1063,10 @@ private struct IssuePage: View, @MainActor Equatable {
                         standalone: !embedded, reveal: pageReveal, shown: store.displayed,
                         refresh: { perform(.refresh) }))
             }
+            // In the preview SwiftUI can scroll a second time after the thread has restored the row.
+            .transaction {
+                if embedded { $0.scrollContentOffsetAdjustmentBehavior = .disabled }
+            }
             // The toolbar has no background, so blur what scrolls under it instead of letting buttons sit on text.
             .modifier(ScrolledWatch(on: embedded))
             // When the next issue is on screen, not when it was asked for: the previous one stays until then. By

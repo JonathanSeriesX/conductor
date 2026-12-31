@@ -753,8 +753,9 @@ private struct HostedEditor: View {
         probe.font = nameFont
         return probe.fittingSize.height
     }()
-    /// With Edit and Delete on the line: a symbol in a SwiftUI label at the body size is 16.5 points tall.
-    static let buttonHeaderHeight: CGFloat = max(headerHeight, 16.5)
+    /// The buttons need 16.5 pt. Use whole points so a new row above the reader moves the page by
+    /// an exact number of pixels even at 1×. A half point past the page end blocks the entire scroll.
+    static let buttonHeaderHeight: CGFloat = ceil(max(headerHeight, 16.5))
     private static let placeholder = NSImage(
         systemSymbolName: "person.crop.circle.fill", accessibilityDescription: nil)!
         .withSymbolConfiguration(.init(pointSize: 19, weight: .regular))!
