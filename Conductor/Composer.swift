@@ -634,7 +634,13 @@ struct Composer: View {
                 let url = try await upload(image.bytes(), image.name)
                 // The attachment is already on its issue. A different editor must not receive the link or focus.
                 guard typed.uploadSession == session else { return }
-                wrap("[\(image.name)](\(url.absoluteString))", "")
+                let link = "[\(image.name)](\(url.absoluteString))"
+                if textView != nil {
+                    wrap(link, "")
+                } else {  // Its author has moved on: the keyboard stays where it is now (CON-496).
+                    handOver(typed)
+                    text += link
+                }
             } catch {
                 guard typed.uploadSession == session else { return }
                 self.error = String(localized: "Couldn't upload the image: \(error.localizedDescription)")

@@ -1139,11 +1139,12 @@ final class ComposerLongTextTests: XCTestCase {
         @ObservationIgnored var writes = 0
         /// The draft it was given to keep.
         @ObservationIgnored var kept: String?
+        @ObservationIgnored var upload: ((Data, String) async throws -> URL)?
         init(_ text: String) { self.text = text }
         var composer: some View {
             Composer(
                 text: Binding(get: { self.text }, set: { self.text = $0 }), mentions: .constant([:]), minHeight: 44,
-                maxHeight: 260, keep: { self.kept = $0 })
+                maxHeight: 260, uploadImage: upload, keep: { self.kept = $0 })
         }
     }
 
@@ -1266,6 +1267,85 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertEqual(one.text, "draft1")
         XCTAssertEqual(one.kept, "draft1")
         XCTAssertEqual(one.writes, 1)
+    }
+
+    /// A picture takes a while to upload, and by then its author may be typing in another box: the link took the keyboard
+    /// back, and the rest of the words with it (CON-496).
+    @MainActor func testAnUploadedPictureLeavesTheKeyboardInTheOtherBox() async throws {
+        for stays in [true, false] {
+            let (owner, other) = (Owner("Some text here"), Owner("Other"))
+            let (gate, upload) = AsyncStream<Void>.makeStream()
+            var uploading = false
+            owner.upload = { _, _ in
+                uploading = true
+                for await _ in gate {}
+                return URL(string: "https://uploads.invalid/1")!
+            }
+            // A panel takes the keyboard even while another app is active.
+            let window = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled, .nonactivatingPanel],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = NSHostingView(
+                rootView: VStack {
+                    owner.composer
+                    other.composer
+                })
+            window.makeKeyAndOrderFront(nil)
+            func views<V: NSView>(_ v: NSView?, _: V.Type) -> [V] {
+                guard let v else { return [] }
+                return ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { views($0, V.self) }
+            }
+            func editor(_ text: String) -> NSTextView? {
+                views(window.contentView, NSTextView.self).first { $0.string == text }
+            }
+            await waitFor("no boxes") { editor(owner.text) != nil && editor(other.text) != nil }
+            let box = try XCTUnwrap(editor(owner.text))
+            let elsewhere = try XCTUnwrap(editor(other.text))
+            window.makeFirstResponder(box)
+            box.setSelectedRange(NSRange(location: 14, length: 0))
+            box.insertText("!", replacementRange: box.selectedRange())
+            box.setSelectedRange(NSRange(location: 5, length: 4))
+            await waitFor("no box takes ⌘V") {
+                pastePicture(in: views(window.contentView, WindowEventMonitor.MonitorView.self), of: window)
+            }
+            await waitFor("the picture is not uploading") { uploading }
+            if !stays { window.makeFirstResponder(elsewhere) }
+            upload.finish()
+            await waitFor("no link") {
+                if !window.isKeyWindow { window.makeKey() }  // another app's window can take that away
+                return owner.text.contains("uploads.invalid") && box.string == owner.text
+            }
+            let link = owner.text.utf16.count - "Some text here!".utf16.count
+            // In front of the selection, which stays; or at the end, with the caret after it.
+            let selection = stays ? NSRange(location: 5 + link, length: 4) : NSRange(location: 15 + link, length: 0)
+            await waitFor("the selection is elsewhere") {
+                if !window.isKeyWindow { window.makeKey() }
+                return box.selectedRange() == selection
+            }
+            for _ in 0..<10 { try await Task.sleep(for: .milliseconds(10)) }  // time for a box to take the keyboard
+            XCTAssertTrue(window.firstResponder === (stays ? box : elsewhere))
+            XCTAssertTrue(owner.text.hasPrefix(stays ? "Some [" : "Some text here!["), owner.text)
+            XCTAssertTrue(
+                owner.text.hasSuffix("](https://uploads.invalid/1)" + (stays ? "text here!" : "")), owner.text)
+            XCTAssertEqual(elsewhere.string, "Other")
+        }
+    }
+
+    /// Whether a box takes ⌘V with a picture, on a pasteboard of the test's own: the general one is in use.
+    @MainActor private func pastePicture(in boxes: [WindowEventMonitor.MonitorView], of window: NSWindow) -> Bool {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setData(Data("picture".utf8), forType: .png)
+        let method = class_getClassMethod(NSPasteboard.self, #selector(getter: NSPasteboard.general))!
+        let own: @convention(block) (AnyObject) -> NSPasteboard = { _ in board }
+        let general = method_setImplementation(method, imp_implementationWithBlock(own))
+        defer { method_setImplementation(method, general) }
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+        return boxes.contains { $0.handler(event) == nil }
     }
 
     @MainActor func testTheOwnersOwnTextWinsOverWhatWasTyped() throws {
