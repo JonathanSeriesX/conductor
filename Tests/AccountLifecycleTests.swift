@@ -5,7 +5,7 @@ import XCTest
 
 @testable import Conductor
 
-private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
+private final class AccountLifecycleStub: StubProtocol {
     struct Route: Hashable {
         let host: String
         let token: String
@@ -27,7 +27,7 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
     private struct Fixture {
         var requests: Set<Route> = []
         var holds: Set<Route> = []
-        var waiting: [Route: AccountLifecycleStub] = [:]
+        var waiting: [Route: Unchecked<AccountLifecycleStub>] = [:]
     }
     private static let fixture = Mutex(Fixture())
 
@@ -49,20 +49,19 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         fixture.withLock {
             $0.holds.remove(route)
             return $0.waiting.removeValue(forKey: route)
-        }
+        }?.value
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host()?.hasSuffix(".account-test.invalid") == true
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         let route = Route(request)
         let held = Self.fixture.withLock {
             $0.requests.insert(route)
             guard $0.holds.remove(route) != nil else { return false }
-            $0.waiting[route] = self
+            $0.waiting[route] = Unchecked(value: self)
             return true
         }
         if !held { answer(route) }
@@ -70,7 +69,7 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {
         let route = Route(request)
-        Self.fixture.withLock { if $0.waiting[route] === self { $0.waiting[route] = nil } }
+        Self.fixture.withLock { if $0.waiting[route]?.value === self { $0.waiting[route] = nil } }
     }
 
     private func answer(_ route: Route, displayName: String? = nil) {
@@ -102,10 +101,7 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         default:
             (status, body) = (403, "{}")
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body, status: status)
     }
 }
 
@@ -132,14 +128,6 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
         let account = Account(site: URL(string: "https://\(host)")!, email: "tester", token: token)
         fixtures.append(account)
         return account
-    }
-
-    private func waitFor(_ predicate: () -> Bool, at line: UInt = #line) async {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !predicate(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertTrue(predicate(), "Timed out waiting for fixture", line: line)
     }
 
     func testUnlockRestoresCacheWithoutAWindowOrWaitingForJira() async {

@@ -13,11 +13,7 @@ final class ListPatchTests: XCTestCase {
         let b = site("reopen-b")
         let f = Smart.assigned.filters(account: nil)
         let name = "list-" + DiskCache.hash(f.jql)
-        let issue = try a.client.decoder.decode(
-            Issue.self,
-            from: Data(
-                #"{"id":"1","key":"QA-1","fields":{"summary":"Original","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                    .utf8))
+        let issue = try a.client.decoder.decode(Issue.self, from: Data(issueJSON("QA-1", summary: "Original").utf8))
         a.lists[name] = [issue]
         let store = IssueListStore()
         store.reopen(f, accounts: [a, b])
@@ -43,11 +39,7 @@ final class ListPatchTests: XCTestCase {
             AccountState(account: Account(site: URL(string: "https://\(h).atlassian.net")!, email: "e", token: "t"))
         }
         let (a, b) = (site("a"), site("b"))
-        let issue = try a.client.decoder.decode(
-            Issue.self,
-            from: Data(
-                #"{"id":"1","key":"ABC-12","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                    .utf8))
+        let issue = try a.client.decoder.decode(Issue.self, from: Data(issueJSON("ABC-12").utf8))
         let store = IssueListStore()
         store.rows = [ListRow(issue: issue, state: a), ListRow(issue: issue, state: b)]
         store.patch([IssueTarget(accountID: b.id, key: "ABC-12")]) { $0.fields.summary = "changed" }
@@ -56,11 +48,7 @@ final class ListPatchTests: XCTestCase {
 
     @MainActor func testEditsKeepTheHeightSweepUntilRowIdentityOrLayoutChanges() throws {
         let state = AccountState(account: Account(site: URL(string: "https://rows.invalid")!, email: "e", token: "t"))
-        let issue = try state.client.decoder.decode(
-            Issue.self,
-            from: Data(
-                #"{"id":"1","key":"QA-1","fields":{"summary":"Original","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                    .utf8))
+        let issue = try state.client.decoder.decode(Issue.self, from: Data(issueJSON("QA-1", summary: "Original").utf8))
         let store = IssueListStore()
         let row = ListRow(issue: issue, state: state)
         store.rows = [row]
@@ -267,14 +255,10 @@ extension ListPatchTests {
     /// CON-302. A new query can contain exactly the same rows, so a table diff will not
     /// interrupt an arrow-key glide. The previous animation must not carry the new list away.
     @MainActor func testSwitchWhileScrollingOpensAtTheTop() throws {
-        let env = ProcessInfo.processInfo.environment
-        try XCTSkipIf(env.keys.contains { $0.hasPrefix("CONDUCTOR_SITE") || $0.hasPrefix("CONDUCTOR_TOKEN") })
-        let session = Session()
-        try XCTSkipUnless(session.accounts.isEmpty)
+        let session = Session(accounts: [])
         let state = AccountState(account: Account(site: URL(string: "https://scroll.invalid")!, email: "e", token: "t"))
         var rows = try (1...81).map { n in
-            let json =
-                #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"row","status":{"id":"1","name":"Open","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            let json = issueJSON("QA-\(n)", id: "\(n)", summary: "row")
             let issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
             return DisplayRow(row: ListRow(issue: issue, state: state))
         }
@@ -345,8 +329,7 @@ extension ListPatchTests {
     @MainActor func testUnchangedWholeListTouchesOnlyItsOwnLastSave() throws {
         let state = AccountState(account: Account(site: URL(string: "https://cache.invalid")!, email: "e", token: "t"))
         func row(_ n: Int, summary: String = "row") throws -> ListRow {
-            let json =
-                #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"\#(summary)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            let json = issueJSON("QA-\(n)", id: "\(n)", summary: summary)
             return ListRow(issue: try JSONDecoder().decode(Issue.self, from: Data(json.utf8)), state: state)
         }
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

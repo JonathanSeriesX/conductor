@@ -14,16 +14,10 @@ import XCTest
 }
 
 /// Fails every request to refused.atlassian.net.
-private final class RefusedStub: URLProtocol {
+private final class RefusedStub: StubProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "refused.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
     override func startLoading() {
-        client?.urlProtocol(
-            self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer("{}", status: 500)
     }
 }
 
@@ -61,10 +55,11 @@ private struct Switched: View {
     private var session: Session!
     private var state: AccountState!
     private var hint: Data?
+    /// What a test of ages counts to: a minute either way is the same day.
+    private let noon = Calendar.current.startOfDay(for: .now).addingTimeInterval(12 * 3600)
 
     override func setUp() async throws {
-        session = Session()
-        try XCTSkipUnless(session.accounts.isEmpty)
+        session = Session(accounts: [])
         hint = UserDefaults.conductor.data(forKey: "lastIssueWindows")
         state = AccountState(account: Account(site: URL(string: "https://kept.invalid")!, email: "e", token: "t"))
         state.colorName = "blue"  // not dealt one, which is saved
@@ -72,7 +67,7 @@ private struct Switched: View {
     }
 
     override func tearDown() async throws {
-        guard state != nil else { return }
+        ageClock = { .now }
         for w in NSApp.windows where w.delegate is IssueWindowController && w.isVisible { w.close() }
         try await Task.sleep(for: .milliseconds(100))  // their bookkeeping
         UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
@@ -158,8 +153,8 @@ private struct Switched: View {
 
     /// A page laid out ahead said "1 minute ago" however much later its window came up.
     func testAPageLaidOutAheadComesUpWithItsAgesAsOfNow() async throws {
-        let made = Date(timeIntervalSinceNow: -116)
-        try XCTSkipUnless(Calendar.current.isDateInToday(made))
+        let (noon, made) = (noon, noon.addingTimeInterval(-90))
+        ageClock = { noon }
         let target = try await shown("QA-1", at: made)
         let other = try await shown("QA-2")
         IssueWindows.open(other)
@@ -180,9 +175,10 @@ private struct Switched: View {
         try await Task.sleep(for: .milliseconds(100))
         let (before, old) = (relativeTime(made), try picture(updated))
         XCTAssertTrue(texts(window.contentView).contains(before))
-        try await Task.sleep(for: .seconds(121 + made.timeIntervalSinceNow))
+        ageClock = { noon.addingTimeInterval(60) }
         let now = relativeTime(made)
         XCTAssertNotEqual(now, before)
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(texts(window.contentView).contains(before), "the closed page is as it was laid out")
         XCTAssertEqual(try picture(updated), old)
 
@@ -240,17 +236,18 @@ private struct Switched: View {
 
     /// A window left open went on saying "1 minute ago" when it was come back to an hour later.
     func testAWindowComeBackToSaysItsAgesAsOfNow() async throws {
-        let made = Date(timeIntervalSinceNow: -117)
-        try XCTSkipUnless(Calendar.current.isDateInToday(made))
+        let (noon, made) = (noon, noon.addingTimeInterval(-90))
+        ageClock = { noon }
         let target = try await shown("QA-1", at: made)
         IssueWindows.open(target)
         let window = try XCTUnwrap(IssueWindows.window(for: target))
         await IssueWindows.opening?.value
         let before = relativeTime(made)
         XCTAssertTrue(texts(window.contentView).contains(before))
-        try await Task.sleep(for: .seconds(121 + made.timeIntervalSinceNow))
+        ageClock = { noon.addingTimeInterval(60) }
         let now = relativeTime(made)
         XCTAssertNotEqual(now, before)
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(texts(window.contentView).contains(before))
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         try await Task.sleep(for: .milliseconds(50))

@@ -56,8 +56,7 @@ final class IssueDetailRaceTests: XCTestCase {
     }
 
     @MainActor private func store() throws -> IssueDetailStore {
-        let json =
-            #"{"id":"1","key":"QA-1","fields":{"summary":"Old","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+        let json = issueJSON("QA-1", summary: "Old")
         let issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
         return IssueDetailStore(
             seed: PageSeed(
@@ -75,7 +74,7 @@ final class IssueDetailRaceTests: XCTestCase {
             try JSONDecoder().decode(
                 Issue.self,
                 from: Data(
-                    #"{"id":"\#(t.key)","key":"\#(t.key)","fields":{"summary":"Original","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}"#
+                    issueJSON(t.key, id: t.key, summary: "Original", more: #","comment":{"comments":[],"total":0}"#)
                         .utf8))
         }
         let writes = IssueWrites()
@@ -426,7 +425,7 @@ extension IssueDetailRaceTests {
         XCTAssertEqual(draft.mark, .init(comment: true, replies: []))
     }
 
-    func testInterruptedReplyKeepsTheParentAndNewerText() throws {
+    func testUnsentReplyKeepsTheParentAndNewerText() throws {
         var draft = IssueDraft()
         draft.pendingReply = .init(root: "9", message: .init(text: "First @Ann", mentions: ["Ann": "1"]))
         draft.setReply("9", .init(text: "Next @Bob", mentions: ["Bob": "2"]))
@@ -439,7 +438,7 @@ extension IssueDetailRaceTests {
         XCTAssertNil(restored.pendingReply)
     }
 
-    func testInterruptedSendKeepsBothDraftsAndTheirMentions() throws {
+    func testUnsentCommentKeepsBothDraftsAndTheirMentions() throws {
         var draft = IssueDraft(comment: "Next @Bob", commentMentions: ["Bob": "2"])
         draft.pendingComment = .init(text: "First @Ann", mentions: ["Ann": "1"])
         var restored = try JSONDecoder().decode(IssueDraft.self, from: JSONEncoder().encode(draft))
@@ -447,6 +446,63 @@ extension IssueDetailRaceTests {
         XCTAssertEqual(restored.comment, "First @Ann\n\nNext @Bob")
         XCTAssertEqual(restored.commentMentions, ["Ann": "1", "Bob": "2"])
         XCTAssertNil(restored.pendingComment)
+    }
+
+    /// A quit before Jira answered: the next launch moves each attempt to Outbox as it was sent, once, and leaves what
+    /// was typed after it in its editor.
+    @MainActor func testRelaunchMovesInterruptedSendsToOutbox() async throws {
+        let name = "test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let target = IssueTarget(accountID: UUID(), key: "QA-14")
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: name)
+            Outbox.shared.forget(account: target.accountID)
+        }
+        func forms() -> [CreateDraft]? {
+            defaults.data(forKey: "createDrafts").flatMap { try? JSONDecoder().decode([CreateDraft].self, from: $0) }
+        }
+        let comment = IssueDraft.Message(text: "First @Ann", mentions: ["Ann": "1"])
+        let reply = IssueDraft.Message(text: "Reply @Bob", mentions: ["Bob": "2"])
+        let next = IssueDraft.Message(text: "Next reply", mentions: [:])
+        let fields: [String: JSONValue] = ["summary": .string("Task")]
+        let task = CreateDraft(
+            request: CreateRequest(accountID: target.accountID, projectKey: "QA"), accountID: target.accountID,
+            projectKey: "QA", summary: "Task", text: "Details", updated: Date(timeIntervalSinceReferenceDate: 500))
+
+        let quit = Drafts(defaults: defaults)
+        quit.send(target, text: comment.text, mentions: comment.mentions)
+        quit.sendReply(target, root: "9", message: reply)
+        quit.update(target) {
+            $0.comment = "Next comment"
+            $0.setReply("9", next)
+        }
+        var submitted = task
+        submitted.pendingFields = fields
+        quit.set(submitted)
+        let sentAt = quit[target].commentSentAt
+        await quit.waitForSave()
+        await waitFor { forms()?.count == 1 }
+
+        for launch in 1...2 {
+            let drafts = Drafts(defaults: defaults)
+            let items = Outbox.shared.items.filter { $0.accountID == target.accountID }
+            XCTAssertEqual(items.count, 3, "launch \(launch)")
+            XCTAssertTrue(items.allSatisfy { $0.delivery == .checking })
+            let sent = items.first { $0.content == .message(key: "QA-14", root: nil, message: comment) }
+            XCTAssertNotNil(sent)
+            XCTAssertEqual(sent?.date, sentAt)
+            XCTAssertTrue(items.contains { $0.content == .message(key: "QA-14", root: "9", message: reply) })
+            let form = items.first { $0.content == .create(task, fields: fields) }
+            XCTAssertEqual(form?.id, task.id)
+            XCTAssertEqual(form?.date, task.updated)
+            XCTAssertNil(drafts[target].pendingComment)
+            XCTAssertNil(drafts[target].pendingReply)
+            XCTAssertEqual(drafts[target].comment, "Next comment")
+            XCTAssertEqual(drafts[target].replies, ["9": next])
+            XCTAssertTrue(drafts.creates.isEmpty)
+            await drafts.waitForSave()
+            await waitFor { forms()?.isEmpty == true }
+        }
     }
 
     /// Two deletions and an edit at once: each shows at once, and the ones Jira refuses come back alone, in place.
@@ -556,11 +612,7 @@ extension IssueDetailRaceTests {
     @MainActor func testPartialBatchRollsBackOnlyTheFailedRow() async throws {
         let writes = IssueWrites()
         let first = try XCTUnwrap(store().issue)
-        let second = try JSONDecoder().decode(
-            Issue.self,
-            from: Data(
-                #"{"id":"2","key":"QA-2","fields":{"summary":"Two","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                    .utf8))
+        let second = try JSONDecoder().decode(Issue.self, from: Data(issueJSON("QA-2", id: "2", summary: "Two").utf8))
         var rows = [first, second]
         let job = writes.batch(
             rows, \.fields.summary, to: { _ in "Provisional" },

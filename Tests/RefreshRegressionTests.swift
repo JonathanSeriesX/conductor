@@ -11,10 +11,7 @@ final class RefreshRegressionTests: XCTestCase {
         let column = BoardConfiguration.Column(name: "To Do", statuses: [.init(id: "1")], min: nil, max: nil)
         let cards = try (1...40).map { n in
             try JSONDecoder().decode(
-                Issue.self,
-                from: Data(
-                    #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"Sample card \#(n)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                        .utf8))
+                Issue.self, from: Data(issueJSON("QA-\(n)", id: "\(n)", summary: "Sample card \(n)").utf8))
         }
         func content(_ issues: [Issue]) -> some View {
             BoardColumn(
@@ -161,7 +158,7 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertEqual(refreshes, [0, 0, 0])
         for (index, w) in windows.enumerated() {
             w.orderFrontRegardless()
-            for _ in 0..<50 where refreshes[index] == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            await waitFor { refreshes[index] > 0 }
             XCTAssertEqual(refreshes, surfaces.indices.map { $0 <= index ? 1 : 0 })
         }
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -188,9 +185,7 @@ final class RefreshRegressionTests: XCTestCase {
         let filters = ListFilters(project: "QA", text: "mixed")
         func check(_ scope: WindowRefresh.Scope?, _ expected: [String]) async throws {
             await list.load(filters, accounts: states, automatic: scope)
-            for _ in 0..<50 where OutsideStub.jira.withLock({ $0.counts.count }) < expected.count {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            await waitFor { OutsideStub.jira.withLock { $0.counts.count } >= expected.count }
             let requests = OutsideStub.jira.withLock { j in
                 defer {
                     j.counts = []
@@ -273,11 +268,7 @@ final class RefreshRegressionTests: XCTestCase {
         let view = Columns(list: list, filters: filters, page: page)
         window.contentView = NSHostingView(rootView: view.environment(session).environment(\.jira, state))
         window.orderFrontRegardless()
-        func wait(_ ready: () -> Bool) async throws {
-            for _ in 0..<150 where !ready() { try await Task.sleep(for: .milliseconds(20)) }
-            XCTAssertTrue(ready())
-        }
-        try await wait { !list.isLoading && preview.displayed == target && preview.asking == nil }
+        await waitFor { !list.isLoading && preview.displayed == target && preview.asking == nil }
         await standalone.load(state, key: target.key)
         XCTAssertEqual(standalone.issue?.fields.summary, "first")
         OutsideStub.jira.withLock {
@@ -288,7 +279,7 @@ final class RefreshRegressionTests: XCTestCase {
         let main = RefreshCommand.list(list, preview: true)
         XCTAssertEqual(main.title, "Refresh List and Issue")
         main.run(in: session)
-        try await wait {
+        await waitFor {
             list.rows.first?.issue.fields.summary == "second" && preview.issue?.fields.summary == "second"
                 && preview.refreshing == nil
         }
@@ -297,7 +288,7 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertEqual(issue.title, "Refresh Issue")
         issue.run(in: session)
         issue.run(in: session)
-        try await wait { standalone.issue?.fields.summary == "second" && standalone.refreshing == nil }
+        await waitFor { standalone.issue?.fields.summary == "second" && standalone.refreshing == nil }
         XCTAssertEqual(OutsideStub.jira.withLock { $0.lists }, ["token"])
         XCTAssertEqual(OutsideStub.jira.withLock { $0.stamps }, 2)
         XCTAssertEqual(standalone.manualRefreshes, 1)
@@ -308,7 +299,7 @@ final class RefreshRegressionTests: XCTestCase {
         OutsideStub.jira.withLock { $0.children = ["QA-5"] }
         list.isLoading = true
         main.run(in: session)
-        try await wait { preview.children.map(\.key) == ["QA-5"] && preview.refreshing == nil }
+        await waitFor { preview.children.map(\.key) == ["QA-5"] && preview.refreshing == nil }
         XCTAssertEqual(list.refreshesAsked, 1)
         XCTAssertEqual(OutsideStub.jira.withLock { $0.lists }, ["token"])
         await standalone.refreshIssue(state, key: target.key)
@@ -331,8 +322,7 @@ final class RefreshRegressionTests: XCTestCase {
                 let issue = try state.client.decoder.decode(
                     Issue.self,
                     from: Data(
-                        #"{"id":"\#(id)","key":"QA-\#(number)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"priority":{"id":"3","name":"Medium"}}}"#
-                            .utf8))
+                        issueJSON("QA-\(number)", id: "\(id)", more: #","priority":{"id":"3","name":"Medium"}"#).utf8))
                 return ListRow(issue: issue, state: state)
             }
             // The previous sort had QA-9 first, and QA-11 joined on this refresh.
@@ -403,13 +393,11 @@ final class RefreshRegressionTests: XCTestCase {
         func first<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
             (view as? T) ?? view.subviews.lazy.compactMap { first(type, in: $0) }.first
         }
-        var row: CommentRowView?
-        for _ in 0..<40 where row == nil {
+        await waitFor {
             hosted.layoutSubtreeIfNeeded()
-            row = first(CommentRowView.self, in: hosted)
-            if row == nil { try await Task.sleep(for: .milliseconds(25)) }
+            return first(CommentRowView.self, in: hosted) != nil
         }
-        let existing = try XCTUnwrap(row)
+        let existing = try XCTUnwrap(first(CommentRowView.self, in: hosted))
         let label = try XCTUnwrap(
             existing.subviews.compactMap { $0 as? NSTextField }.first { $0.toolTip == created.formatted() })
         let age = relativeTime(created)
@@ -417,9 +405,8 @@ final class RefreshRegressionTests: XCTestCase {
         // Put a stale age into the live label instead of waiting for the clock to reach its next displayed unit.
         label.stringValue = "stale age"
         store.shown += 1
-        for _ in 0..<40 where label.stringValue != age { try await Task.sleep(for: .milliseconds(25)) }
+        await waitFor { label.stringValue == age }
         XCTAssertTrue(existing === first(CommentRowView.self, in: hosted))
-        XCTAssertEqual(label.stringValue, age)
     }
 
     /// An issue changed outside the app went unseen until Refresh (CON-452). The page asks Jira for the issue's stamp,
@@ -504,9 +491,7 @@ final class RefreshRegressionTests: XCTestCase {
             j.children = ["QA-7"]
         }
         await check(true, true, ["stamp", "issue", "comment", "children", "transitions", "editmeta", "more"])
-        for _ in 0..<100 where preview.related["QA-7"] == nil || window.related["QA-7"] == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitFor { preview.related["QA-7"] != nil && window.related["QA-7"] != nil }
         XCTAssertEqual(OutsideStub.jira.withLock { $0.relatedSearches }, 1)
         for store in [preview, window] {
             XCTAssertEqual(store.related["QA-7"]?.fields.summary, "related")
@@ -546,10 +531,7 @@ final class RefreshRegressionTests: XCTestCase {
         func hold(_ store: IssueDetailStore) async throws -> Task<Void, Never> {
             OutsideStub.jira.withLock { $0.holdStamp = true }
             let task = Task { await store.check(state, key: "QA-1", children: false) }
-            for _ in 0..<200 where !OutsideStub.waiting {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            XCTAssertTrue(OutsideStub.waiting)
+            await waitFor { OutsideStub.waiting }
             return task
         }
 
@@ -593,9 +575,7 @@ final class RefreshRegressionTests: XCTestCase {
                 return (j.loads, j.stamps)
             }
             let fresh = Task { await window.check(state, key: "QA-1", children: false) }
-            for _ in 0..<100 where OutsideStub.jira.withLock({ $0.stamps }) == before.1 {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            await waitFor { OutsideStub.jira.withLock { $0.stamps } > before.1 }
             OutsideStub.release()
             await stale.value
             await fresh.value
@@ -611,12 +591,17 @@ final class RefreshRegressionTests: XCTestCase {
         try await checkReadingPosition(embedded: true, newest: true, oauth: false)
     }
 
-    @MainActor func testOAuthRefreshKeepsPositionInPreviewAndIssueWindow() async throws {
-        for embedded in [true, false] {
-            for newest in [true, false] {
-                try await checkReadingPosition(embedded: embedded, newest: newest, oauth: true)
-            }
-        }
+    @MainActor func testOAuthRefreshKeepsPositionInPreviewNewestFirst() async throws {
+        try await checkReadingPosition(embedded: true, newest: true, oauth: true)
+    }
+    @MainActor func testOAuthRefreshKeepsPositionInPreviewOldestFirst() async throws {
+        try await checkReadingPosition(embedded: true, newest: false, oauth: true)
+    }
+    @MainActor func testOAuthRefreshKeepsPositionInIssueWindowNewestFirst() async throws {
+        try await checkReadingPosition(embedded: false, newest: true, oauth: true)
+    }
+    @MainActor func testOAuthRefreshKeepsPositionInIssueWindowOldestFirst() async throws {
+        try await checkReadingPosition(embedded: false, newest: false, oauth: true)
     }
 
     @MainActor private func checkReadingPosition(embedded: Bool, newest: Bool, oauth: Bool) async throws {
@@ -820,7 +805,7 @@ final class RefreshRegressionTests: XCTestCase {
 }
 
 /// A Cloud site whose one epic, QA-1, changes between requests.
-private final class OutsideStub: URLProtocol, @unchecked Sendable {
+private final class OutsideStub: StubProtocol {
     struct Jira {
         var (updated, summary, subtask) = ("2026-12-30T10:00:00.000+0000", "first", "sub")
         var children: [String] = []
@@ -857,8 +842,6 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
         request.url?.host() == "outside.atlassian.net"
             || request.url?.path().hasPrefix("/ex/jira/\(cloud.uuidString.lowercased())/") == true
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let url = request.url!
@@ -947,30 +930,19 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
             Self.jira.withLock({ j in
                 guard j.holdStamp else { return false }
                 j.holdStamp = false
-                j.reply = Reply { [self] in answer(url, status, body) }
+                j.reply = Reply { [self] in answer(body, status: status) }
                 return true
             })
         {
             return
         }
-        answer(url, status, body)
-    }
-
-    private func answer(_ url: URL, _ status: Int, _ body: String) {
-        client?.urlProtocol(
-            self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body, status: status)
     }
 }
 
-private final class RefreshStub: URLProtocol {
+private final class RefreshStub: StubProtocol {
     static let hosts = ["refresh.atlassian.net", "refresh.invalid"]
     override class func canInit(with request: URLRequest) -> Bool { hosts.contains(request.url?.host() ?? "") }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let url = request.url!
@@ -979,15 +951,12 @@ private final class RefreshStub: URLProtocol {
         if path.contains("/issue/") {
             let key = url.lastPathComponent
             let pagination =
-                key == "QA-11" ? #""comment":{"comments":[],"total":1}"# : #""worklog":{"worklogs":[],"total":1}"#
+                key == "QA-11" ? #","comment":{"comments":[],"total":1}"# : #","worklog":{"worklogs":[],"total":1}"#
             switch key {
             case "QA-11", "QA-12":
-                return answer(
-                    200,
-                    #"{"id":"1","key":"\#(key)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},\#(pagination)}}"#
-                )
+                return answer(issueJSON(key, more: pagination))
             default:
-                return answer(404, #"{"errorMessages":["Missing \#(key)"]}"#)
+                return answer(#"{"errorMessages":["Missing \#(key)"]}"#, status: 404)
             }
         }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -1002,13 +971,7 @@ private final class RefreshStub: URLProtocol {
         let expectedPath = cloud ? "/rest/api/3/search/jql" : "/rest/api/2/search"
         let valid = path == expectedPath && fields == "key" && matches
         answer(
-            valid ? 200 : 400, #"{"issues":[{"key":"QA-11"},{"key":"QA-10"},{"key":"QA-9"}],"isLast":true,"total":3}"#)
-    }
-
-    private func answer(_ status: Int, _ body: String) {
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+            #"{"issues":[{"key":"QA-11"},{"key":"QA-10"},{"key":"QA-9"}],"isLast":true,"total":3}"#,
+            status: valid ? 200 : 400)
     }
 }

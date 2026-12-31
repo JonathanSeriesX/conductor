@@ -1,0 +1,61 @@
+import XCTest
+
+@testable import Conductor
+
+/// What every network stub repeats. A subclass says which requests are its own and answers them.
+class StubProtocol: URLProtocol {
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    /// The request's body: the loading system hands it over as a stream.
+    var sent: Data {
+        guard let stream = request.httpBodyStream else { return request.httpBody ?? Data() }
+        stream.open()
+        defer { stream.close() }
+        var (data, chunk) = (Data(), [UInt8](repeating: 0, count: 4096))
+        while case let n = stream.read(&chunk, maxLength: chunk.count), n > 0 { data.append(chunk, count: n) }
+        return data
+    }
+
+    func answer(_ body: String, status: Int = 200) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// Carries a stub across to whatever answers it later.
+struct Unchecked<T>: @unchecked Sendable { let value: T }
+
+/// A Task in To Do, as Jira sends it. `more` is the rest of its fields, each after a comma.
+func issueJSON(_ key: String = "QA-1", id: String = "1", summary: String = "s", more: String = "") -> String {
+    #"{"id":"\#(id)","key":"\#(key)","fields":{"summary":"\#(summary)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}\#(more)}}"#
+}
+
+/// Stops a live test before its first write unless every issue is in project QA, the only one tests may change.
+func requireQA(_ keys: [String]) throws {
+    struct NotInQA: Error { let key: String }
+    if let key = keys.first(where: { !$0.hasPrefix("QA-") }) { throw NotInQA(key: key) }
+}
+
+/// Whether something in the window takes the key as its shortcut.
+@MainActor func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags, in w: NSWindow) -> Bool {
+    w.performKeyEquivalent(
+        with: NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil,
+            characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!)
+}
+
+/// Goes on as soon as `ready`, and fails on the caller's line if that takes more than five seconds.
+@MainActor func waitFor(
+    _ what: String = "Timed out", file: StaticString = #filePath, line: UInt = #line, _ ready: () -> Bool
+) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    // Never asked again once it is true: it may press a key.
+    while !ready() {
+        guard ContinuousClock.now < deadline else { return XCTFail(what, file: file, line: line) }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}

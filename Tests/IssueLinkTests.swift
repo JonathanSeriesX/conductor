@@ -4,8 +4,8 @@ import XCTest
 
 @testable import Conductor
 
-private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
-    private static let delayed = Mutex<(hold: Bool, requests: [IssueLinkStub])>((false, []))
+private final class IssueLinkStub: StubProtocol {
+    private static let delayed = Mutex<(hold: Bool, requests: [Unchecked<IssueLinkStub>])>((false, []))
 
     static func holdDelayedAccount() {
         delayed.withLock { $0.hold = true }
@@ -17,13 +17,12 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
             $0 = (false, [])
             return requests
         }
-        for request in requests { request.answer(#"{"name":"test","displayName":"Test"}"#) }
+        for request in requests { request.value.answer(#"{"name":"test","displayName":"Test"}"#) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host()?.hasSuffix(".link-test.invalid") == true
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let host = request.url?.host()
         guard host != "slow.link-test.invalid" else { return }
@@ -32,7 +31,7 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
                 let held =
                     host == "delayed.link-test.invalid"
                     && Self.delayed.withLock {
-                        if $0.hold { $0.requests.append(self) }
+                        if $0.hold { $0.requests.append(Unchecked(value: self)) }
                         return $0.hold
                     }
                 if !held { answer(#"{"name":"test","displayName":"Test"}"#) }
@@ -48,14 +47,6 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didFailWithError: URLError(failure))
     }
 
-    private func answer(_ body: String) {
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }
 
 @MainActor final class IssueLinkTests: XCTestCase {
@@ -234,10 +225,7 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         session.open(url: URL(string: "conductor://issue/QA-27")!)
         IssueLinkStub.holdDelayedAccount()
         let restore = Task { await session.restore() }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while session.state(ready.id) == nil, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await waitFor { session.state(ready.id) != nil }
         let explicit = IssueTarget(accountID: ready.id, key: "QA-26")
         let bare = IssueTarget(accountID: ready.id, key: "QA-27")
         let earlyOrder = session.states.map(\.id)

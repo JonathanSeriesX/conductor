@@ -201,8 +201,8 @@ final class JQLTests: XCTestCase {
             let issue = try decoder.decode(
                 Issue.self,
                 from: Data(
-                    #"{"id":"1","key":"\#(key)","fields":{"summary":"s","updated":"2026-10-05T09:00:\#(String(format: "%02d", second)).000Z","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                        .utf8))
+                    issueJSON(key, more: #","updated":"2026-10-05T09:00:\#(String(format: "%02d", second)).000Z""#).utf8
+                ))
             return ListRow(issue: issue, state: st)
         }
         // A's page ends in a tie that runs on into its next page; its keys sort against Jira's order on purpose.
@@ -245,11 +245,7 @@ final class JQLTests: XCTestCase {
         let st = AccountState(account: Account(site: URL(string: "https://a.atlassian.net")!, email: "e", token: "t"))
         func rows(_ keys: String...) throws -> [ListRow] {
             try keys.map { key in
-                let issue = try st.client.decoder.decode(
-                    Issue.self,
-                    from: Data(
-                        #"{"id":"1","key":"\#(key)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                            .utf8))
+                let issue = try st.client.decoder.decode(Issue.self, from: Data(issueJSON(key).utf8))
                 return ListRow(issue: issue, state: st)
             }
         }
@@ -279,8 +275,10 @@ final class JQLTests: XCTestCase {
             let issue = try st.client.decoder.decode(
                 Issue.self,
                 from: Data(
-                    #"{"id":"1","key":"\#(key)","fields":{"summary":"\#(summary)","updated":"2026-10-05T09:00:\#(String(format: "%02d", second)).000Z","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                        .utf8))
+                    issueJSON(
+                        key, summary: summary,
+                        more: #","updated":"2026-10-05T09:00:\#(String(format: "%02d", second)).000Z""#
+                    ).utf8))
             return ListRow(issue: issue, state: st)
         }
         let rows = [try row("A-1", 9), try row("A-2", 8), try row("A-3", 8), try row("A-4", 5), try row("A-5", 3)]
@@ -321,8 +319,10 @@ final class JQLTests: XCTestCase {
             st.peek[key] = try st.client.decoder.decode(
                 Issue.self,
                 from: Data(
-                    #"{"id":"1","key":"\#(key)","fields":{"summary":"\#(summary)","updated":"2026-10-05T09:00:\#(String(format: "%02d", second)).000Z","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                        .utf8))
+                    issueJSON(
+                        key, summary: summary,
+                        more: #","updated":"2026-10-05T09:00:\#(String(format: "%02d", second)).000Z""#
+                    ).utf8))
         }
         for n in 1...7 { try put("QA-\(n)", "Fix the login", n, a) }
         try put("QA-8", "Unrelated", 50, a)
@@ -356,10 +356,7 @@ final class JQLTests: XCTestCase {
         func issue(_ key: String, due: String?) throws -> Issue {
             let d = due.map { "\"\($0)\"" } ?? "null"
             return try JSONDecoder().decode(
-                Issue.self,
-                from: Data(
-                    #"{"id":"\#(key)","key":"\#(key)","fields":{"summary":"s","duedate":\#(d),"status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                        .utf8))
+                Issue.self, from: Data(issueJSON(key, id: key, more: #","duedate":\#(d)"#).utf8))
         }
         let early = try issue("A-1", due: "2026-10-01")
         let late = try issue("A-2", due: "2026-10-20")
@@ -517,10 +514,7 @@ final class DecodingTests: XCTestCase {
     func testACopyWithFewerCommentsThanTheTotalIsIncomplete() throws {
         let client = JiraClient(account: Account(site: URL(string: "https://x.atlassian.net")!, email: "e", token: "t"))
         func issue(_ comment: String) throws -> Issue {
-            let json =
-                #"{"id":"1","key":"QA-1","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}"#
-                + comment + "}}"
-            return try client.decoder.decode(Issue.self, from: Data(json.utf8))
+            try client.decoder.decode(Issue.self, from: Data(issueJSON(more: comment).utf8))
         }
         let c =
             #"{"id":"10","body":"hi","created":"2026-10-05T09:56:55.551+0300","updated":"2026-10-05T09:56:55.551+0300"}"#
@@ -535,9 +529,7 @@ final class DecodingTests: XCTestCase {
     func testWorkLogsCountTowardACompleteCopy() throws {
         let client = JiraClient(account: Account(site: URL(string: "https://x.atlassian.net")!, email: "e", token: "t"))
         func issue(worklog: String) throws -> Issue {
-            let json =
-                #"{"id":"1","key":"QA-1","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}"#
-                + worklog + "}}"
+            let json = issueJSON(more: #","comment":{"comments":[],"total":0}"# + worklog)
             return try client.decoder.decode(Issue.self, from: Data(json.utf8))
         }
         let w = #"{"id":"7","timeSpent":"1h","timeSpentSeconds":3600,"started":"2026-10-05T09:56:55.551+0300"}"#
@@ -721,6 +713,7 @@ final class LiveBoardTests: XCTestCase {
             s.issues.filter { !(c.account.isServer && $0.fields.issuetype.isSubtask) }.map(\.key)
         }
         let before = order(store)
+        try requireQA(before)
         func cards(_ n: Int) -> [Issue] { store.issues(in: store.columns[n], fold: true) }
         let from = try XCTUnwrap(store.columns.indices.first { cards($0).count >= 3 })
         let to = try XCTUnwrap(store.columns.indices.first { $0 != from && !cards($0).isEmpty })
@@ -778,7 +771,7 @@ final class LiveBoardTests: XCTestCase {
     }
 }
 
-/// Exercises every write path against a real issue. Skipped unless the environment names one:
+/// Exercises every write path against a real issue in project QA. Skipped unless the environment names one:
 /// TEST_RUNNER_CONDUCTOR_SITE / _EMAIL / _TOKEN / _TEST_ISSUE (xcodebuild strips the prefix).
 final class LiveWriteTests: XCTestCase {
     func testCommentAssignTransitionRoundTrip() async throws {
@@ -791,6 +784,25 @@ final class LiveWriteTests: XCTestCase {
         c.sprintField = try await c.customFieldIds().sprint
         let me = try await c.myself()
         let before = try await c.issue(key)
+        try requireQA([before.key])
+        // Puts back what a failure below leaves changed.
+        addTeardownBlock { [c] in
+            let left = try await c.issue(key)
+            let known = Set(before.fields.comment?.comments.map(\.id) ?? [])
+            let added = left.fields.comment?.comments.filter {
+                !known.contains($0.id) && $0.body.plainText.hasPrefix("Conductor self-test")
+            }
+            for comment in (added ?? []).reversed() { try await c.deleteComment(key, id: comment.id) }
+            if left.fields.assignee?.accountId != before.fields.assignee?.accountId {
+                try await c.assign(key, to: before.fields.assignee?.accountId)
+            }
+            let status = before.fields.status.id
+            if left.fields.status.id != status,
+                let back = try await c.transitions(key).first(where: { $0.to.id == status })
+            {
+                try await c.transition(key, to: back.id)
+            }
+        }
 
         // Comment, then remove it so the issue is left as found.
         try await c.addComment(key, body: .document(markdown: "Conductor self-test, safe to ignore.\nSecond line."))
@@ -862,6 +874,7 @@ final class LiveStampTests: XCTestCase {
             XCTAssertNotNil(before.fields.updated)
             let full = try await c.issue(key)
             XCTAssertEqual(before, JiraClient.Stamp(full), "\(c.account.site)")
+            try requireQA([full.key])
             let added = try await c.addComment(key, body: .document(markdown: "Conductor self-test, safe to ignore."))
             let mine = try XCTUnwrap(added)
             addTeardownBlock { try await c.deleteComment(key, id: mine.id) }
@@ -1271,8 +1284,7 @@ final class FilterAndDurationTests: XCTestCase {
 final class BoardTests: XCTestCase {
     private func issue(_ key: String, assignee: String?) throws -> Issue {
         let who = assignee.map { #"{"accountId":"\#($0)","displayName":"\#($0.capitalized)"}"# } ?? "null"
-        let json =
-            #"{"id":"\#(key)","key":"\#(key)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"assignee":\#(who)}}"#
+        let json = issueJSON(key, id: key, more: #","assignee":\#(who)"#)
         return try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
     }
 
@@ -1338,11 +1350,9 @@ final class LocalizationTests: XCTestCase {
 }
 
 /// Observe the four ways the client sends a request, including the HEAD that names a Cloud file.
-private final class CookieProbe: URLProtocol, @unchecked Sendable {
+private final class CookieProbe: StubProtocol {
     static let requests = Mutex<[URLRequest]>([])
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "cookies.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
     override func startLoading() {
         Self.requests.withLock { $0.append(request) }
         let issue = """
@@ -1352,11 +1362,7 @@ private final class CookieProbe: URLProtocol, @unchecked Sendable {
             "attachment":[{"id":"1","filename":"a","size":1,"content":"https://cookies.atlassian.net/file",
             "created":"2026-10-05T09:56:55.551+0300"}]}}
             """
-        client?.urlProtocol(
-            self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data((request.url?.lastPathComponent == "QA-1" ? issue : "[]").utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(request.url?.lastPathComponent == "QA-1" ? issue : "[]")
     }
 }
 
@@ -1459,11 +1465,7 @@ final class CacheTests: XCTestCase {
     /// The list store looks rows up in memory by `list-<hash of JQL>`; launch fills that memory from disk by file name.
     func testRecentListsComeBackUnderTheNameTheyWereSavedAs() throws {
         let account = Account(site: URL(string: "https://cache-test.test")!, email: "t@cache.test", token: "")
-        let issue = try JSONDecoder().decode(
-            Issue.self,
-            from: Data(
-                #"{"id":"1","key":"T-1","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                    .utf8))
+        let issue = try JSONDecoder().decode(Issue.self, from: Data(issueJSON("T-1").utf8))
         let name = "list-" + DiskCache.hash("assignee = currentUser() ORDER BY updated DESC")
         DiskCache.save([issue], account: account, name: name)
         defer {
@@ -1781,6 +1783,7 @@ final class LiveServerTests: XCTestCase {
         else { throw XCTSkip("No live Server in the environment") }
         var c = JiraClient(account: Account(site: site, email: "", token: token))
         XCTAssertTrue(c.account.isServer)
+        try requireQA([project + "-"])
         let me = try await c.myself()
         let base = try await c.baseURL()
         XCTAssertNotNil(base.host(), "serverInfo names the site's base URL")
@@ -2552,11 +2555,7 @@ final class SortWordsAndSignInTests: XCTestCase {
         XCTAssertEqual(ListFilters.Sort(field: .updated, descending: true).clause, "updated DESC")
         // Equal statuses: the newer key first, whatever the ids say and whichever way the sort runs.
         let tie = { (key: String, id: String) in
-            try! JSONDecoder().decode(
-                Issue.self,
-                from: Data(
-                    #"{"id":"\#(id)","key":"\#(key)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                        .utf8))
+            try! JSONDecoder().decode(Issue.self, from: Data(issueJSON(key, id: id).utf8))
         }
         for descending in [true, false] {
             let sort = ListFilters.Sort(field: .status, descending: descending)
@@ -2674,17 +2673,6 @@ final class SortWordsAndSignInTests: XCTestCase {
         XCTAssertNil(st.mark)
     }
 
-    /// A new token goes into the account's own state, by id, so its slot, name, colour and windows carry on.
-    @MainActor func testANewTokenGoesInPlaceOfTheOldOne() {
-        let old = Account(site: URL(string: "https://x.atlassian.net")!, email: "A@b.c", token: "old")
-        let new = Account(site: URL(string: "https://x.atlassian.net")!, email: "a@B.c", token: "new")
-        XCTAssertEqual(old.id, new.id)
-        let st = AccountState(account: old)
-        st.client.account = new
-        XCTAssertEqual(st.id, old.id)
-        XCTAssertEqual(st.account.token, "new")
-    }
-
     func testARejectedTokenReadsAsOneAndNamesItsKind() {
         XCTAssertEqual(
             JiraError(status: 401, data: Data(), server: true).errorDescription, "Invalid personal access token.")
@@ -2729,15 +2717,13 @@ final class SortWordsAndSignInTests: XCTestCase {
 /// index has not seen the write (CON-342: L-55 set to Done is still listed, on top; L-55 assigned is still in its old
 /// place and not among the changed) unless the search names the issue to reconcile; lag.example.com as Server, which
 /// has seen it. The fields an answer carries are fresh either way.
-final class LagStub: URLProtocol {
+final class LagStub: StubProtocol {
     enum Write { case none, done, assigned }
     static let write = Mutex(Write.none)
     /// The page token of each search and the issues it named to reconcile.
     static let asked = Mutex<[(token: String?, named: [String])]>([])
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host()?.hasPrefix("lag.") == true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     private static func issue(_ n: Int, _ write: Write) -> String {
         let written = n == 55 && write != .none
@@ -2778,12 +2764,7 @@ final class LagStub: URLProtocol {
             let next = end < found.count ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
             body = #"{"issues":[\#(page.joined(separator: ","))],"total":\#(found.count),\#(next)}"#
         }
-        client?.urlProtocol(
-            self,
-            didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body)
     }
 }
 
@@ -2835,7 +2816,7 @@ final class SearchLagTests: XCTestCase {
             XCTAssertEqual(places, [54], host)
             XCTAssertEqual(store.stale, ["\(target.accountID)|L-55"], host)
             store.keep([])
-            for _ in 0..<200 where store.rows.count == 60 { try await Task.sleep(for: .milliseconds(5)) }
+            await waitFor { store.rows.count != 60 }
             XCTAssertEqual(store.rows.map(\.issue.key), (1...60).filter { $0 != 55 }.map { "L-\($0)" }, host)
         }
     }

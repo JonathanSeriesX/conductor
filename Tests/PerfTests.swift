@@ -5,30 +5,23 @@ import XCTest
 @testable import Conductor
 
 /// Answers reload.atlassian.net: every search is the same three issues, summarised as `summary` says now.
-final class ReloadStub: URLProtocol {
+final class ReloadStub: StubProtocol {
     static let summary = Mutex("s")
     /// How many searches were asked for.
     static let searches = Mutex(0)
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "reload.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let s = Self.summary.withLock { $0 }
         if request.url!.lastPathComponent == "jql" { Self.searches.withLock { $0 += 1 } }
         let issues = (1...3).map {
-            #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"\#(s)","updated":"2026-10-05T09:00:0\#(9 - $0).000+0000","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            issueJSON("R-\($0)", id: "\($0)", summary: s, more: #","updated":"2026-10-05T09:00:0\#(9 - $0).000+0000""#)
         }
         let body =
             request.url!.lastPathComponent == "approximate-count"
             ? #"{"count":3}"# : #"{"issues":[\#(issues.joined(separator: ","))],"isLast":true}"#
-        client?.urlProtocol(
-            self,
-            didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body)
     }
 }
 
@@ -124,8 +117,9 @@ final class PerfTests: XCTestCase {
                 let issue = try decoder.decode(
                     Issue.self,
                     from: Data(
-                        #"{"id":"\#(i)","key":"\#(st.host)-\#(i)","fields":{"summary":"s","updated":"2026-10-05T09:00:\#(second).000Z","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
-                            .utf8))
+                        issueJSON(
+                            "\(st.host)-\(i)", id: "\(i)", more: #","updated":"2026-10-05T09:00:\#(second).000Z""#
+                        ).utf8))
                 return ListRow(issue: issue, state: st)
             }
         }

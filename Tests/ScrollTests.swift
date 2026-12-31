@@ -206,8 +206,7 @@ final class ScrollTests: XCTestCase {
         XCTAssertEqual(list.selectedRow, -1)
         try arrow(123, NSLeftArrowFunctionKey)
         store.rows = try (1...2).map { n in
-            let json =
-                #"{"id":"\#(n)","key":"QA-\#(n)","fields":{"summary":"row","status":{"id":"1","name":"Open","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+            let json = issueJSON("QA-\(n)", id: "\(n)", summary: "row")
             return ListRow(issue: try JSONDecoder().decode(Issue.self, from: Data(json.utf8)), state: state)
         }
         settle()

@@ -3,6 +3,14 @@ import XCTest
 
 @testable import Conductor
 
+/// TextKit's proxies for the files in a text answer only AppKit's original accessibility API, and none of the
+/// NSAccessibility protocol's role, label or press. Its selectors, declared here because AppKit's own are deprecated.
+@objc private protocol AttachmentProxy {
+    @objc(accessibilityAttributeValue:) func proxyValue(_ attribute: NSAccessibility.Attribute) -> Any?
+    @objc(accessibilityActionNames) func proxyActions() -> [NSAccessibility.Action]
+    @objc(accessibilityPerformAction:) func proxyPerform(_ action: NSAccessibility.Action)
+}
+
 @MainActor final class CommentAccessibilityTests: XCTestCase {
     func testCommentActionsAndAuthorInAccessibilityTree() throws {
         let author = try JSONDecoder().decode(
@@ -88,17 +96,16 @@ import XCTest
         XCTAssertTrue((body.accessibilityValue() ?? "").contains("QA note"))
         var previews: [Attachment] = []
         thread.onPreview = { previews.append($0) }
-        // TextKit's attachment proxies expose their roles, names and actions through AppKit's original API.
         let elements = (body.accessibilityChildren() ?? []).map { $0 as AnyObject }
         func name(_ element: AnyObject) -> String? {
-            element.accessibilityLabel?() ?? element.accessibilityAttributeValue?(.description) as? String
+            element.accessibilityLabel?() ?? element.proxyValue?(.description) as? String
         }
         let missing = try XCTUnwrap(elements.first { name($0) == "Missing screenshot.png" })
-        XCTAssertEqual(missing.accessibilityAttributeValue?(.role) as? String, NSAccessibility.Role.image.rawValue)
-        XCTAssertEqual(missing.accessibilityActionNames?(), [])
+        XCTAssertEqual(missing.proxyValue?(.role) as? String, NSAccessibility.Role.image.rawValue)
+        XCTAssertEqual(missing.proxyActions?(), [])
         let preview = try XCTUnwrap(elements.first { name($0) == file.filename })
-        XCTAssertEqual(preview.accessibilityAttributeValue?(.role) as? String, NSAccessibility.Role.button.rawValue)
-        XCTAssertEqual(preview.accessibilityActionNames?(), [.press])
+        XCTAssertEqual(preview.proxyValue?(.role) as? String, NSAccessibility.Role.button.rawValue)
+        XCTAssertEqual(preview.proxyActions?(), [.press])
         XCTAssertFalse(try XCTUnwrap(preview.accessibilityFrame?()).isEmpty)
         let range = NSRange(location: 0, length: (body.string as NSString).length)
         let text = try XCTUnwrap(body.accessibilityAttributedString(for: range))
@@ -107,11 +114,11 @@ import XCTest
             if let value, let label = name(value as AnyObject) { inline.append(label) }
         }
         XCTAssertEqual(inline, [file.filename, "Missing screenshot.png"])
-        preview.accessibilityPerformAction?(.press)
+        preview.proxyPerform?(.press)
         XCTAssertEqual(previews, [file])
 
         show([], in: thread)
-        preview.accessibilityPerformAction?(.press)
+        preview.proxyPerform?(.press)
         XCTAssertEqual(previews, [file], "A reused row no longer owns the preview")
     }
 

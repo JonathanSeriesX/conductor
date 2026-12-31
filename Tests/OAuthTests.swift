@@ -4,7 +4,7 @@ import XCTest
 
 @testable import Conductor
 
-private final class OAuthStub: URLProtocol {
+private final class OAuthStub: StubProtocol {
     static let cloud = UUID()
     static let host = "oauth-\(UUID().uuidString.lowercased()).atlassian.net"
     struct State {
@@ -23,8 +23,6 @@ private final class OAuthStub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
         [host, "cdn.invalid", "api.atlassian.com", "conductor-auth.netlify.app"].contains(request.url?.host() ?? "")
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
     override func startLoading() {
         let fixture = Self.state.withLock { state in
             state.requests.append(request)
@@ -53,14 +51,7 @@ private final class OAuthStub: URLProtocol {
             body = #"{"accountId":"\#(fixture.user)","displayName":"Tester"}"#
         case "graphql":
             status = 200
-            var data = request.httpBody ?? Data()
-            if let stream = request.httpBodyStream {
-                stream.open()
-                var chunk = [UInt8](repeating: 0, count: 4096)
-                while case let n = stream.read(&chunk, maxLength: chunk.count), n > 0 { data.append(chunk, count: n) }
-                stream.close()
-            }
-            let fields = (try? JSONDecoder().decode([String: JSONValue].self, from: data)) ?? [:]
+            let fields = (try? JSONDecoder().decode([String: JSONValue].self, from: sent)) ?? [:]
             Self.state.withLock { $0.graphBodies.append(fields) }
             if fields["query"]?.string?.contains("tenantContexts") == true {
                 body = #"{"data":{"tenantContexts":[{"cloudId":"\#(Self.cloud)"}]}}"#
@@ -96,10 +87,7 @@ private final class OAuthStub: URLProtocol {
         respond(url, status, body)
     }
     private func respond(_ url: URL, _ status: Int, _ body: String) {
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body, status: status)
     }
 }
 
@@ -226,6 +214,19 @@ private final class OAuthStub: URLProtocol {
             } catch { XCTAssertTrue(error.isRejectedSignIn) }
         }
         XCTAssertEqual(rotations, 2)
+    }
+
+    func testARevokedSignInMarksItsAccount() async throws {
+        let session = Session(accounts: [])
+        let st = try await session.add(account())
+        defer { session.remove(st.account) }
+        XCTAssertNil(st.mark)
+        OAuthStub.state.withLock { ($0.deny, $0.refreshStatus) = (true, 400) }
+        do {
+            _ = try await st.client.myself()
+            XCTFail("Atlassian revoked the sign-in")
+        } catch { XCTAssertTrue(error.isRejectedSignIn) }
+        XCTAssertTrue(st.mark?.isRejectedSignIn == true, "the sidebar asks to sign in by this")
     }
 
     func testGatewayAndMediaIsolation() async throws {

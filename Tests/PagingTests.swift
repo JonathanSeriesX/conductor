@@ -7,21 +7,25 @@ import XCTest
 
 /// Answers paging.atlassian.net from memory: issue P-1 with the newest 100 of its 250 comments, the comment endpoint
 /// 100 a page, and board 7's 250 cards by token; every request's path and `startAt` is kept.
-final class PagingStub: URLProtocol {
+final class PagingStub: StubProtocol {
     static let asked = Mutex<[String]>([])
     /// The `fields` each request named, by the path's last component.
     static let fieldsAsked = Mutex<[String: String]>([:])
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "paging.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     private static func comment(_ n: Int) -> String {
         let at = String(format: "2026-10-05T%02d:%02d:00.000Z", n / 60, n % 60)
         return #"{"id":"\#(n)","body":{"type":"doc","version":1,"content":[]},"created":"\#(at)","updated":"\#(at)"}"#
     }
     private static func issue(_ key: String, comments: String = "") -> String {
-        #"{"id":"1","key":"\#(key)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}\#(comments)}}"#
+        issueJSON(key, more: comments)
+    }
+
+    private static func worklogs(_ range: Range<Int>) -> String {
+        range.map {
+            #"{"id":"\#($0)","timeSpent":"1m","timeSpentSeconds":60,"started":"2026-10-05T09:56:55.551+0300"}"#
+        }.joined(separator: ",")
     }
 
     override func startLoading() {
@@ -37,7 +41,7 @@ final class PagingStub: URLProtocol {
         // Board 8 answers nothing; board 9 its configuration but not its cards, as sprint 5 of board 7.
         if path.contains("/board/8/") || (path.contains("/board/9/") && last == "issue") || path.contains("/sprint/5/")
         {
-            return answer(500, "{}")
+            return answer("{}", status: 500)
         }
         let body: String
         switch last {
@@ -48,14 +52,14 @@ final class PagingStub: URLProtocol {
         case "jql":  // a refresh: the keys asked for, summarised "fresh", a little later
             let jql = query.first { $0.name == "jql" }?.value ?? ""
             if jql.contains("project = LONGLIST") {
-                if jql.contains("updated >=") { return answer(200, #"{"issues":[],"isLast":true}"#) }
+                if jql.contains("updated >=") { return answer(#"{"issues":[],"isLast":true}"#) }
                 let end = min(offset + size, 5076)
                 let keys = query.first { $0.name == "fields" }?.value == "key"
                 let page = (offset..<end).map { i in
                     keys ? #"{"key":"LONGLIST-\#(i + 1)"}"# : Self.issue("LONGLIST-\(i + 1)")
                 }
                 let next = end < 5076 ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
-                return answer(200, #"{"issues":[\#(page.joined(separator: ","))],\#(next)}"#)
+                return answer(#"{"issues":[\#(page.joined(separator: ","))],\#(next)}"#)
             }
             let inside = jql.split(separator: "(").last?.split(separator: ")").first ?? ""
             let page = inside.split(separator: ",").map {
@@ -64,7 +68,7 @@ final class PagingStub: URLProtocol {
             }
             let me = Unchecked(value: self)
             let reply = #"{"issues":[\#(page.joined(separator: ","))],"isLast":true}"#
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { me.value.answer(200, reply) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { me.value.answer(reply) }
             return
         case "comment":
             let page = (start..<min(start + 100, 250)).map { Self.comment($0 + 1) }.joined(separator: ",")
@@ -77,6 +81,10 @@ final class PagingStub: URLProtocol {
                 #"{"values":[\#(page.joined(separator: ","))],"startAt":\#(start),"maxResults":40,"total":250,"isLast":\#(end >= 250)}"#
         case "C-1":
             body = Self.issue("C-1")
+        case "W-1":  // the oldest 20 of its 100 work logs
+            body = Self.issue("W-1", comments: #","worklog":{"worklogs":[\#(Self.worklogs(0..<20))],"total":100}"#)
+        case "worklog":  // never more than 60 a page whatever was asked
+            body = #"{"worklogs":[\#(Self.worklogs(start..<min(start + 60, 100)))],"total":100}"#
         case "P-1":
             let newest = (150..<250).map { Self.comment($0 + 1) }.joined(separator: ",")
             body = Self.issue("P-1", comments: #","comment":{"comments":[\#(newest)],"total":250}"#)
@@ -86,28 +94,17 @@ final class PagingStub: URLProtocol {
             let next = end < 250 ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
             body = #"{"issues":[\#(page)],\#(next)}"#
         }
-        answer(200, body)
-    }
-
-    private func answer(_ status: Int, _ body: String) {
-        client?.urlProtocol(
-            self,
-            didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body)
     }
 }
 
 /// Two projects of 120 issues each on sync.atlassian.net. What changed since the last sync: nothing, or one issue a page
 /// without end. The issues carry no `updated`, which keeps them out of Spotlight.
-final class SyncStub: URLProtocol {
+final class SyncStub: StubProtocol {
     static let endless = Mutex(false)
     static let changedPages = Mutex(0)
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "sync.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -118,7 +115,7 @@ final class SyncStub: URLProtocol {
         func issue(_ n: Int) -> String {
             value("fields") == "key"
                 ? #"{"key":"\#(project)-\#(n)"}"#
-                : #"{"id":"\#(n)","key":"\#(project)-\#(n)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+                : issueJSON("\(project)-\(n)", id: "\(n)")
         }
         var body = "{}"
         if request.url!.lastPathComponent == "jql" {
@@ -130,12 +127,7 @@ final class SyncStub: URLProtocol {
             let page = (start..<end).map { issue($0 % 120 + 1) }.joined(separator: ",")
             body = #"{"issues":[\#(page)],\#(end < all ? #""nextPageToken":"\#(end)""# : #""isLast":true"#)}"#
         }
-        client?.urlProtocol(
-            self,
-            didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body)
     }
 }
 
@@ -205,12 +197,9 @@ final class ListSyncTests: XCTestCase {
         SyncStub.endless.withLock { $0 = true }
         SyncStub.changedPages.withLock { $0 = 0 }
         let load = Task { await store.load(a, accounts: [state]) }
-        for _ in 0..<400 where SyncStub.changedPages.withLock({ $0 }) < 3 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitFor { SyncStub.changedPages.withLock { $0 } >= 3 }
         store.stopLoading()
         let asked = SyncStub.changedPages.withLock { $0 }
-        XCTAssertGreaterThanOrEqual(asked, 3)
         await load.value
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertLessThanOrEqual(SyncStub.changedPages.withLock { $0 }, asked + 1)
@@ -219,8 +208,7 @@ final class ListSyncTests: XCTestCase {
     /// Search previews stop at 10,000 rows, the oldest going first.
     @MainActor func testTheRowsKeptForPreviewsAreBounded() throws {
         let state = AccountState(account: account)
-        let json =
-            #"{"id":"1","key":"A-0","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}}}"#
+        let json = issueJSON("A-0")
         let one = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
         state.rememberRow(one)
         for n in 1...10_000 {
@@ -232,9 +220,6 @@ final class ListSyncTests: XCTestCase {
         XCTAssertNotNil(state.peek["A-10000"])
     }
 }
-
-/// Carries the stub across to the queue that answers it late.
-private struct Unchecked<T>: @unchecked Sendable { let value: T }
 
 final class PagingTests: XCTestCase {
     private let client = JiraClient(
@@ -334,8 +319,7 @@ final class PagingTests: XCTestCase {
         XCTAssertNotEqual(command, .board(BoardStore()))
         command.run(in: session)
         command.run(in: session)
-        for _ in 0..<100 where store.issues.count != 250 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(store.issues.count, 250)
+        await waitFor { store.issues.count == 250 }
         XCTAssertEqual(store.manualRefreshes, 1)
         XCTAssertEqual(PagingStub.asked.withLock { $0 }, ["issue 0", "issue 0"])
         XCTAssertEqual(session.reloadTick, 0)
@@ -394,9 +378,7 @@ final class PagingTests: XCTestCase {
         let store = await boardSeven()
         let client = client
         let refresh = Task { await store.refresh(["P-1"], client: client) }
-        for _ in 0..<200 where !PagingStub.asked.withLock({ $0.contains("jql 0") }) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitFor { PagingStub.asked.withLock { $0.contains("jql 0") } }
         await store.loadIssues(client)  // done well before the refresh's answer, 300 ms after it was asked
         await refresh.value
         XCTAssertEqual(store.issues.first?.fields.summary, "s")
@@ -499,6 +481,14 @@ final class PagingTests: XCTestCase {
         let starts = PagingStub.asked.withLock { $0.filter { $0.hasPrefix("changelog ") } }
             .compactMap { Int($0.dropFirst("changelog ".count)) }.sorted()
         XCTAssertEqual(starts, Array(stride(from: 0, to: 250, by: 40)))
+    }
+
+    func testWorkLogsPastTheFirstPageComeWholeEachPageOnce() async throws {
+        let page = try await client.issue("W-1").fields.worklog
+        XCTAssertEqual(page?.worklogs.map(\.id), (0..<100).map(String.init))
+        XCTAssertEqual(page?.total, 100)
+        XCTAssertEqual(
+            PagingStub.asked.withLock { $0.filter { $0.hasPrefix("worklog") } }, ["worklog 0", "worklog 60"])
     }
 
     private final class Tally: Sendable {

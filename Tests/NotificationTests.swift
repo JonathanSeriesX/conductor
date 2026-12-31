@@ -3,7 +3,7 @@ import XCTest
 
 @testable import Conductor
 
-private final class NotificationStub: URLProtocol {
+private final class NotificationStub: StubProtocol {
     struct Request {
         let url: URL
         let authorization: String?
@@ -51,19 +51,13 @@ private final class NotificationStub: URLProtocol {
         request.url?.host()?.hasSuffix(".notice-test.invalid") == true
             || request.url?.path().hasPrefix("/ex/jira/\(cloud.uuidString.lowercased())/") == true
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let incoming = Request(url: request.url!, authorization: request.value(forHTTPHeaderField: "Authorization"))
         Self.requests.withLock { $0.append(incoming) }
         let handler = Self.handler.withLock { $0 }
         let reply = handler?(incoming) ?? Reply(status: 500, body: "{}")
-        let response = HTTPURLResponse(
-            url: incoming.url, statusCode: reply.status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(reply.body, status: reply.status)
     }
 }
 
@@ -104,6 +98,22 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
         return notices
     }
 
+    func testDefaultIntervalsOfBothBuilds() {
+        var oauth = account()
+        oauth.oauth = OAuthGrant(
+            cloudID: NotificationStub.cloud, tokens: .init(access: "test", refresh: "test", expires: .distantFuture))
+        for (appStore, background, minutes) in [
+            (false, false, 5), (false, true, 10), (true, false, 5), (true, true, 5),
+        ] {
+            func every(_ account: Account, _ setting: Int) -> Int {
+                Notifier.minutes(account, setting: setting, background: background, appStore: appStore)
+            }
+            XCTAssertEqual(every(oauth, 0), minutes, "App Store \(appStore), background \(background)")
+            XCTAssertEqual(every(account(), 0), 3)
+            for setting in [1, 3, 30] { XCTAssertEqual(every(oauth, setting), setting) }
+        }
+    }
+
     func testOAuthNotificationsContinueInBackgroundAndRespectTheSelectedInterval() async {
         var oauth = Account(site: URL(string: "https://notice-test.atlassian.net")!, email: "oauth", token: "")
         oauth.oauth = OAuthGrant(
@@ -114,11 +124,7 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
             _ = await poll(a, at: 0)
             for background in [true, false] {
                 for setting in [0, 1, 3, 5, 10, 30] {
-                    var minutes = a.oauth == nil ? 3 : 5
-                    #if !APP_STORE
-                        if background, a.oauth != nil { minutes = 10 }
-                    #endif
-                    if setting != 0 { minutes = setting }
+                    let minutes = Notifier.minutes(a, setting: setting, background: background)
                     let due = started.addingTimeInterval(Double(minutes * 60))
                     XCTAssertFalse(
                         notifier.due(

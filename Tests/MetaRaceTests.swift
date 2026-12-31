@@ -8,7 +8,7 @@ import XCTest
 /// configuration after N tenths of a second, so a test decides which of two picks answers first. A board's issues are
 /// R-1, R-2 and R-3 of status 1, board 4's R-1 to R-250; a rank is kept as sent, and a rank of R-3 refused. Board 2
 /// draws them against their rank; board 3 has a subtask of a later rank second, as Server lists it under its parent.
-final class BoardStub: URLProtocol {
+final class BoardStub: StubProtocol {
     /// Each rank asked for: its method, path and body.
     static let ranks = Mutex<[String]>([])
     /// Each page of cards asked for: its path, and its query but for the fields.
@@ -17,8 +17,6 @@ final class BoardStub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
         ["race.atlassian.net", "race.invalid"].contains(request.url?.host())
     }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let url = request.url!
@@ -28,12 +26,7 @@ final class BoardStub: URLProtocol {
         let body: String
         switch parts.last {
         case "rank":
-            // The loading system hands the body over as a stream.
-            let stream = request.httpBodyStream!
-            stream.open()
-            var bytes = [UInt8](repeating: 0, count: 4096)
-            let sent = try! JSONDecoder().decode(
-                [String: JSONValue].self, from: Data(bytes[..<stream.read(&bytes, maxLength: 4096)]))
+            let sent = try! JSONDecoder().decode([String: JSONValue].self, from: self.sent)
             Self.ranks.withLock { $0.append("\(request.httpMethod!) \(url.path()) \(sent.sorted { $0.key < $1.key })") }
             let refused = sent["issues"] == .array([.string("R-3")])
             status = refused ? 207 : 204
@@ -69,32 +62,21 @@ final class BoardStub: URLProtocol {
             status = 404
             body = "{}"
         }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         nonisolated(unsafe) let me = self
-        DispatchQueue.global().asyncAfter(deadline: .now() + (parts.last == "configuration" ? Double(id) / 10 : 0)) {
-            me.client?.urlProtocol(me, didReceive: response, cacheStoragePolicy: .notAllowed)
-            me.client?.urlProtocol(me, didLoad: Data(body.utf8))
-            me.client?.urlProtocolDidFinishLoading(me)
-        }
+        DispatchQueue.global().asyncAfter(
+            deadline: .now() + (parts.last == "configuration" ? Double(id) / 10 : 0)
+        ) { [status] in me.answer(body, status: status) }
     }
 }
 
 /// gone.atlassian.net lists one project, KEPT, and answers 404 for everything else, as Jira does for a deleted project.
-final class GoneStub: URLProtocol {
+final class GoneStub: StubProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "gone.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
     override func startLoading() {
-        let url = request.url!
-        let listed = url.path().hasSuffix("project/search")
-        client?.urlProtocol(
-            self,
-            didReceive: HTTPURLResponse(url: url, statusCode: listed ? 200 : 404, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(
-            self,
-            didLoad: Data((listed ? #"{"values":[{"id":"1","key":"KEPT","name":"KEPT"}],"isLast":true}"# : "{}").utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        let listed = request.url!.path().hasSuffix("project/search")
+        answer(
+            listed ? #"{"values":[{"id":"1","key":"KEPT","name":"KEPT"}],"isLast":true}"# : "{}",
+            status: listed ? 200 : 404)
     }
 }
 
@@ -322,10 +304,8 @@ final class MetaRaceTests: XCTestCase {
 
 /// Answers every request to writes.atlassian.net as a Mac with no network would: a page that moves to another issue
 /// shows what memory holds and nothing Jira says.
-final class OfflineWriteStub: URLProtocol {
+final class OfflineWriteStub: StubProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "writes.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
     override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
 }
 
@@ -364,8 +344,7 @@ final class WriteQueueRaceTests: XCTestCase {
 
     /// A whole page (its thread loaded), so leaving it keeps it among the recent pages as `load` does.
     @MainActor private func page(_ target: IssueTarget, assignee: JiraUser? = nil) throws -> IssueDetailStore {
-        let json =
-            #"{"id":"1","key":"\#(target.key)","fields":{"summary":"S","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}"#
+        let json = issueJSON(target.key, summary: "S", more: #","comment":{"comments":[],"total":0}"#)
         var issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
         issue.fields.assignee = assignee
         return IssueDetailStore(
@@ -373,26 +352,16 @@ final class WriteQueueRaceTests: XCTestCase {
                 target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
     }
 
-    /// As `IssueDetailView.set` for the assignee: staged, shown at once, announced to `others` (the same issue in other
-    /// windows), and taken back on failure where it still shows.
+    /// The page's assignee change, as `IssueDetailView.set` stages it. `session` tells the issue's other windows.
     @MainActor private func assign(
-        _ store: IssueDetailStore, _ state: AccountState, _ user: JiraUser?, others: [IssueDetailStore] = [],
+        _ store: IssueDetailStore, _ state: AccountState, _ user: JiraUser?, in session: Session,
         _ op: @escaping @Sendable () async throws -> Void
     ) throws -> Task<Bool, Never> {
         let target = try XCTUnwrap(store.displayed)
         let finish = state.writes.stage(try XCTUnwrap(store.issue), \.fields.assignee, user)
-        store.issue?.fields.assignee = user
-        for o in others { o.apply(Session.IssueChange(targets: [target], change: { $0.fields.assignee = user })) }
-        return store.perform(
-            state, key: target.key,
-            finish: { ok in
-                guard let rollback = finish(ok) else { return }
-                if store.displayed == target, var issue = store.issue {
-                    rollback(&issue)
-                    store.issue = issue
-                }
-                for o in others { o.apply(Session.IssueChange(targets: [target], change: rollback)) }
-            }, refresh: {}, { _ in try await op() })
+        return store.show({ $0.fields.assignee = user }, finish, on: target, in: session) {
+            store.perform(state, key: target.key, finish: $0, refresh: {}) { _ in try await op() }
+        }
     }
 
     /// I, then ↓ before Jira answers; the assignment fails; ↑ back. The page came back from the recent pages as it was
@@ -403,7 +372,7 @@ final class WriteQueueRaceTests: XCTestCase {
         let b = IssueTarget(accountID: state.id, key: "WQ-12")
         let store = try page(a)
         let gate = WriteGate()
-        let write = try assign(store, state, me) {
+        let write = try assign(store, state, me, in: Session(accounts: [])) {
             await gate.wait()
             throw URLError(.notConnectedToInternet)
         }
@@ -426,7 +395,7 @@ final class WriteQueueRaceTests: XCTestCase {
         let b = IssueTarget(accountID: state.id, key: "WQ-32")
         let store = try page(a, assignee: me)
         let gate = WriteGate()
-        let write = try assign(store, state, nil) { await gate.wait() }
+        let write = try assign(store, state, nil, in: Session(accounts: [])) { await gate.wait() }
         await store.load(state, key: b.key, full: false)
         await store.load(state, key: a.key, full: false)
         XCTAssertEqual(store.displayed, a)
@@ -447,9 +416,12 @@ final class WriteQueueRaceTests: XCTestCase {
             let state = account()
             let t = IssueTarget(accountID: state.id, key: "WQ-21")
             let (w1, w2) = (try page(t), try page(t))
+            let session = Session(accounts: [])
+            let windows = [w1, w2].map { window in session.issueChanges.sink { window.apply($0) } }
+            defer { windows.forEach { $0.cancel() } }
             let (g1, g2) = (WriteGate(), WriteGate())
             let log = WriteLog()
-            let first = try assign(w1, state, me, others: [w2]) {
+            let first = try assign(w1, state, me, in: session) {
                 await log.add("assign")
                 await g1.wait()
                 if !firstOK { throw URLError(.timedOut) }
@@ -457,7 +429,7 @@ final class WriteQueueRaceTests: XCTestCase {
             XCTAssertEqual(w2.issue?.fields.assignee, me, label)
             let to = IssueActions.isMine(assignee: w2.issue?.fields.assignee?.accountId, me: me.accountId) ? nil : me
             XCTAssertNil(to, "window 2's I read the issue from before window 1's press: \(label)")
-            let second = try assign(w2, state, to, others: [w1]) {
+            let second = try assign(w2, state, to, in: session) {
                 await log.add("unassign")
                 await g2.wait()
                 if !secondOK { throw URLError(.timedOut) }
@@ -495,14 +467,12 @@ final class WriteQueueRaceTests: XCTestCase {
             let (apply, finish) = state.writes.stage(try XCTUnwrap(store.issue), \.thread, sent.draft.id) {
                 sent.show(in: &$0)
             }
-            if var issue = store.issue {
-                apply(&issue)
-                store.issue = issue
-            }
-            let post = store.perform(state, key: a.key, finish: { _ = finish($0) }, refresh: {}) { _ in
-                await gate.wait()
-                if refused { throw URLError(.notConnectedToInternet) }
-                await MainActor.run { sent.receipt = real }
+            let post = store.show(apply, finish, on: a, in: Session(accounts: [])) {
+                store.perform(state, key: a.key, finish: $0, refresh: {}) { _ in
+                    await gate.wait()
+                    if refused { throw URLError(.notConnectedToInternet) }
+                    await MainActor.run { sent.receipt = real }
+                }
             }
             await store.load(state, key: b.key, full: false)
             await store.load(state, key: a.key, full: false)
@@ -521,23 +491,15 @@ final class WriteQueueRaceTests: XCTestCase {
 }
 
 /// Takes or refuses a comment posted to bin.atlassian.net, a little later; everything else is not found.
-final class BinStub: URLProtocol {
+final class BinStub: StubProtocol {
     static let refuses = Mutex(false)
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "bin.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
     override func startLoading() {
         let posts = request.httpMethod == "POST" && request.url?.lastPathComponent == "comment"
         let status = !posts ? 404 : Self.refuses.withLock { $0 } ? 403 : 201
         nonisolated(unsafe) let me = self
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) {
-            me.client?.urlProtocol(
-                me,
-                didReceive: HTTPURLResponse(
-                    url: me.request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
-                cacheStoragePolicy: .notAllowed)
-            me.client?.urlProtocol(me, didLoad: Data(#"{"errorMessages":["No"]}"#.utf8))
-            me.client?.urlProtocolDidFinishLoading(me)
+            me.answer(#"{"errorMessages":["No"]}"#, status: status)
         }
     }
 }
@@ -674,20 +636,13 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
-    @MainActor func testEditorBindingKeepsExactUnicodeAndNativeStorage() {
-        var draft = ""
-        let composer = Composer(
-            text: Binding(get: { draft }, set: { draft = $0 }), mentions: .constant([:]))
+    @MainActor func testTextFromTheEditorKeepsExactUnicodeInNativeStorage() {
         let value = String(repeating: "Cafe\u{301} 👩🏽‍💻 日本語\r\n", count: 1600)
         let fromEditor = NSMutableString(string: value)
-        composer.editorText.wrappedValue = fromEditor as String
+        let text = Composer.native(fromEditor as String)
         fromEditor.append("!")
-        XCTAssertTrue(draft.isContiguousUTF8)
-        XCTAssertTrue(draft.utf8.elementsEqual(value.utf8))
-        draft = "new draft"
-        XCTAssertEqual(composer.editorText.wrappedValue, draft)
-        composer.editorText.wrappedValue = ""
-        XCTAssertTrue(draft.isEmpty)
+        XCTAssertTrue(text.isContiguousUTF8)
+        XCTAssertTrue(text.utf8.elementsEqual(value.utf8))
     }
 
     /// A view with an editor in it, in a window off screen.
@@ -1224,8 +1179,7 @@ final class IssueWindowsTests: XCTestCase {
     /// One window for an issue, and a closed one goes to the next issue with nothing of the last. All in one turn of the
     /// run loop, before any of them comes on screen.
     @MainActor func testAClosedWindowTakesTheNextIssueAfresh() throws {
-        let session = Session()
-        try XCTSkipUnless(session.accounts.isEmpty)
+        let session = Session(accounts: [])
         let hint = UserDefaults.conductor.data(forKey: "lastIssueWindows")
         defer {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))  // the closed windows' bookkeeping

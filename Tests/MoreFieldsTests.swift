@@ -4,13 +4,11 @@ import XCTest
 @testable import Conductor
 
 /// Answers more.atlassian.net: issue X-1, and its custom fields only when `up`; every `fields` asked for X-1 is kept.
-final class MoreFieldsStub: URLProtocol {
+final class MoreFieldsStub: StubProtocol {
     static let up = Mutex(true)
     static let asked = Mutex<[String]>([])
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "more.atlassian.net" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
 
     override func startLoading() {
         let url = request.url!
@@ -20,10 +18,7 @@ final class MoreFieldsStub: URLProtocol {
         if url.lastPathComponent == "X-1" {
             Self.asked.withLock { $0.append(query.first { $0.name == "fields" }?.value ?? "") }
             if !more {
-                (status, body) = (
-                    200,
-                    #"{"id":"1","key":"X-1","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"},"comment":{"comments":[],"total":0}}}"#
-                )
+                (status, body) = (200, issueJSON("X-1", more: #","comment":{"comments":[],"total":0}"#))
             } else if Self.up.withLock({ $0 }) {
                 (status, body) = (
                     200,
@@ -31,12 +26,7 @@ final class MoreFieldsStub: URLProtocol {
                 )
             }
         }
-        client?.urlProtocol(
-            self,
-            didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        answer(body, status: status)
     }
 }
 
@@ -193,7 +183,10 @@ final class MoreFieldsTests: XCTestCase {
     /// The page's own request stays as it was; the fields come after it, and from the disk the next time.
     @MainActor func testTheFieldsComeInARequestOfTheirOwnAndAreKeptForTheNextTime() async throws {
         URLProtocol.registerClass(MoreFieldsStub.self)
-        let account = Account(site: URL(string: "https://more.atlassian.net")!, email: "e@more.test", token: "t")
+        MoreFieldsStub.up.withLock { $0 = true }
+        MoreFieldsStub.asked.withLock { $0 = [] }
+        // A new account each run: the pages shown last stay in memory, and one that has not changed is not saved again.
+        let account = Account(site: URL(string: "https://more.atlassian.net")!, email: UUID().uuidString, token: "t")
         defer {
             URLProtocol.unregisterClass(MoreFieldsStub.self)
             Spotlight.forget(host: "more.atlassian.net")
@@ -211,9 +204,7 @@ final class MoreFieldsTests: XCTestCase {
 
         // Jira does not answer for them: what the disk has stays. The launch path reads the same copy.
         MoreFieldsStub.up.withLock { $0 = false }
-        for _ in 0..<200 where DiskCache.load([MoreField].self, account: account, name: "more-X-1") == nil {
-            try await Task.sleep(for: .milliseconds(5))  // the write is in the background
-        }
+        await waitFor("not saved") { DiskCache.load([MoreField].self, account: account, name: "more-X-1") != nil }
         let target = IssueTarget(accountID: account.id, key: "X-1")
         IssueDetailStore.prepare([target])
         IssueDetailStore.seed([target], account: account, cached: CachedAccount(account))

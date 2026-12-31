@@ -1,3 +1,4 @@
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -174,20 +175,209 @@ final class OutboxTests: XCTestCase {
         XCTAssertTrue(Outbox(defaults: defaults).items.isEmpty)
     }
 
-    @MainActor func testVerificationAndManualResendFindAnOlderPageWithoutWriting() async throws {
+    // MARK: Against Jira
+
+    private let account = Account(site: URL(string: "https://outbox.invalid")!, email: "e", token: "t")
+    private var asked: [String] { OutboxStub.jira.withLock { $0.asked } }
+
+    override func setUp() {
+        OutboxStub.jira.withLock { $0 = .init() }
         URLProtocol.registerClass(OutboxStub.self)
-        defer { URLProtocol.unregisterClass(OutboxStub.self) }
-        let account = Account(site: URL(string: "https://outbox.invalid")!, email: "e", token: "t")
+    }
+    override func tearDown() { URLProtocol.unregisterClass(OutboxStub.self) }
+
+    @MainActor private func signedIn() throws -> (Session, AccountState) {
         let session = Session(accounts: [account])
         let state = AccountState(account: account)
         state.me = try JSONDecoder().decode(JiraUser.self, from: Data(#"{"accountId":"A","displayName":"Test"}"#.utf8))
+        state.projects = [Project(id: "1", key: "QA", name: "QA Scratch", projectTypeKey: nil, avatarUrls: nil)]
         session.attach(state)
+        return (session, state)
+    }
+
+    private var newIssue: CreateDraft {
+        CreateDraft(
+            request: CreateRequest(accountID: account.id, projectKey: "QA"), accountID: account.id, projectKey: "QA",
+            type: IssueType(id: "2", name: "Task", iconUrl: nil, subtask: false), summary: "Task", text: "Details")
+    }
+
+    /// The window's own Create button, refused by Jira.
+    @MainActor func testARefusedNewIssueMovesFromItsWindowToOutbox() async throws {
+        OutboxStub.jira.withLock { $0.refuses = true }
+        let (session, _) = try signedIn()
+        defer { session.remove(account) }
+        let draft = newIssue
+        Drafts.shared.set(draft)
+        // The main window, as `showMain` finds it, or it would open one.
+        let main = showReportWindow()
+        main.identifier = .init("main-test")
+        let window = NSWindow(
+            contentViewController: NSHostingController(
+                rootView: CreateIssueView(request: draft.request, session: session).environment(session)))
+        window.isReleasedWhenClosed = false
+        defer {
+            window.close()
+            main.close()
+        }
+        window.layoutIfNeeded()  // not on screen: AppKit's first spinner there logs a priority inversion of its own
+        // Create takes no press while the form still loads its types, nor a second one while it sends.
+        await waitFor("nothing was sent") {
+            _ = press("\r", 36, .command, in: window)
+            return !asked.isEmpty
+        }
+        await waitFor { session.outboxRequested != nil }
+        XCTAssertEqual(session.outboxRequested, draft.id)
+        let item = try XCTUnwrap(Outbox.shared.items.first { $0.accountID == account.id })
+        XCTAssertEqual(item.id, draft.id)
+        XCTAssertEqual(item.delivery, .rejected("Choose another person"))
+        guard case .create(let form, let fields) = item.content else { return XCTFail("Not a new issue") }
+        XCTAssertEqual([form.summary, form.text, form.projectKey, form.type?.id], ["Task", "Details", "QA", "2"])
+        XCTAssertNil(form.pendingFields)
+        XCTAssertEqual(fields["summary"], .string("Task"))
+        XCTAssertFalse(Drafts.shared.creates.contains { $0.id == draft.id })
+        XCTAssertEqual(asked, ["POST issue"])
+    }
+
+    /// Send Again, pressed twice, with no copy in Jira: it looks once, then posts once.
+    @MainActor func testSendAgainPostsOnceWhenJiraHasNoCopy() async throws {
+        OutboxStub.jira.withLock { $0.has = false }
+        let (session, _) = try signedIn()
+        defer { session.remove(account) }
         let box = Outbox.shared
-        defer { box.forget(account: account.id) }
+        let fields: [String: JSONValue] = ["summary": .string("Task")]
+        for (content, key, requests) in [
+            (
+                OutboxItem.Content.message(key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:])),
+                "QA-14", ["GET comment", "POST comment"]
+            ),
+            (.create(newIssue, fields: fields), "QA-10", ["GET search", "POST issue"]),
+        ] {
+            OutboxStub.jira.withLock { ($0.asked, $0.posted) = ([], "") }
+            var receipts: [OutboxItem] = []
+            let receipt = box.posted.sink { receipts.append($0) }
+            defer { receipt.cancel() }
+            let item = OutboxItem(accountID: account.id, content: content, delivery: .unconfirmed)
+            box.add(item)
+            box.retry(item, session: session)
+            box.retry(item, session: session)
+            await waitFor { !receipts.isEmpty }
+            XCTAssertEqual(asked, requests)
+            XCTAssertTrue(OutboxStub.jira.withLock { $0.posted }.contains(key == "QA-14" ? "Same text" : "Task"))
+            XCTAssertEqual(receipts.map(\.id), [item.id])
+            guard case .posted(key, _, false) = receipts.first?.delivery else {
+                return XCTFail("\(String(describing: receipts.first?.delivery))")
+            }
+            XCTAssertFalse(box.items.contains { $0.id == item.id })
+        }
+    }
+
+    /// A new issue Jira took although its answer was lost: the check and Send Again both find it and post nothing.
+    @MainActor func testANewIssueAlreadyInJiraIsFoundWithoutAnotherPost() async throws {
+        let (session, _) = try signedIn()
+        defer { session.remove(account) }
+        let box = Outbox.shared
+        let fields: [String: JSONValue] = [
+            "summary": .string("Task"), "description": try JSONValue(ADFNode.document(markdown: "Details")),
+        ]
+        for delivery in [OutboxItem.Delivery.checking, .unconfirmed] {
+            OutboxStub.jira.withLock { $0.asked = [] }
+            var receipts: [OutboxItem] = []
+            let receipt = box.posted.sink { receipts.append($0) }
+            defer { receipt.cancel() }
+            let item = OutboxItem(
+                accountID: account.id, content: .create(newIssue, fields: fields), delivery: delivery)
+            box.add(item)
+            if delivery == .checking {
+                box.check(item, session: session)
+            } else {
+                box.retry(item, session: session)
+            }
+            await waitFor { !receipts.isEmpty }
+            XCTAssertEqual(asked, ["GET search"])
+            XCTAssertEqual(receipts.map(\.id), [item.id])
+            guard case .posted("QA-10", _, _) = receipts.first?.delivery else { return XCTFail("Missing receipt") }
+            XCTAssertFalse(box.items.contains { $0.id == item.id })
+        }
+    }
+
+    // MARK: Saved items
+
+    /// An item in every state Outbox saves, of a comment that Jira has.
+    private static let saved: [OutboxItem.Delivery] = [
+        .notSent("No"), .rejected("No"), .unconfirmed, .checkFailed("No"), .sending, .waiting, .checking,
+    ]
+    @MainActor private func save() {
+        for (n, delivery) in Self.saved.enumerated() {
+            Outbox.shared.add(
+                OutboxItem(
+                    accountID: account.id,
+                    content: .message(key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:])),
+                    date: .now.addingTimeInterval(-Double(n)), delivery: delivery))
+        }
+    }
+    /// The states of those still in Outbox once `count` are left.
+    @MainActor private func left(_ count: Int, line: UInt = #line) async -> [OutboxItem.Delivery] {
+        func left() -> [OutboxItem.Delivery] {
+            Outbox.shared.items.filter { $0.accountID == account.id }.map(\.delivery)
+        }
+        await waitFor("Outbox kept what Jira has", line: line) { left().count <= count }
+        return left()
+    }
+
+    /// A launch cannot know how far the last one got: it checks everything but what certainly never went out.
+    @MainActor func testRelaunchChecksAllButWhatWasNeverPosted() async {
+        let session = Session(accounts: [account])
+        defer { session.remove(account) }
+        save()
+        await session.restore()
+        let left = await left(2)
+        XCTAssertEqual(left, Array(Self.saved.prefix(2)))
+        XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
+    }
+
+    /// The site answers again, or Retry finds it back: what waited is checked, and nothing else.
+    @MainActor func testReconnectingChecksWhatWaited() async throws {
+        let session = Session(accounts: [account])
+        defer { session.remove(account) }
+        await session.restore()  // from here on it listens for the site
+        let state = try XCTUnwrap(session.state(account.id))
+        save()
+        Connectivity.shared.report(URLError(.notConnectedToInternet), host: state.host)
+        Connectivity.shared.reportSuccess(host: state.host)
+        var left = await left(5)
+        XCTAssertEqual(left, Array(Self.saved.prefix(5)))
+
+        Outbox.shared.forget(account: account.id)
+        save()
+        // Sites that other tests left offline would hold this one's recovery.
+        for host in Connectivity.shared.offlineHosts { Connectivity.shared.reportSuccess(host: host) }
+        state.error = URLError(.badServerResponse)
+        await session.reconnect()
+        left = await self.left(5)
+        XCTAssertEqual(left, Array(Self.saved.prefix(5)))
+        XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
+    }
+
+    @MainActor func testSigningInAgainChecksWhatWaited() async throws {
+        let session = Session(accounts: [account])
+        save()
+        var fresh = account
+        fresh.token = "fresh"
+        _ = try await session.add(fresh)
+        defer { session.remove(fresh) }
+        let left = await left(5)
+        XCTAssertEqual(left, Array(Self.saved.prefix(5)))
+        XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
+    }
+
+    @MainActor func testVerificationAndManualResendFindAnOlderPageWithoutWriting() async throws {
+        let (session, _) = try signedIn()
+        let box = Outbox.shared
+        defer { session.remove(account) }
         let content = OutboxItem.Content.message(
             key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:]))
         for delivery in [OutboxItem.Delivery.checking, .unconfirmed] {
-            OutboxStub.methods.withLock { $0 = [] }
+            OutboxStub.jira.withLock { $0.asked = [] }
             let item = OutboxItem(accountID: account.id, content: content, delivery: delivery)
             let selection = OutboxSelection()
             selection.id = item.id
@@ -200,8 +390,8 @@ final class OutboxTests: XCTestCase {
                 box.retry(item, session: session)
                 box.retry(item, session: session)
             }
-            for _ in 0..<200 where selection.receipt == nil { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertEqual(OutboxStub.methods.withLock { $0 }, ["GET", "GET"])
+            await waitFor { selection.receipt != nil }
+            XCTAssertEqual(asked, ["GET comment", "GET comment"])
             XCTAssertFalse(box.items.contains(where: { $0.id == item.id }))
             guard case .posted("QA-14", _, true) = selection.receipt?.delivery else {
                 return XCTFail("Missing receipt")
@@ -225,20 +415,59 @@ final class OutboxTests: XCTestCase {
     }
 }
 
-private final class OutboxStub: URLProtocol {
-    static let methods = Mutex<[String]>([])
+/// Jira Server at outbox.invalid. `has`: it has the comment (on its second page) and the new issue already.
+private final class OutboxStub: StubProtocol {
+    struct Jira {
+        var has = true
+        /// It turns down a new issue.
+        var refuses = false
+        /// What Outbox asked of it, and the last body posted.
+        var asked: [String] = []
+        var posted = ""
+    }
+    static let jira = Mutex(Jira())
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "outbox.invalid" }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+
     override func startLoading() {
         let url = request.url!
-        Self.methods.withLock { $0.append(request.httpMethod ?? "") }
-        let author = url.query()?.contains("startAt=1") == true ? "A" : "someone-else"
-        let data =
-            #"{"total":2,"comments":[{"id":"20","author":{"name":"\#(author)","displayName":"Test"},"body":"Same text","created":"2025-01-01T10:20:30.000+0000","updated":"2025-01-01T10:20:30.000+0000"}]}"#
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(data.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        let method = request.httpMethod ?? ""
+        // The account's own lists search too.
+        let route = "\(method) \(url.lastPathComponent)"
+        let own = route != "GET search" || url.query()?.contains("creator") == true
+        let body = method == "POST" ? String(decoding: sent, as: UTF8.self) : ""
+        let jira = Self.jira.withLock {
+            if own, ["comment", "issue", "search"].contains(url.lastPathComponent) { $0.asked.append(route) }
+            if method == "POST" { $0.posted = body }
+            return $0
+        }
+        let now = Date.now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        switch route {
+        case "GET myself": answer(#"{"name":"A","displayName":"Test"}"#)
+        case "GET comment":
+            let author = url.query()?.contains("startAt=1") == true ? "A" : "someone-else"
+            answer(
+                jira.has
+                    ? #"{"total":2,"comments":[{"id":"20","author":{"name":"\#(author)","displayName":"Test"},"body":"Same text","created":"2025-01-01T10:20:30.000+0000","updated":"2025-01-01T10:20:30.000+0000"}]}"#
+                    : #"{"total":0,"comments":[]}"#)
+        case "POST comment":
+            answer(
+                #"{"id":"21","author":{"name":"A","displayName":"Test"},"body":"Same text","created":"\#(now)","updated":"\#(now)"}"#,
+                status: 201)
+        case "GET search" where own:
+            let more =
+                #","project":{"id":"1","key":"QA","name":"QA Scratch"},"description":"Details","created":"\#(now)""#
+            let found = issueJSON("QA-10", id: "100", summary: "Task", more: more)
+                .replacing(#""issuetype":{"id":"1""#, with: #""issuetype":{"id":"2""#)
+            answer(jira.has ? #"{"total":1,"issues":[\#(found)]}"# : #"{"total":0,"issues":[]}"#)
+        case "POST issue" where jira.refuses:
+            answer(#"{"errors":{"assignee":"Choose another person"}}"#, status: 400)
+        case "POST issue": answer(#"{"id":"100","key":"QA-10"}"#, status: 201)
+        case "GET issuetypes": answer(#"{"values":[{"id":"2","name":"Task","subtask":false}]}"#)
+        case "GET 2":  // that type's create screen
+            answer(
+                #"{"values":[{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string"}},{"fieldId":"description","name":"Description","required":false,"schema":{"type":"string"}}]}"#
+            )
+        default: answer("{}", status: 403)
+        }
     }
 }
