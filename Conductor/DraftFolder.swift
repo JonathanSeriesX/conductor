@@ -137,6 +137,10 @@ struct DraftList: View {
             }
             if drafts.count == 0 { showing = false }
         }
+        .onReceive(drafts.movedToOutbox) { item in
+            // Follow only the submitted draft. Never interrupt a new message or another selection.
+            if selection == item.draftID && !drafts.contains(item.draftID) { session.outboxRequested = item.id }
+        }
         .onReceive(drafts.completed) { id in
             if selection == id, !drafts.contains(id) { selection = nil }
             if drafts.count == 0, selection == nil { showing = false }
@@ -152,9 +156,11 @@ struct DraftList: View {
     }
 }
 
-private struct DraftRow: View {
+struct DraftRow: View {
     let entry: DraftEntry
     let selected: Bool
+    var delivery: OutboxItem.Delivery?
+    private var posted: Bool { delivery?.posted == true }
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -162,18 +168,34 @@ private struct DraftRow: View {
             Image(systemName: entry.symbol)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(selected ? .primary : Color.draftInk(scheme))
-                .frame(width: 19, height: 17)
+                .frame(width: 19, height: 17).opacity(posted ? 0.55 : 1)
             VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: entry.title).fontWeight(.semibold).lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(verbatim: entry.title).fontWeight(.semibold).lineLimit(2)
+                        .strikethrough(posted && entry.id.target == nil).opacity(posted ? 0.65 : 1)
+                    if let delivery {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 4) {
+                            if delivery.busy {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: delivery.symbol)
+                            }
+                            Text(verbatim: delivery.title).lineLimit(1)
+                        }.font(.subheadline.weight(.medium)).foregroundStyle(
+                            selected ? .primary : Color.draftInk(scheme))
+                    }
+                }
                 if hasText(entry.text) {
                     Text(verbatim: entry.text.prefix(300).split(whereSeparator: \.isWhitespace).joined(separator: " "))
                         .font(.callout).lineLimit(2).lineSpacing(2)
+                        .strikethrough(posted && entry.id.target != nil).opacity(posted ? 0.65 : 1)
                 }
                 HStack(spacing: 5) {
                     Text(verbatim: entry.context).lineLimit(1)
                     Spacer()
                     if let date = entry.date { Text(verbatim: relativeTime(date)).fixedSize() }
-                }.font(.subheadline).foregroundStyle(.secondary)
+                }.font(.subheadline).foregroundStyle(.secondary).opacity(posted ? 0.65 : 1)
             }
         }
         .padding(.horizontal, 6).padding(.vertical, 10)
@@ -214,7 +236,6 @@ private struct DraftTask: View {
         if let draft = Drafts.shared.creates.first(where: { $0.id == id }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    let account = draft.account(in: session)
                     HStack {
                         Label("Saved on this Mac", systemImage: "checkmark").font(.callout).foregroundStyle(.secondary)
                         Spacer()
@@ -231,47 +252,58 @@ private struct DraftTask: View {
                     }
                     Text(verbatim: draft.displayTitle).font(.system(size: 24, weight: .bold, design: .rounded))
                         .textSelection(.enabled)
-                    if hasText(draft.text) {
-                        GlassCard(title: "Description") {
-                            Text(verbatim: draft.text).fixedSize(horizontal: false, vertical: true).textSelection(
-                                .enabled)
-                        }
-                    }
-                    GlassCard {
-                        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
-                            if let account {
-                                GridRow {
-                                    Text("Account").foregroundStyle(.secondary)
-                                    Label(account.title, systemImage: "person.crop.circle").foregroundStyle(
-                                        account.color)
-                                }
-                            }
-                            field("Project", draft.project(in: session))
-                            field("Type", draft.type?.name)
-                            field("Parent", draft.parentKey)
-                            if let person = draft.assignee {
-                                GridRow {
-                                    Text("Assignee").foregroundStyle(.secondary)
-                                    HStack(spacing: 6) {
-                                        Avatar(user: person, size: 18)
-                                        Text(verbatim: person.displayName)
-                                    }
-                                }
-                            }
-                            if let priority = draft.priority {
-                                GridRow {
-                                    Text("Priority").foregroundStyle(.secondary)
-                                    HStack(spacing: 6) {
-                                        PriorityIcon(priority: priority)
-                                        Text(verbatim: priority.name)
-                                    }
-                                }
-                            }
-                            field("Labels", draft.labels.formatted(.list(type: .and)))
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    TaskPreview(draft: draft)
                 }.padding(20)
             }.environment(\.jira, draft.account(in: session))
+        }
+    }
+
+}
+
+struct TaskPreview: View {
+    let draft: CreateDraft
+    @Environment(Session.self) private var session
+
+    var body: some View {
+        let account = draft.account(in: session)
+        if hasText(draft.text) {
+            GlassCard(title: "Description") {
+                Text(verbatim: draft.text).fixedSize(horizontal: false, vertical: true).textSelection(
+                    .enabled)
+            }
+        }
+        GlassCard {
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
+                if let account {
+                    GridRow {
+                        Text("Account").foregroundStyle(.secondary)
+                        Label(account.title, systemImage: "person.crop.circle").foregroundStyle(
+                            account.color)
+                    }
+                }
+                field("Project", draft.project(in: session))
+                field("Type", draft.type?.name)
+                field("Parent", draft.parentKey)
+                if let person = draft.assignee {
+                    GridRow {
+                        Text("Assignee").foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Avatar(user: person, size: 18)
+                            Text(verbatim: person.displayName)
+                        }
+                    }
+                }
+                if let priority = draft.priority {
+                    GridRow {
+                        Text("Priority").foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            PriorityIcon(priority: priority)
+                            Text(verbatim: priority.name)
+                        }
+                    }
+                }
+                field("Labels", draft.labels.formatted(.list(type: .and)))
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

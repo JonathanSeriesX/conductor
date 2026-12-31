@@ -1281,7 +1281,7 @@ struct IssueListView: View {
     @Bindable var store: IssueListStore
     var sidebarFocused: FocusState<Bool>.Binding
     var compactSearchWidth: CGFloat?
-    var folder: DraftList? = nil
+    var folder: FolderList? = nil
     @Environment(\.interfaceScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var suggestingFor: Set<UUID>?
@@ -1386,10 +1386,9 @@ struct IssueListView: View {
         let cleared = self.cleared(preset)
         let canSave = canSaveFilter(preset)
         let title =
-            folder != nil
-            ? String(localized: "Drafts")
-            : store.shownKey != nil && store.shown != filters
-                ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
+            folder?.title
+            ?? (store.shownKey != nil && store.shown != filters
+                ? session.title(for: store.shown) : session.title(for: filters, preset: preset))
         // A single toolbar and search field survive the switch. Replacing the customizable toolbar
         // while AppKit lays out its item viewers can crash on returning from Drafts.
         let query = folder?.$search ?? $filters.text
@@ -1402,9 +1401,9 @@ struct IssueListView: View {
         .background(ToolbarRelayout())
         .searchable(
             text: query, placement: .toolbar,
-            prompt: folder == nil ? Text("Search, JQL, or paste a Jira link") : Text("Search Drafts")
+            prompt: folder?.prompt ?? Text("Search, JQL, or paste a Jira link")
         )
-        .onChange(of: folder != nil) { searchFocused = false }
+        .onChange(of: folder?.kind) { searchFocused = false }
         // A prompt wider than the field (German, or the window at its 1100 pt minimum) ends in "…" rather than being
         // cut mid-word (CON-270); see `SearchFieldTruncation`.
         .background(

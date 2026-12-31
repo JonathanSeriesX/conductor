@@ -14,6 +14,8 @@ struct IssueDraft: Codable, Equatable {
     var commentMentions: [String: String] = [:]
     /// Kept separately until Jira answers. The next draft may have exactly the same text.
     var pendingComment: Message?
+    var commentSentAt: Date?
+    var replySentAt: Date?
     /// Replies stay here even while their editors are open, keyed by thread root.
     var replies: [String: Message]?
     struct PendingReply: Codable, Equatable {
@@ -72,6 +74,7 @@ struct IssueDraft: Codable, Equatable {
             keepReply(pendingReply.root, text: message.text, mentions: message.mentions)
         }
         self.pendingReply = nil
+        replySentAt = nil
     }
 
     mutating func finishComment(ok: Bool) {
@@ -81,6 +84,7 @@ struct IssueDraft: Codable, Equatable {
             commentMentions.merge(pendingComment.mentions) { current, _ in current }
         }
         self.pendingComment = nil
+        commentSentAt = nil
     }
     /// The description editor is open with this text; nil when it is closed.
     var description: String?
@@ -119,6 +123,7 @@ struct CreateDraft: Codable, Equatable, Identifiable {
     /// warns. Missing from drafts saved before it, which decode with none.
     var lossyClone: URL?
     var updated: Date?
+    var pendingFields: [String: JSONValue]?
 }
 
 func hasText(_ text: String) -> Bool {
@@ -155,6 +160,7 @@ final class Drafts {
     let changes = PassthroughSubject<Void, Never>()
     // Emptying an editor to rewrite the text must not close it. Only an explicit discard or send ends editing.
     let completed = PassthroughSubject<DraftID, Never>()
+    let movedToOutbox = PassthroughSubject<OutboxItem, Never>()
 
     func discardMessage(_ target: IssueTarget, root: String?) {
         update(target) {
@@ -165,7 +171,8 @@ final class Drafts {
 
     private(set) var createIDs: Set<UUID> = []
     private func updateCreates() {
-        let ids = Set(creates.lazy.filter { hasText($0.summary) || hasText($0.text) }.map(\.id))
+        let ids = Set(
+            creates.lazy.filter { $0.pendingFields == nil && (hasText($0.summary) || hasText($0.text)) }.map(\.id))
         if ids != createIDs { createIDs = ids }
     }
 
@@ -183,10 +190,35 @@ final class Drafts {
     private let createWriter = SnapshotWriter<[CreateDraft]>(defaultsKey: "createDrafts")
 
     private init() {
-        // A quit during a send left no receipt. Bring the unsent text back on the next launch.
+        // A quit after submit doesn't tell us whether Jira accepted it. Recover the exact attempt
+        // separately, leaving any subsequent typing in its editor.
         for (target, draft) in issues where draft.pendingComment != nil || draft.pendingReply != nil {
-            issues[target]?.finishComment(ok: false)
-            issues[target]?.finishReply(ok: false)
+            if let message = draft.pendingComment {
+                Outbox.shared.add(
+                    OutboxItem(
+                        accountID: target.accountID, content: .message(key: target.key, root: nil, message: message),
+                        date: draft.commentSentAt ?? .now))
+            }
+            if let reply = draft.pendingReply {
+                Outbox.shared.add(
+                    OutboxItem(
+                        accountID: target.accountID,
+                        content: .message(key: target.key, root: reply.root, message: reply.message),
+                        date: draft.replySentAt ?? .now))
+            }
+            keep(target) {
+                $0.finishComment(ok: true)
+                $0.finishReply(ok: true)
+            }
+        }
+        for var draft in creates {
+            guard let fields = draft.pendingFields, let accountID = draft.accountID else { continue }
+            draft.pendingFields = nil
+            Outbox.shared.add(
+                OutboxItem(
+                    id: draft.id, accountID: accountID, content: .create(draft, fields: fields),
+                    date: draft.updated ?? .now))
+            removeCreate(draft.id)
         }
         marks = issues.compactMapValues(\.mark)
         updateCreates()
@@ -228,12 +260,29 @@ final class Drafts {
     func send(_ target: IssueTarget, text: String, mentions: [String: String]) {
         guard sending.insert(target).inserted else { return }
         update(target) {
+            $0.commentSentAt = .now
             $0.pendingComment = IssueDraft.Message(text: text, mentions: mentions)
             ($0.comment, $0.commentMentions) = ("", [:])
         }
     }
 
-    /// Jira answered. Refused, the text goes back in the box, above anything typed there since.
+    /// Only a write that never reached the submit path returns to the editor.
+    func failedMessage(_ target: IssueTarget, root: String?, issue: Issue?, error: any Error, session: Session) {
+        guard let draft = issues[target],
+            let message = root == nil ? draft.pendingComment : draft.pendingReply?.message
+        else { return }
+        let item = OutboxItem(
+            accountID: target.accountID, content: .message(key: target.key, root: root, message: message),
+            date: (root == nil ? draft.commentSentAt : draft.replySentAt) ?? .now,
+            summary: issue?.fields.summary, original: root.flatMap { id in issue?.thread?.first { $0.id == id } })
+        Outbox.shared.failed(item, error: error, session: session)
+        update(target) {
+            if root == nil { $0.finishComment(ok: true) } else { $0.finishReply(ok: true) }
+        }
+        movedToOutbox.send(item)
+        completed.send(item.draftID)
+    }
+
     func sent(_ target: IssueTarget, ok: Bool) {
         guard sending.contains(target) else { return }
         update(target) { $0.finishComment(ok: ok) }
@@ -244,6 +293,7 @@ final class Drafts {
     func sendReply(_ target: IssueTarget, root: String, message: IssueDraft.Message) {
         guard sendingReplies.insert(target).inserted else { return }
         update(target) {
+            $0.replySentAt = .now
             $0.pendingReply = .init(root: root, message: message)
             $0.setReply(root, nil)
         }
@@ -290,6 +340,7 @@ final class Drafts {
     }
 
     func forget(account id: UUID) {
+        Outbox.shared.forget(account: id)
         Composer.handOverTyping()
         guard
             issues.keys.contains(where: { $0.accountID == id })

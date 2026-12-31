@@ -283,7 +283,9 @@ struct RootView: View {
     @State private var listStore = openingStore()
     /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
     @State private var selection = openingSelection()
-    @State private var showingDrafts = false
+    @State private var folder: LocalFolder?
+    @State private var outbox = OutboxSelection()
+    private var showingFolder: Bool { folder != nil }
     @State private var draftSelection: DraftID?
     @State private var draftSearch = ""
     private var previewed: IssueTarget? { selection.count == 1 ? selection.first : nil }
@@ -302,7 +304,7 @@ struct RootView: View {
     @State private var splitScale: CGFloat = 1
     @State private var compactSearchWidth: CGFloat?
     private var toolbarBackground: Visibility {
-        guard #available(macOS 26, *), !showingDrafts, previewed != nil, compactSearchWidth != nil else {
+        guard #available(macOS 26, *), !showingFolder, previewed != nil, compactSearchWidth != nil else {
             return .automatic
         }
         return .hidden
@@ -315,7 +317,7 @@ struct RootView: View {
     @State private var previewedOnce = false
 
     private var currentProject: (Project, AccountState)? {
-        guard !showingDrafts, let id = filters.account, let st = session.state(id), let key = filters.project,
+        guard !showingFolder, let id = filters.account, let st = session.state(id), let key = filters.project,
             let p = st.projects.first(where: { $0.key == key })
         else { return nil }
         return (p, st)
@@ -331,9 +333,9 @@ struct RootView: View {
                 }
             } else if !session.needsSignIn {
                 let factor = min(AppZoom.scale(zoom), splitScale)
-                let minimum = AppZoom.listWidth(title: showingDrafts ? 0 : listTitleWidth, scale: factor)
+                let minimum = AppZoom.listWidth(title: showingFolder ? 0 : listTitleWidth, scale: factor)
                 NavigationSplitView {
-                    SidebarView(filters: $filters, focused: $sidebarFocused, showingDrafts: $showingDrafts)
+                    SidebarView(filters: $filters, focused: $sidebarFocused, folder: $folder)
                         .safeAreaPadding(.top, AppZoom.toolbarExtra(factor) / factor)
                         .interfaceZoom(factor)
                         .navigationSplitViewColumnWidth(min: 200 * factor, ideal: 240 * factor)
@@ -341,9 +343,11 @@ struct RootView: View {
                     IssueListView(
                         filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore,
                         sidebarFocused: $sidebarFocused,
-                        compactSearchWidth: showingDrafts || previewed == nil ? nil : compactSearchWidth,
-                        folder: showingDrafts
-                            ? DraftList(selection: $draftSelection, search: $draftSearch, showing: $showingDrafts) : nil
+                        compactSearchWidth: showingFolder || previewed == nil ? nil : compactSearchWidth,
+                        folder: folder.map {
+                            FolderList(
+                                kind: $0, folder: $folder, draft: $draftSelection, search: $draftSearch, outbox: outbox)
+                        }
                     )
                     .id(ObjectIdentifier(listStore))
                     .interfaceZoom(factor)
@@ -356,7 +360,18 @@ struct RootView: View {
                     .background(ZoomDividers(scale: factor, minimum: minimum))
                     .navigationSplitViewColumnWidth(min: minimum, ideal: max(minimum, 460 * factor))
                 } detail: {
-                    if showingDrafts {
+                    if folder == .outbox {
+                        SettledMinimum {
+                            OutboxDetail(selection: outbox) { item in
+                                guard let id = Outbox.shared.edit(item) else { return }
+                                folder = .drafts
+                                draftSelection = IssueWindows.resumeIfOpen(id) ? nil : id
+                                if case .create(let draft, _) = item.content {
+                                    openWindow(id: "create", value: draft.request)
+                                }
+                            }.interfaceZoom(factor)
+                        }
+                    } else if folder == .drafts {
                         SettledMinimum {
                             DraftDetail(selection: $draftSelection).interfaceZoom(factor)
                         }
@@ -407,7 +422,7 @@ struct RootView: View {
                 // AppKit fades the whole preview when its automatic toolbar backdrop
                 // retreats after search. The preview already draws its own ToolbarBand.
                 .toolbarBackgroundVisibility(toolbarBackground, for: .windowToolbar)
-                .focusedSceneValue(\.refreshCommand, showingDrafts ? nil : .list(listStore, preview: previewed != nil))
+                .focusedSceneValue(\.refreshCommand, showingFolder ? nil : .list(listStore, preview: previewed != nil))
                 .background { if factor > 1 { ZoomResolution(scale: factor) } }
                 // Scale all three columns together while leaving the preview at least 380 points
                 // beside the 200-point sidebar and the 420-point list.
@@ -418,12 +433,12 @@ struct RootView: View {
                 }
                 .background(
                     IssueKeyMonitor { e, issue in
-                        if !showingDrafts, let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {
+                        if !showingFolder, let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {
                             return keyWhileTravelling(e, on, at: t)
                         }
                         // A held arrow just let go: the page's actions are a pass behind the selection, another issue's
                         // or none yet. The key comes again until they are the selected issue's, a second at most.
-                        let selected = showingDrafts ? draftSelection?.target : previewed
+                        let selected = showingFolder ? draftSelection?.target : previewed
                         if Shortcuts.waits(e, shown: issue?.target, selected: selected) {
                             if ProcessInfo.processInfo.systemUptime - e.timestamp < 1 {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
@@ -441,12 +456,21 @@ struct RootView: View {
                 .onChange(of: session.draftsRequested, initial: true) { _, on in
                     guard on else { return }
                     session.draftsRequested = false
-                    showingDrafts = Drafts.shared.count > 0
+                    folder = Drafts.shared.count > 0 ? .drafts : nil
                 }
-                .onChange(of: showingDrafts) {
+                .onChange(of: session.outboxRequested, initial: true) { _, id in
+                    guard let id else { return }
+                    session.outboxRequested = nil
+                    guard Outbox.shared.items.contains(where: { $0.id == id }) else { return }
+                    folder = .outbox
+                    draftSearch = ""
+                    outbox.id = id
+                }
+                .onChange(of: folder) {
                     Composer.handOverTyping()
                     listStore.draftRequest = nil
-                    draftSelection = nil
+                    if folder != .drafts { draftSelection = nil }
+                    if folder != .outbox { outbox.id = nil }
                     draftSearch = ""
                 }
                 .onChange(of: session.createIssueRequested) { _, on in
@@ -534,7 +558,7 @@ struct RootView: View {
         }
         .onChange(of: session.navigationRequest) { _, req in
             if let req {
-                showingDrafts = false
+                folder = nil
                 filters = req
                 session.navigationRequest = nil
             }
@@ -597,16 +621,18 @@ struct RootView: View {
         if issueActions?.isEditing == true { return e }
         // A popover closes before the preview does.
         if NSApp.keyWindow !== e.window || e.window?.showsPopover == true { return e }
-        if showingDrafts {
+        if showingFolder {
             if let window = e.window, window.firstResponder is NSTextView {
                 return window.escapeEditor { draftSearch = "" } ? nil : e
             }
             if !draftSearch.isEmpty {
                 draftSearch = ""
+            } else if folder == .outbox, outbox.id != nil, !Outbox.shared.items.isEmpty {
+                outbox.id = nil
             } else if draftSelection != nil, Drafts.shared.count > 0 {
                 draftSelection = nil
             } else {
-                showingDrafts = false
+                folder = nil
             }
             return nil
         }

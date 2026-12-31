@@ -2277,10 +2277,38 @@ private struct IssuePage: View, @MainActor Equatable {
 
     private func postComment(_ doc: ADFNode, parent: String? = nil) -> Task<Bool, Never> {
         let key = key
-        let sent = Sent(doc, parent: parent, author: jira?.me, among: store.issue?.thread ?? [])
+        let (target, issue, session) = (target, store.issue, session)
+        if let pending = Outbox.shared.message(target, root: parent, body: doc) {
+            session.outboxRequested = pending.id
+            showMain(openWindow)
+            return Task { true }  // The text already has a home. Only Retry may repeat this write.
+        }
+        let author = jira?.me
+        let sent = Sent(doc, parent: parent, author: author, among: issue?.thread ?? [])
         let land = landing(sent, in: \.thread)
         return change(\.thread, sent.draft.id, saying: .comment, { sent.show(in: &$0) }) {
-            await land(try await $0.addComment(key, body: doc, parentId: parent))
+            do {
+                // An identical comment already visible in the thread is a candidate, not a receipt.
+                // Confirm against Jira in case it has since been deleted or edited.
+                let client = $0
+                if let author,
+                    issue?.thread?.contains(where: {
+                        $0.matches(author: author.accountId, root: parent, body: doc, server: client.account.isServer)
+                    }) == true,
+                    let existing = try await client.matchingComment(
+                        key, author: author.accountId, root: parent, body: doc, since: .distantPast)
+                {
+                    await land(existing)
+                } else {
+                    await land(try await client.addComment(key, body: doc, parentId: parent))
+                }
+            } catch {
+                if !$0.account.cacheAccess.isRemoved {
+                    await Drafts.shared.failedMessage(
+                        target, root: parent, issue: issue, error: error, session: session)
+                }
+                throw error
+            }
         }
     }
 

@@ -342,14 +342,14 @@ struct JiraClient: Sendable {
                 throw JiraError(status: 401, data: Data(), server: true)
             }
             if (200..<300).contains(status) { return data }
-            // Rate limited or busy: wait as long as Jira asks (2 s when it doesn't say, 30 s at most), then once more.
+            // Never retry earlier than Jira asks. Return a long cooldown to the caller instead of waiting here.
             let retryAfter = http?.value(forHTTPHeaderField: "Retry-After")
-            guard !retried, Self.canRetry(status, method, path: path, told: retryAfter != nil) else {
+            let after = retryAfter.flatMap { Int($0) } ?? 2
+            guard !retried, after <= 30, Self.canRetry(status, method, path: path, told: retryAfter != nil) else {
                 throw JiraError(status: status, data: data, server: server)
             }
             retried = true
-            let after = retryAfter.flatMap { Int($0) } ?? 2
-            try await Task.sleep(for: .seconds(min(max(after, 0), 30)))
+            try await Task.sleep(for: .seconds(max(after, 0)))
         }
     }
 
@@ -1001,6 +1001,29 @@ struct JiraClient: Sendable {
         var copy = issue
         copy.fields.comment = CommentPage(comments: all, total: all.count)
         return copy
+    }
+
+    /// Inspect Jira's thread directly, never the optimistic rows or the first 20 in a search result.
+    func matchingComment(_ key: String, author: String, root: String?, body: ADFNode, since: Date) async throws
+        -> Comment?
+    {
+        var start = 0
+        repeat {
+            let page: CommentPage = try await get(
+                "issue/\(key)/comment",
+                query: [
+                    "orderBy": "-created", "maxResults": start == 0 ? "5" : "100", "startAt": "\(start)",
+                ])
+            if let match = page.comments.first(where: {
+                $0.matches(author: author, root: root, body: body, server: server)
+            }) {
+                return match
+            }
+            start += page.comments.count
+            if start >= page.total { return nil }
+            guard let last = page.comments.last else { throw URLError(.badServerResponse) }
+            if last.created < since { return nil }
+        } while true
     }
 
     /// The newest comments, newest first. A search result carries the oldest 20, so a new one on a longer thread

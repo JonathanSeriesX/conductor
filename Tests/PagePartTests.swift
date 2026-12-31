@@ -81,6 +81,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         for w in NSApp.windows where w.delegate is IssueWindowController && w.isVisible { w.close() }
         try await Task.sleep(for: .milliseconds(100))  // their bookkeeping
         Drafts.shared.update(target) { $0 = IssueDraft() }
+        Outbox.shared.forget(account: state.id)
         UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
         URLProtocol.unregisterClass(PartsStub.self)
     }
@@ -216,6 +217,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(editors(w).count, 1)
         let sent = try await commandReturn("A new comment", in: editors(w).first, of: w)
         XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
+        XCTAssertFalse(Outbox.shared.items.contains { $0.draftID.target == target })
     }
 
     /// insertText bypasses the key event, so give each simulated edit its own undo group.
@@ -296,6 +298,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(editors(w).count, 2)
         let sent = try await commandReturn("A new reply", in: inlineEditor(w), of: w)
         XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
+        XCTAssertFalse(Outbox.shared.items.contains { $0.draftID.target == target })
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(#""parentId":"9""#) } })
     }
 
@@ -311,8 +314,12 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try await refuseAfterClose(w, text: "Reply") {
             XCTAssertTrue(try press("\r", 36, .command, in: w))
         } saved: {
-            $0.replies?["9"]?.text
+            guard let item = Outbox().message(target, root: "9", body: .document(markdown: "Reply")),
+                case .message(_, _, let message) = item.content
+            else { return nil }
+            return message.text
         }
+        XCTAssertFalse(Drafts.shared.contains(.message(target, root: "9")))
     }
 
     func testRefusedTitleAfterCloseGoesToDisk() async throws {
@@ -327,13 +334,16 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try await refuseAfterClose(w, text: "New title") {
             editor.insertNewline(nil)
         } saved: {
-            $0.summary
+            guard let data = UserDefaults.conductor.data(forKey: "issueDrafts"),
+                let drafts = try? JSONDecoder().decode([IssueTarget: IssueDraft].self, from: data)
+            else { return nil }
+            return drafts[target]?.summary
         }
     }
 
     private func refuseAfterClose(
         _ w: NSWindow, text: String, send: () throws -> Void,
-        saved: (IssueDraft) -> String?
+        saved: () -> String?
     ) async throws {
         PartsStub.refuses.withLock { $0 = true }
         let (gate, release) = AsyncStream<Void>.makeStream()
@@ -353,14 +363,8 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         front.endSheet(try XCTUnwrap(front.attachedSheet))
         XCTAssertFalse(w.isVisible)
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(text) } })
-        func restored() -> String? {
-            guard let data = UserDefaults.conductor.data(forKey: "issueDrafts"),
-                let drafts = try? JSONDecoder().decode([IssueTarget: IssueDraft].self, from: data)
-            else { return nil }
-            return drafts[target].flatMap(saved)
-        }
-        for _ in 0..<40 where restored() != text { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertEqual(restored(), text)
+        for _ in 0..<40 where saved() != text { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(saved(), text)
     }
 
     func testRefusedReplyStaysWithItsParentWhileWritingAnother() async throws {
@@ -387,6 +391,9 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         w.endSheet(sheet)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(inlineEditor(w)?.string, "Second")
+        XCTAssertNil(Drafts.shared[target].replies?["9"])
+        let item = try XCTUnwrap(Outbox.shared.message(target, root: "9", body: .document(markdown: "First")))
+        XCTAssertEqual(Outbox.shared.edit(item), .message(target, root: "9"))
         XCTAssertEqual(Drafts.shared[target].replies?["9"]?.text, "First")
         thread.onReply("9")
         try await Task.sleep(for: .milliseconds(350))
@@ -490,8 +497,8 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual((w.firstResponder as? NSTextView)?.string, "A comment left")
     }
 
-    /// Text Jira refuses comes back to the page that is still up, into the part that sent it.
-    func testTextJiraRefusesComesBackToItsEditor() async throws {
+    /// New posts move to Outbox. In-place edits stay on the page.
+    func testRejectedPostsGoOnlyToOutboxAndEditsStayInTheirEditors() async throws {
         PartsStub.refuses.withLock { $0 = true }
         for (what, typed, back) in [
             ("description", "A description", "A description"), ("comment", "A comment", "A comment"),
@@ -510,7 +517,16 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
                 typed, in: what == "reply" || what == "edit" ? inlineEditor(w) : editors(w).first, of: w)
             try await Task.sleep(for: .milliseconds(600))
             XCTAssertNotNil(w.attachedSheet, "\(what): Jira's no is not said")
-            XCTAssertTrue(editors(w).contains { $0.string == back }, "\(what): \(editors(w).map(\.string))")
+            if what == "comment" || what == "reply" {
+                let root = what == "reply" ? "9" : nil
+                let item = try XCTUnwrap(Outbox().message(target, root: root, body: .document(markdown: back)))
+                guard case .rejected = item.delivery else { return XCTFail("Expected a correction") }
+                XCTAssertFalse(Drafts.shared.contains(item.draftID))
+                XCTAssertFalse(editors(w).contains { $0.string == back })
+            } else {
+                XCTAssertTrue(editors(w).contains { $0.string == back }, "\(what): \(editors(w).map(\.string))")
+                XCTAssertFalse(Outbox.shared.items.contains { $0.entry(in: session).text == back })
+            }
             w.attachedSheet.map { w.endSheet($0) }
             w.close()
             try await Task.sleep(for: .milliseconds(200))

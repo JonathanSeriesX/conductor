@@ -187,7 +187,7 @@ enum Shortcuts {
 }
 
 /// Brings the list window to the front, making one when it was closed.
-@MainActor private func showMain(_ openWindow: OpenWindowAction) {
+@MainActor func showMain(_ openWindow: OpenWindowAction) {
     if let w = NSApp.windows.first(where: {
         $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized)
     }) {
@@ -263,6 +263,12 @@ struct AppCommands: Commands {
                 session.draftsRequested = true
                 showMain(openWindow)
             }.disabled(Drafts.shared.count == 0)
+            if let first = Outbox.shared.items.first {
+                Button("Outbox") {
+                    session.outboxRequested = first.id
+                    showMain(openWindow)
+                }
+            }
             Divider()
             Button(refresh?.title ?? "Refresh") { refresh?.run(in: session) }
                 .keyboardShortcut("r")

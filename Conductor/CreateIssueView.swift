@@ -55,6 +55,9 @@ final class CreateIssueModel {
             let p = st.projects.first(where: { $0.key == saved.projectKey })
         {
             choice = ProjectChoice(project: p, accountID: st.id)
+        } else if saved?.accountID != nil {
+            // The saved project is unavailable. Never open its contents under a different account.
+            choice = nil
         } else if let id = request.accountID, let st = session.state(id),
             let p = st.projects.first(where: { $0.key == request.projectKey })
         {
@@ -232,6 +235,7 @@ struct CreateIssueView: View {
     let request: CreateRequest
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     @State private var m: CreateIssueModel
     @State private var showAssign = false
     @State private var showParent = false
@@ -495,6 +499,7 @@ struct CreateIssueView: View {
                 .disabled(!m.canSubmit)
             }
         }
+        .disabled(m.isWorking)
         .environment(\.jira, m.state)
         .padding(22)
         .frame(width: 640)
@@ -528,7 +533,7 @@ struct CreateIssueView: View {
             if id == .create(request.id) { dismiss() }
         }
         .onChange(of: draft) { _, d in
-            guard m.state?.account.cacheAccess.isRemoved != true else { return }
+            guard !m.isWorking, m.state?.account.cacheAccess.isRemoved != true else { return }
             if hasDraft {
                 var saved = d
                 saved.updated = .now
@@ -538,6 +543,11 @@ struct CreateIssueView: View {
             }
         }
         .task {
+            // A window restored after an interrupted create is already represented in Outbox.
+            if Outbox.shared.items.contains(where: { $0.draftID == .create(request.id) }) {
+                dismiss()
+                return
+            }
             // The project and the draft are in place from `init`.
             let reopened = Drafts.shared.creates.contains { $0.id == request.id }
             if let st = m.state { await m.loadTypes(st) }
@@ -616,6 +626,20 @@ struct CreateIssueView: View {
         guard let st = m.state, m.canSubmit else { return }
         let c = st.client
         addLabel()
+        let fields: [String: JSONValue]
+        do { fields = try m.payload() } catch {
+            m.error = error.localizedDescription
+            return
+        }
+        var snapshot = draft
+        snapshot.updated = .now
+        if let source = snapshot.request.accountID, source != st.id {
+            snapshot.request = CreateRequest(id: request.id, accountID: st.id, projectKey: snapshot.projectKey)
+            snapshot.lossyClone = nil
+        }
+        let attempt = OutboxItem(id: request.id, accountID: st.id, content: .create(snapshot, fields: fields))
+        snapshot.pendingFields = fields
+        Drafts.shared.set(snapshot)
         m.isWorking = true
         m.error = nil
         let id = OutgoingWrites.shared.begin([String(localized: "New Issue")], owner: c.account.writeOwner)
@@ -625,7 +649,7 @@ struct CreateIssueView: View {
                 OutgoingWrites.shared.end(id)
             }
             do {
-                let created = try await c.createIssue(fields: try m.payload())
+                let created = try await c.createIssue(fields: fields)
                 guard !c.account.cacheAccess.isRemoved else { return }
                 UserDefaults.conductor.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
                 st.writes.committed(created.key, id: created.id)  // or the lists reload before Jira's search has it
@@ -638,8 +662,15 @@ struct CreateIssueView: View {
                 IssueWindows.open(IssueTarget(accountID: st.id, key: created.key))
                 Speech.post(String(localized: "Created \(created.key)"))
             } catch {
+                guard !c.account.cacheAccess.isRemoved else { return }
                 OutgoingWrites.shared.refused([String(localized: "New Issue")], error, owner: c.account.writeOwner)
-                m.error = error.localizedDescription
+                Outbox.shared.failed(attempt, error: error, session: session)
+                Drafts.shared.removeCreate(request.id)
+                dismiss()
+                if !OutgoingWrites.shared.quitting {
+                    session.outboxRequested = attempt.id
+                    showMain(openWindow)
+                }
             }
         }
     }

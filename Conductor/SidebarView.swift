@@ -410,19 +410,19 @@ struct SidebarView: View {
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
     @Binding var filters: ListFilters
     var focused: FocusState<Bool>.Binding
-    @Binding var showingDrafts: Bool
+    @Binding var folder: LocalFolder?
     private enum Row: Hashable {
         case list(ListFilters)
-        case drafts
+        case folder(LocalFolder)
     }
 
     init(
         filters: Binding<ListFilters>, focused: FocusState<Bool>.Binding,
-        showingDrafts: Binding<Bool> = .constant(false)
+        folder: Binding<LocalFolder?> = .constant(nil)
     ) {
         _filters = filters
         self.focused = focused
-        _showingDrafts = showingDrafts
+        _folder = folder
     }
     @State private var collapsed: Set<UUID> = []
     /// Each account's All Projects group, open or shut, kept across launches as Mail's sidebar keeps its folders.
@@ -468,7 +468,7 @@ struct SidebarView: View {
 
     var body: some View {
         let current = currentRow
-        let target: Row = showingDrafts ? .drafts : .list(current ?? filters)
+        let target: Row = folder.map(Row.folder) ?? .list(current ?? filters)
         ScrollViewReader { proxy in
             sidebar(current)
                 .focused(focused)
@@ -496,26 +496,29 @@ struct SidebarView: View {
 
     private func sidebar(_ current: ListFilters?) -> some View {
         let selection = Binding<Row?>(
-            get: { showingDrafts ? .drafts : .list(current ?? filters) },
+            get: { folder.map(Row.folder) ?? .list(current ?? filters) },
             set: { row in
                 guard let row else { return }
                 if case .list(let next) = row { filters = next }
-                showingDrafts = row == .drafts
+                if case .folder(let next) = row { folder = next } else { folder = nil }
             })
         let _ = LaunchProbe.tick("sidebar.body")
         return List(selection: selection) {
             // An unsaved query gets a temporary row. Moving focus alone never replaces the query.
-            if current == nil && !showingDrafts {
+            if current == nil && folder == nil {
                 tinted(
                     session.title(for: filters), symbol: "line.3.horizontal.decrease.circle",
                     color: filters.account.flatMap(session.state)?.color
                 )
                 .tag(Row.list(filters)).id(Row.list(filters))
             }
-            if session.states.count > 1 || (session.states.isEmpty && Drafts.shared.count > 0) {
+            if session.states.count > 1
+                || (session.states.isEmpty
+                    && (Drafts.shared.count > 0 || !Outbox.shared.items.isEmpty || folder != nil))
+            {
                 Section("All Accounts") {
                     ForEach(session.presets(account: nil)) { presetRow($0, color: nil) }
-                    draftsRow
+                    localFolders
                 }
             }
             ForEach(session.states) { st in
@@ -747,18 +750,23 @@ struct SidebarView: View {
         expandedAllProjects[id] ?? UserDefaults.conductor.bool(forKey: "allProjectsExpanded.\(id)")
     }
 
-    @ViewBuilder private var draftsRow: some View {
+    @ViewBuilder private var localFolders: some View {
         let count = Drafts.shared.count
         if count > 0 {
             tinted(String(localized: "Drafts"), symbol: "doc.text", color: nil)
-                .badge(count).tag(Row.drafts).id(Row.drafts)
+                .badge(count).tag(Row.folder(.drafts)).id(Row.folder(.drafts))
+        }
+        let pending = Outbox.shared.items.count
+        if pending > 0 || folder == .outbox {
+            tinted(String(localized: "Outbox"), symbol: "tray.and.arrow.up", color: pending > 0 ? .orange : .secondary)
+                .badge(pending).tag(Row.folder(.outbox)).id(Row.folder(.outbox))
         }
     }
 
     @ViewBuilder
     private func accountContent(_ st: AccountState) -> some View {
         ForEach(session.presets(account: st)) { presetRow($0, color: st.color) }
-        if session.states.count == 1 { draftsRow }
+        if session.states.count == 1 { localFolders }
         let starred = stars(st)
         ForEach(st.projects.filter { starred.contains($0.key) }) { projectRow($0, st) }
         DisclosureGroup(
@@ -886,7 +894,7 @@ struct SidebarView: View {
                 NSWorkspace.shared.open(st.client.boardURL(project: p.key))
             }
             Button("New Issue in \(p.name)…", systemImage: "plus") {
-                showingDrafts = false
+                folder = nil
                 filters = row
                 session.createIssueRequested = true
             }

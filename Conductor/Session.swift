@@ -1057,11 +1057,13 @@ final class Session {
         issueChanges.send(IssueChange(targets: targets, change: change, issue: issue))
     }
     var draftsRequested = false
+    var outboxRequested: UUID?
     var focusSearchRequested = false
     var reloadTick = 0
     let recoveredInBackground = PassthroughSubject<Void, Never>()
 
     private func recovered(automatic: Bool) {
+        Outbox.shared.resume(in: self)
         // A token site's automatic recovery must not wake OAuth pages on a different site.
         if automatic, !NSApp.isActive, states.contains(where: { $0.account.oauth != nil }) {
             recoveredInBackground.send()
@@ -1349,6 +1351,8 @@ final class Session {
         guard !didRestore else { return }
         didRestore = true
         watchConnectivity()
+        _ = Drafts.shared  // Move interrupted submissions to Outbox before the first verification.
+        Outbox.shared.resume(in: self, launch: true)
         defer {
             isRestoring = false
             openResolvedLinks()
@@ -1379,6 +1383,7 @@ final class Session {
                 } else {
                     // A slow site does not hold a ready one. Attach keeps the saved sidebar order.
                     attach(st)
+                    Outbox.shared.resume(in: self)
                     isRestoring = false
                 }
             }
@@ -1486,6 +1491,7 @@ final class Session {
         st.accept(checked, account: account)
         if let host = previous.site.host() { forget(host: host) }
         attach(st)
+        Outbox.shared.resume(in: self)
         isRestoring = false
         unreachable[account.id] = nil
         // Lists and pages of the account were fetched with the rejected token, or lack it (All Accounts).
@@ -1650,7 +1656,11 @@ final class Session {
 
     /// While offline or with an account that failed its check, retries every 20 s so a dropped VPN, a sleeping
     /// laptop or a site that was down recovers on its own. The same tick keeps each account's people a day fresh.
+    @ObservationIgnored private var online: AnyCancellable?
     private func watchConnectivity() {
+        online = Connectivity.shared.reconnected.sink { [weak self] host in
+            if let self { Outbox.shared.resume(in: self, host: host) }
+        }
         Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
@@ -2119,8 +2129,11 @@ final class Connectivity {
         if answered(host) { clearIfOnline(host) }
     }
 
+    let reconnected = PassthroughSubject<String, Never>()
     private func clearIfOnline(_ host: String) {
-        if replies.withLock({ $0[host]?.offline != true }) { offlineHosts.remove(host) }
+        if replies.withLock({ $0[host]?.offline != true }), offlineHosts.remove(host) != nil {
+            reconnected.send(host)
+        }
     }
 }
 
