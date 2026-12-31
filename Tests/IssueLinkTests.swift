@@ -1,5 +1,6 @@
 import AppKit
 import Synchronization
+import UserNotifications
 import XCTest
 
 @testable import Conductor
@@ -102,6 +103,45 @@ private final class IssueLinkStub: StubProtocol {
         XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: before)).isVisible)
         XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: after)).isVisible)
         XCTAssertEqual(session.windowOpened?.target, after)
+    }
+
+    /// macOS makes the objects of a click only by decoding them.
+    private final class ClickCoder: NSKeyedArchiver {
+        override func decodeObject(forKey key: String) -> Any? { nil }
+        override func decodeInt64(forKey key: String) -> Int64 { 0 }
+    }
+    private func click(_ info: [String: String]) throws -> UNNotificationResponse {
+        let content = UNMutableNotificationContent()
+        content.userInfo = info
+        let request = UNNotificationRequest(identifier: "click", content: content, trigger: nil)
+        let coder = ClickCoder(requiringSecureCoding: false)
+        defer { coder.finishEncoding() }
+        let notification = try XCTUnwrap(UNNotification(coder: coder))
+        notification.setValue(request, forKey: "request")
+        let response = try XCTUnwrap(UNNotificationResponse(coder: coder))
+        response.setValue(notification, forKey: "notification")
+        return response
+    }
+
+    /// The click that launched the app comes while its accounts are still being checked and its windows restored.
+    func testAReminderClickedWhileConductorIsClosedOpensItsIssue() async throws {
+        let account = account("reminder")
+        let session = Session(accounts: [account])
+        attach(account, to: session)
+        let new = IssueTarget(accountID: account.id, key: "QA-26")
+        let old = IssueTarget(accountID: account.id, key: "QA-27")
+        for (target, info) in [
+            (new, ["accountID": account.id.uuidString, "issueKey": new.key]), (old, [:]),
+        ] {
+            let url = JiraClient(account: account).browseURL(target.key).absoluteString
+            nonisolated(unsafe) let response = try click(info.merging(["url": url]) { $1 })
+            await Notifier.shared.userNotificationCenter(.current(), didReceive: response)
+        }
+        XCTAssertNil(IssueWindows.window(for: new))
+        restoredWindows()
+        await IssueWindows.opening?.value
+        XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: new)).isVisible)
+        XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: old)).isVisible)
     }
 
     func testSpotlightWaitsForItsHostEvenWhenAnotherSiteHasTheSameKey() async throws {

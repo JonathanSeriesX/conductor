@@ -1,4 +1,5 @@
 import Synchronization
+import UserNotifications
 import XCTest
 
 @testable import Conductor
@@ -150,6 +151,34 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
         XCTAssertEqual(NotificationStub.requests.withLock { $0.filter { $0.path.hasSuffix("/search/jql") }.count }, 3)
         let again = await poll(oauth, at: 100)
         XCTAssertTrue(again.isEmpty, "A second scan across activation must not duplicate a banner")
+    }
+
+    /// macOS hands the click that launched the app only to a delegate set before the launch ends. No window, and so
+    /// no restore, has run in the test host.
+    func testLaunchListensForClickedNotifications() {
+        XCTAssertTrue(UNUserNotificationCenter.current().delegate === Notifier.shared)
+    }
+
+    func testTurningNotificationsBackOnSkipsWhatHappenedWhileTheyWereOff() async {
+        let a = account()
+        let now = Int(Date.now.timeIntervalSince(started))
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: #"{"name":"me","displayName":"Me"}"#) }
+                guard request.wantsComments else { return .search() }
+                let author = #"{"name":"other","displayName":"Alex"}"#
+                let missed = comment(1, by: author, at: now - 3600, body: #""While off""#)
+                let new = comment(2, by: author, at: now + 30, body: #""Back on""#)
+                return .search([request.issue("QA-14", comments: commentPage([missed, new]))])
+            }
+        }
+        _ = await poll(a, at: now - 7200)
+        defer { UserDefaults.conductor.removeObject(forKey: "notificationsEnabled") }
+        UserDefaults.conductor.set(false, forKey: "notificationsEnabled")
+        await notifier.poll()
+        UserDefaults.conductor.set(true, forKey: "notificationsEnabled")
+        let first = await poll(a, at: now + 60)
+        XCTAssertEqual(first.map(\.body), ["Back on"])
     }
 
     func testSameIssueAndCommentIDsOnDifferentSitesAndTwoAccountsOnOneSite() async {

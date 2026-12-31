@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 
 extension Account {
     /// A queued write needs the stable owner for the next launch and this sign-in's lifetime for cancellation.
@@ -158,8 +159,13 @@ extension Account {
     }
 }
 
-/// ⌘Q, the Dock's Quit, a logout and a restart all ask here first.
 final class QuitDelegate: NSObject, NSApplicationDelegate {
+    /// Apple wants this set before the launch ends: a click on a notification may be what launched the app.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = Notifier.shared
+    }
+
+    /// ⌘Q, the Dock's Quit, a logout and a restart all ask here first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         OutgoingWrites.shared.mayQuit { sender.reply(toApplicationShouldTerminate: true) }
             ? .terminateNow : .terminateLater

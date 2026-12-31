@@ -43,7 +43,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func start(_ session: Session) {
         guard self.session !== session else { return }
         self.session = session
-        UNUserNotificationCenter.current().delegate = self
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { _ in
@@ -85,8 +84,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         return now.timeIntervalSince(last) >= Double(minutes) * 60
     }
 
-    private func poll(returning: Bool = false) async {
-        guard enabled, let session, session.isSignedIn else { return }
+    func poll(returning: Bool = false) async {
+        guard enabled else {
+            // What happens while they are off is no news once they are back on.
+            for id in windows.keys { reset(id, signedInAt: Date()) }
+            return
+        }
+        guard let session, session.isSignedIn else { return }
         let setting = UserDefaults.conductor.integer(forKey: "pollMinutes")
         func due(_ account: Account) -> Bool {
             self.due(account, at: Date(), setting: setting, background: !NSApp.isActive, returning: returning)
@@ -350,7 +354,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if let raw = info["accountID"] as? String, let id = UUID(uuidString: raw), let key = info["issueKey"] as? String
         {
             await MainActor.run {
-                if let session = Notifier.shared.session,
+                if let session = IssueWindows.session,
                     let account = session.accounts.first(where: { $0.id == id }),
                     JiraClient(account: account).browseURL(key) == url
                 {
@@ -358,7 +362,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 }
             }
         } else {
-            await MainActor.run { Notifier.shared.session?.open(url: url) }
+            await MainActor.run { IssueWindows.session?.open(url: url) }
         }
     }
 }
