@@ -27,7 +27,16 @@ struct CreateRequest: Hashable, Codable {
 
 @MainActor @Observable
 final class CreateIssueModel {
-    var choice: ProjectChoice?
+    var choice: ProjectChoice? {
+        didSet {
+            guard let id = choice?.accountID else { return }
+            if let owner, owner != id { (assignee, parentKey, clonedPriority) = (nil, "", nil) }
+            owner = id
+        }
+    }
+    /// The account whose people and issues `assignee` and `parentKey` name, also while no project is picked: another
+    /// one's site knows neither.
+    @ObservationIgnored private var owner: UUID?
     var state: AccountState?
     var project: Project? { choice?.project }
     var types: [IssueType] = []
@@ -38,6 +47,8 @@ final class CreateIssueModel {
     var mentions: [String: String] = [:]
     var assignee: JiraUser?
     var priority: Priority?
+    /// The cloned issue's, until the create screen is there to say whether it takes it (`setFields`).
+    @ObservationIgnored var clonedPriority: Priority?
     var labels: [String] = []
     var parentKey = ""
     /// The issue cloned last, on the web, when its description held what the editor can't keep.
@@ -95,6 +106,7 @@ final class CreateIssueModel {
             parentKey = saved.parentKey
             lossyClone = saved.lossyClone
         }
+        owner = saved?.accountID ?? choice?.accountID
     }
 
     /// Fields this window knows how to fill.
@@ -202,15 +214,19 @@ final class CreateIssueModel {
         guard gen == metaGeneration else { return }
         if let list {
             setFields(list)
-        } else if fields.isEmpty, !Connectivity.shared.offlineHosts.contains(st.host) {
-            // `has` assumes the usual fields while none are known, which would hide a create screen that failed to load.
-            error = String(localized: "Couldn't load the fields for \(t.name).")
+        } else {
+            if now == nil { fields = [] }  // those of the type picked before
+            if fields.isEmpty, !Connectivity.shared.offlineHosts.contains(st.host) {
+                // `has` assumes the usual fields while none are known, which would hide that these failed to load.
+                error = String(localized: "Couldn't load the fields for \(t.name).")
+            }
         }
         isLoadingMeta = false
     }
 
     private func setFields(_ list: [CreateField]) {
         if fields != list { fields = list }
+        if let p = clonedPriority { (priority, clonedPriority) = (priorities.first { $0.id == p.id }, nil) }
         if let pr = priority, !priorities.contains(pr) { priority = nil }
     }
 
@@ -579,6 +595,7 @@ struct CreateIssueView: View {
         // A fixed field loses its error.
         .onChange(of: m.summary) { m.error = nil }
         .onChange(of: m.parentKey) { m.error = nil }
+        .onChange(of: m.type) { if m.type != nil { m.error = nil } }
     }
 
     private func syncState() { m.state = m.choice.flatMap { session.state($0.accountID) } }
@@ -599,6 +616,7 @@ struct CreateIssueView: View {
                 return
             }
             guard current() else { return }
+            let before = m.type?.id
             if let t = m.offeredTypes.first(where: { $0.id == i.fields.issuetype.id }) { m.type = t }
             m.summary = i.fields.summary
             var mentions: [String: String] = [:]
@@ -606,9 +624,11 @@ struct CreateIssueView: View {
             m.lossyClone = i.fields.description?.hasLossyNodes == true ? c.browseURL(key) : nil
             m.mentions = mentions
             m.assignee = i.fields.assignee
-            m.priority = m.priorities.first { $0.id == i.fields.priority?.id }
+            (m.priority, m.clonedPriority) = (nil, i.fields.priority)
             m.labels = i.fields.labels ?? []
             if parentKey == nil { m.parentKey = i.fields.parent?.key ?? "" }
+            // For the priority. As in `setTypes`, a changed type loads its fields through the window's onChange.
+            if let st = m.state, m.type != nil, m.type?.id == before { await m.loadFields(st) }
         }
     }
 

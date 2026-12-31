@@ -98,6 +98,169 @@ final class GoneStub: StubProtocol {
     }
 }
 
+/// Project QA of newissue.atlassian.net: Task (2), Bug (3) and Story (4), whose create screen fails; `offers`: the type
+/// whose screen has a priority. The issue to clone, of the type `source`, is of priority High. Until it is `cloned` no
+/// create screen comes, as on a slow site.
+private final class NewIssueStub: StubProtocol {
+    static let state = Mutex((source: "2", offers: "3", cloned: false, held: [Unchecked<NewIssueStub>]()))
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "newissue.atlassian.net" }
+
+    override func startLoading() {
+        let me = Unchecked(value: self)
+        switch request.url!.lastPathComponent {
+        case "issuetypes":
+            answer(#"{"issueTypes":[{"id":"2","name":"Task"},{"id":"3","name":"Bug"},{"id":"4","name":"Story"}]}"#)
+        case "2", "3", "4":
+            if Self.state.withLock({
+                if !$0.cloned { $0.held.append(me) }
+                return $0.cloned
+            }) {
+                screen()
+            }
+        case "QA-1":
+            let source = Self.state.withLock { $0.source }
+            answer(
+                issueJSON(summary: "Source", more: #","priority":{"id":"20","name":"High"}"#)
+                    .replacing(#""issuetype":{"id":"1""#, with: #""issuetype":{"id":"\#(source)""#))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                let held = Self.state.withLock {
+                    $0.cloned = true
+                    defer { $0.held = [] }
+                    return $0.held
+                }
+                for stub in held { stub.value.screen() }
+            }
+        default: answer("{}", status: 403)
+        }
+    }
+
+    private func screen() {
+        let field = { (id: String, more: String) in
+            #"{"fieldId":"\#(id)","name":"\#(id)","required":false,"schema":{"type":"string"}\#(more)}"#
+        }
+        let priority = field(
+            "priority", #","allowedValues":[{"id":"20","name":"High"},{"id":"30","name":"Medium"}]"#)
+        let type = request.url!.lastPathComponent
+        let fields = [field("summary", "")] + (type == Self.state.withLock { $0.offers } ? [priority] : [])
+        answer(#"{"fields":[\#(fields.joined(separator: ","))]}"#, status: type == "4" ? 404 : 200)
+    }
+}
+
+/// CON-490: what New Issue keeps when its account, its type or its source issue changes.
+@MainActor final class NewIssueTests: XCTestCase {
+    private let account = Account(site: URL(string: "https://newissue.atlassian.net")!, email: "e", token: "t")
+
+    override func setUp() async throws {
+        NewIssueStub.state.withLock { $0 = ("2", "3", true, []) }
+        URLProtocol.registerClass(NewIssueStub.self)
+    }
+    override func tearDown() async throws {
+        URLProtocol.unregisterClass(NewIssueStub.self)
+        await DiskCache.drained()
+        try? FileManager.default.removeItem(at: DiskCache.folder(account))
+    }
+
+    private func state(_ account: Account, projects: String...) -> AccountState {
+        let st = AccountState(account: account)
+        st.colorName = "blue"  // not dealt one, which is saved
+        st.projects = projects.map {
+            Project(id: $0, key: $0, name: $0, projectTypeKey: nil, avatarUrls: nil, favourite: nil)
+        }
+        return st
+    }
+
+    /// The person and the parent belong to one site: they stay for its other projects, also past a project that is
+    /// gone, and never go to another account's.
+    func testAnotherAccountTakesNeitherThePersonNorTheParent() throws {
+        let ours = state(account, projects: "QA", "CON")
+        let other = state(
+            Account(site: URL(string: "https://other.invalid")!, email: "e", token: "t"), projects: "QA")
+        let session = Session(accounts: [])
+        session.attach(ours)
+        session.attach(other)
+        let ann = try JSONDecoder().decode(JiraUser.self, from: Data(#"{"accountId":"a","displayName":"Ann"}"#.utf8))
+        func choice(_ st: AccountState, _ n: Int = 0) -> ProjectChoice {
+            ProjectChoice(project: st.projects[n], accountID: st.id)
+        }
+        let request = CreateRequest(accountID: ours.id, projectKey: "QA")
+        defer { Drafts.shared.removeCreate(request.id) }
+        // A new window; a draft reopened; a draft whose project is gone, which opens with none.
+        for saved in [nil, "QA", "GONE"] {
+            for gone in [false, true] {
+                if let saved {
+                    Drafts.shared.set(
+                        CreateDraft(
+                            request: request, accountID: ours.id, projectKey: saved, summary: "s", assignee: ann,
+                            parentKey: "QA-3"))
+                }
+                let m = CreateIssueModel(request: request, session: session)
+                XCTAssertEqual(m.choice, saved == "GONE" ? nil : choice(ours))
+                if saved == nil { (m.assignee, m.parentKey) = (ann, "QA-3") }
+                if gone { m.choice = nil }
+                XCTAssertEqual([m.assignee?.accountId, m.parentKey], ["a", "QA-3"])
+                m.choice = choice(ours, 1)
+                XCTAssertEqual([m.assignee?.accountId, m.parentKey], ["a", "QA-3"], "another project of the account")
+                if gone { m.choice = nil }
+                m.choice = choice(other)
+                XCTAssertEqual([m.assignee?.accountId, m.parentKey], [nil, ""], "\(saved ?? "new"), \(gone)")
+            }
+        }
+        // Straight from a project that is gone to another account.
+        let m = CreateIssueModel(request: request, session: session)
+        XCTAssertNil(m.choice)
+        m.choice = choice(other)
+        XCTAssertEqual([m.assignee?.accountId, m.parentKey], [nil, ""])
+    }
+
+    /// A type whose create screen fails to load says so, rather than stand under the last one's fields.
+    func testATypeWhoseFieldsFailToLoadDropsTheLastOnes() async {
+        let st = state(account, projects: "QA")
+        let session = Session(accounts: [])
+        session.attach(st)
+        let m = CreateIssueModel(request: CreateRequest(accountID: st.id, projectKey: "QA"), session: session)
+        await m.loadTypes(st)
+        m.type = m.types[1]
+        await m.loadFields(st)
+        XCTAssertEqual(m.fields.map(\.fieldId), ["summary", "priority"])
+        XCTAssertNil(m.error)
+        m.type = m.types[2]
+        await m.loadFields(st)
+        XCTAssertEqual(m.fields, [])
+        XCTAssertEqual(m.error, "Couldn't load the fields for Story.")
+        XCTAssertFalse(m.isLoadingMeta)
+    }
+
+    /// The clone's priority waits for the create screen that offers it, and is dropped by one that does not.
+    func testACloneKeepsItsPriorityWhenItsCreateScreenComesLast() async throws {
+        // Of Task, the type the window opens on; of Bug, which the clone changes it to; of Bug, with none on its screen.
+        for (source, offers, priority) in [("2", "2", "20"), ("3", "3", "20"), ("3", "2", nil)] {
+            let account = Account(site: account.site, email: "e", token: "t")
+            NewIssueStub.state.withLock { $0 = (source, offers, false, []) }
+            let session = Session(accounts: [account])
+            session.attach(state(account, projects: "QA"))
+            let request = CreateRequest(accountID: account.id, projectKey: "QA", cloneKey: "QA-1")
+            let window = NSWindow(
+                contentViewController: NSHostingController(
+                    rootView: CreateIssueView(request: request, session: session).environment(session)))
+            window.isReleasedWhenClosed = false
+            window.layoutIfNeeded()
+            var draft: CreateDraft? { Drafts.shared.creates.first { $0.id == request.id } }
+            await waitFor("the clone did not land") { draft?.type?.id == source && draft?.summary == "Source" }
+            if priority != nil {
+                await waitFor("the priority was dropped") { draft?.priority?.id == priority }
+            } else {
+                await waitFor { NewIssueStub.state.withLock { $0.cloned } }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNil(draft?.priority)
+            }
+            window.close()
+            Drafts.shared.removeCreate(request.id)
+            await DiskCache.drained()
+            try? FileManager.default.removeItem(at: DiskCache.folder(account))
+        }
+    }
+}
+
 final class MetaRaceTests: XCTestCase {
     private let client = JiraClient(
         account: Account(site: URL(string: "https://race.atlassian.net")!, email: "e", token: "t"))
