@@ -691,11 +691,24 @@ final class RefreshRegressionTests: XCTestCase {
             if let readingBody { return -readingBody.convert(clip.bounds, from: clip).minY }
             return rows().first { $0.key?.id == id }.map { $0.frame.minY - top() } ?? .infinity
         }
+        // A pass can end with the page already shorter and the clip clamped to its new end, but the thread not yet
+        // moved: SwiftUI leaves that to its next layout, and AppKit sends nothing to the screen in between. Count
+        // a pass only when the layers on screen, the presentation layers, have the row where the views have it
+        // (CON-477).
+        func onScreen() -> Bool {
+            let view: NSView? = readingBody ?? rows().first { $0.key?.id == id }
+            guard let row = view?.layer, let page = clip.layer, let shownRow = row.presentation(),
+                let shownPage = page.presentation()
+            else { return true }
+            let laid = row.convert(row.bounds, to: page).minY - page.bounds.minY
+            let shown = shownRow.convert(shownRow.bounds, to: shownPage).minY - shownPage.bounds.minY
+            return abs(laid - shown) < 0.5
+        }
         var seen: [CGFloat] = []
         let watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) {
             _, _ in
             MainActor.assumeIsolated {
-                seen.append(position())
+                if onScreen() { seen.append(position()) }
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
