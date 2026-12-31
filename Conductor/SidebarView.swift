@@ -726,6 +726,7 @@ struct SidebarView: View {
             ForEach(st.projects.filter { !st.starred.contains($0.key) }) { projectRow($0, st) }
         } label: {
             tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color, iconScale: 0.85)
+                .background(ProjectCollapse(expanded: projectsExpanded(st.id)))
         }
         .onChange(of: st.starred) { old, new in
             // Keep the open project selected when its row moves under a closed All Projects group.
@@ -846,6 +847,53 @@ struct SidebarView: View {
             Button("New Issue in \(p.name)…", systemImage: "plus") {
                 filters = row
                 session.createIssueRequested = true
+            }
+        }
+    }
+}
+
+/// On the first collapse after launch AppKit slides the rows it has already shown. Rows first coming into
+/// view appear over the departing projects. Give just those rows the motion of the closing group (CON-474).
+private struct ProjectCollapse: NSViewRepresentable {
+    let expanded: Bool
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) {
+        if view.expanded && !expanded {
+            view.closing = true
+            view.needsDisplay = true
+        }
+        view.expanded = expanded
+    }
+
+    final class Marker: NSView {
+        var expanded = false
+        var closing = false
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        // The new rows and AppKit's animations are both in place just before the first frame.
+        override func viewWillDraw() {
+            super.viewWillDraw()
+            guard closing else { return }
+            closing = false
+            guard let table = enclosingScrollView?.documentView as? NSOutlineView else { return }
+            let row = table.row(for: self)
+            guard row >= 0 else { return }
+            let edge = table.rect(ofRow: row).maxY
+            guard let clip = table.subviews.first(where: { $0.frame.minY == edge && $0.frame.height == 0 }),
+                let fold = clip.layer?.animation(forKey: "bounds") as? CABasicAnimation,
+                let start = fold.fromValue as? CGRect
+            else { return }
+
+            let slide = CABasicAnimation(keyPath: "position.y")
+            slide.duration = fold.duration
+            slide.timingFunction = fold.timingFunction
+            table.enumerateAvailableRowViews { view, index in
+                guard index > row, let layer = view.layer, layer.animation(forKey: "position") == nil else { return }
+                let y = table.rect(ofRow: index).minY + (layer.position.y - view.frame.minY)
+                slide.fromValue = y + start.height
+                slide.toValue = y
+                layer.add(slide, forKey: "position")
             }
         }
     }
