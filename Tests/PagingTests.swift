@@ -320,6 +320,28 @@ final class PagingTests: XCTestCase {
         return store
     }
 
+    @MainActor func testRefreshBoardOnlyLoadsTheCurrentBoardsCards() async throws {
+        let session = Session(accounts: [])
+        let state = AccountState(account: client.account)
+        defer { DiskCache.remove(state.account) }
+        let store = BoardStore()
+        store.restore(state, project: "QA")
+        store.isLoading = false
+        store.board = Board(id: 7, name: "7", type: "kanban")
+        store.config = BoardConfiguration(type: "kanban", columnConfig: .init(columns: []))
+        let command = RefreshCommand.board(store)
+        XCTAssertEqual(command.title, "Refresh Board")
+        XCTAssertNotEqual(command, .board(BoardStore()))
+        command.run(in: session)
+        command.run(in: session)
+        for _ in 0..<100 where store.issues.count != 250 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.issues.count, 250)
+        XCTAssertEqual(store.manualRefreshes, 1)
+        XCTAssertEqual(PagingStub.asked.withLock { $0 }, ["issue 0", "issue 0"])
+        XCTAssertEqual(session.reloadTick, 0)
+        XCTAssertEqual(session.listTick, 0)
+    }
+
     /// CON-330: a board picked whose configuration fails no longer shows the last board's cards under its name.
     @MainActor func testABoardWhoseConfigurationFailsDropsTheLastBoardsCards() async {
         let store = await boardSeven()

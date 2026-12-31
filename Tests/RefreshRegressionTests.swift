@@ -219,6 +219,106 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertEqual(OutsideStub.jira.withLock { $0.lists.sorted() }, ["delta", "keys"])
         XCTAssertEqual(list.rows.count, 60)
         XCTAssertEqual(list.rows.first { $0.issue.key == "QA-21" }?.issue.fields.summary, "edited")
+
+        OutsideStub.jira.withLock { $0.lists = [] }
+        let session = Session(accounts: [])
+        let other = IssueListStore()
+        let command = RefreshCommand.list(list, preview: false)
+        XCTAssertEqual(command.title, "Refresh List")
+        XCTAssertNotEqual(command, .list(other, preview: false))
+        command.run(in: session)
+        XCTAssertEqual(list.refreshesAsked, 1)
+        XCTAssertEqual(other.refreshesAsked, 0)
+        XCTAssertEqual(session.reloadTick, 0)
+        XCTAssertEqual(session.listTick, 0)
+        await list.load(large, accounts: states, refresh: list.refreshesAsked)
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.lists.sorted() }, ["delta", "keys"])
+        XCTAssertEqual(list.rows.count, 60)
+    }
+
+    @MainActor func testManualRefreshUpdatesOnlyItsListAndPreviewOrTheStandaloneIssue() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        let account = Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t")
+        defer { DiskCache.remove(account) }
+        let session = Session(accounts: [])
+        let state = AccountState(account: account)
+        session.attach(state)
+        let target = IssueTarget(accountID: account.id, key: "QA-1")
+        let list = IssueListStore()
+        let preview = IssueDetailStore()
+        let standalone = IssueDetailStore()
+        let filters = ListFilters(account: account.id, project: "QA", text: "mixed")
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 1100, height: 700), styleMask: .titled,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        struct Columns: View {
+            @FocusState var sidebarFocused: Bool
+            let list: IssueListStore
+            let filters: ListFilters
+            let page: IssueDetailView
+            var body: some View {
+                HStack {
+                    IssueListView(
+                        filters: .constant(filters), selection: .constant([]), titleWidth: .constant(0), store: list,
+                        sidebarFocused: $sidebarFocused)
+                    page.environment(list)
+                }
+            }
+        }
+        let page = IssueDetailView(target: target, writes: state.writes, open: { _ in }, embedded: true, store: preview)
+        let view = Columns(list: list, filters: filters, page: page)
+        window.contentView = NSHostingView(rootView: view.environment(session).environment(\.jira, state))
+        window.orderFrontRegardless()
+        func wait(_ ready: () -> Bool) async throws {
+            for _ in 0..<150 where !ready() { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(ready())
+        }
+        try await wait { !list.isLoading && preview.displayed == target && preview.asking == nil }
+        await standalone.load(state, key: target.key)
+        XCTAssertEqual(standalone.issue?.fields.summary, "first")
+        OutsideStub.jira.withLock {
+            $0.lists = []
+            $0.summary = "second"
+            $0.updated = "2026-12-30T12:00:00.000+0000"
+        }
+        let main = RefreshCommand.list(list, preview: true)
+        XCTAssertEqual(main.title, "Refresh List and Issue")
+        main.run(in: session)
+        try await wait {
+            list.rows.first?.issue.fields.summary == "second" && preview.issue?.fields.summary == "second"
+                && preview.refreshing == nil
+        }
+        XCTAssertEqual(standalone.issue?.fields.summary, "first")
+        let issue = RefreshCommand.issue(standalone, target)
+        XCTAssertEqual(issue.title, "Refresh Issue")
+        issue.run(in: session)
+        issue.run(in: session)
+        try await wait { standalone.issue?.fields.summary == "second" && standalone.refreshing == nil }
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.lists }, ["token"])
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.stamps }, 2)
+        XCTAssertEqual(standalone.manualRefreshes, 1)
+        XCTAssertEqual(preview.manualRefreshes, 1)
+        XCTAssertEqual(session.reloadTick, 0)
+        XCTAssertEqual(session.listTick, 0)
+        let before = OutsideStub.jira.withLock { $0.loads }
+        OutsideStub.jira.withLock { $0.children = ["QA-5"] }
+        list.isLoading = true
+        main.run(in: session)
+        try await wait { preview.children.map(\.key) == ["QA-5"] && preview.refreshing == nil }
+        XCTAssertEqual(list.refreshesAsked, 1)
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.lists }, ["token"])
+        await standalone.refreshIssue(state, key: target.key)
+        XCTAssertEqual(standalone.children.map(\.key), ["QA-5"])
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.loads }, before)
+        OutsideStub.jira.withLock { $0.refused = true }
+        await standalone.refreshIssue(state, key: target.key)
+        XCTAssertNotNil(standalone.error)
+        XCTAssertNil(standalone.refreshing)
+        XCTAssertEqual(standalone.issue?.fields.summary, "second")
     }
 
     @MainActor func testGeneratedSortKeepsJirasKeyOrderWhenThePreviousSortDisagrees() async throws {
@@ -600,14 +700,16 @@ final class RefreshRegressionTests: XCTestCase {
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
         defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes) }
-        func verify(_ name: String, _ change: (inout OutsideStub.Jira) -> Void) async throws {
+        func verify(_ name: String, manual: Bool = false, _ change: (inout OutsideStub.Jira) -> Void) async throws {
             seen = []
             let before = store.shown
             OutsideStub.jira.withLock { j in
                 change(&j)
                 j.updated = "2026-12-30T11:00:\(10 + before).000+0000"
             }
-            if oauth {
+            if manual {
+                await store.refreshIssue(state, key: "QA-1")
+            } else if oauth {
                 await store.check(state, key: "QA-1", children: true)
             } else {
                 NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -623,6 +725,7 @@ final class RefreshRegressionTests: XCTestCase {
         try await verify("arrival") { $0.comments = 41 }
         XCTAssertEqual(thread.comments.first?.id, newest ? "41" : "1")
         guard oauth else { return }
+        try await verify("arrival on manual refresh", manual: true) { $0.comments = 42 }
         try await verify("description grows") { $0.paragraphs = 90 }
         XCTAssertNotNil(store.issue?.fields.description)
         try await verify("description shrinks and comments arrive") {

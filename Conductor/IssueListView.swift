@@ -252,6 +252,14 @@ final class IssueListStore {
     /// What the load under way was asked for (see `load`).
     @ObservationIgnored private var asked: AnyHashable?
     @ObservationIgnored private var refreshSeen = 0
+    private(set) var refreshesAsked = 0
+    private(set) var previewRefreshesAsked = 0
+
+    func requestRefresh() {
+        previewRefreshesAsked += 1
+        if !isLoading { refreshesAsked += 1 }
+    }
+
     /// The list whose whole copy on disk has been taken in (see `restoreWhole`).
     @ObservationIgnored private var restored: ListKey?
 
@@ -538,7 +546,8 @@ final class IssueListStore {
         isLoadingMore = false
         let queryKey = ListKey(accounts: states.map(\.id), jql: f.jql, typed: !cacheable)
         let opening = shownKey != queryKey
-        let before = wanted && !opening ? rows : nil
+        let manual = wanted && !opening
+        let before = manual ? rows : nil
         // Each account's rows stay put (from cache on a new query, else what is shown) until its own fresh
         // page lands, so the list never collapses to the fastest site and then grows back.
         var sorted = false
@@ -647,7 +656,9 @@ final class IssueListStore {
         // A whole OAuth list longer than one page already has a baseline. Its key sweep and delta
         // cover the first 50 rows too. Downloading them first paid for those issues twice.
         let syncOnly = due.filter { id in
-            guard automatic != nil, let page = pages[id], page.state.account.oauth != nil else { return false }
+            guard automatic != nil || manual, let page = pages[id], page.state.account.oauth != nil else {
+                return false
+            }
             return page.full && page.since != nil && (page.more || page.rows.count > 50)
         }
         let tasks = due.subtracting(syncOnly).filter { !sorted || pages[$0]?.syncs != true }.map { id in
@@ -669,7 +680,7 @@ final class IssueListStore {
         }
         await whole?.value
         guard gen == generation else { return }
-        if cacheable {
+        if cacheable && !manual {
             Self.prefetchDetails(rows.prefix(50).filter { due.contains($0.state.id) })
         }
         await fill(gen: gen, started: started, due: due, syncOnly: syncOnly)
@@ -1265,10 +1276,12 @@ struct IssueListView: View {
             let filters: ListFilters
             let reload: Int
             let list: Int
+            let refresh: Int
         }
 
         func body(content: Content) -> some View {
-            let key = LoadKey(filters: filters, reload: session.reloadTick, list: session.listTick)
+            let key = LoadKey(
+                filters: filters, reload: session.reloadTick, list: session.listTick, refresh: store.refreshesAsked)
             content.task(id: key) {
                 // Only typing waits. A chip, refresh or write with the same search goes straight to Jira.
                 if !filters.text.isEmpty && filters.text != debouncedText {
@@ -1276,16 +1289,17 @@ struct IssueListView: View {
                 }
                 guard !Task.isCancelled else { return }
                 debouncedText = filters.text
-                await store.load(filters, accounts: session.states, request: key, refresh: session.refreshesAsked)
+                await store.load(filters, accounts: session.states, request: key, refresh: key.refresh)
             }
             .modifier(
                 WindowRefresh(
                     surface: .list,
-                    hasOAuth: session.states.contains { filters.includes($0.id) && $0.account.oauth != nil }
+                    hasOAuth: session.states.contains { filters.includes($0.id) && $0.account.oauth != nil },
+                    manual: key.refresh
                 ) { scope in
                     Task {
                         await store.load(
-                            filters, accounts: session.states, refresh: session.refreshesAsked, automatic: scope)
+                            filters, accounts: session.states, refresh: key.refresh, automatic: scope)
                     }
                 })
         }
@@ -2343,12 +2357,7 @@ private struct IssueRows: View {
             waitingForSearch: waitingForSearch,
             waitForEnd: { wait in if store.endPending != wait { store.endPending = wait && !store.complete } },
             list: store.shownKey,
-            // As the Refresh button beside the list; a load on its way is as fresh.
-            refresh: {
-                guard !store.isLoading else { return }
-                session.refreshesAsked += 1
-                session.listTick += 1
-            }
+            refresh: store.requestRefresh
         )
         // Under the toolbar, the chips and the sidebar, as the List lay: its insets keep the rows clear of them.
         .ignoresSafeArea()

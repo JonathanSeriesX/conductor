@@ -67,11 +67,48 @@ extension ListActions: Equatable {
 }
 
 extension FocusedValues {
+    @Entry var refreshCommand: RefreshCommand?
     @Entry var issueActions: IssueActions?
     @Entry var listActions: ListActions?
     /// The links of the issues picked in the key window's list or board, for ⇧⌘C; nil when the issue page's own
     /// key is the one to copy (a single row, whose page the preview shows).
     @Entry var selectedLinks: [URL]?
+}
+
+/// One shortcut for the front window. The list store belongs to that window, even when two lists are identical.
+enum RefreshCommand: Equatable {
+    case list(IssueListStore, preview: Bool)
+    case board(BoardStore)
+    case issue(IssueDetailStore, IssueTarget)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.list(let a, let p), .list(let b, let q)): a === b && p == q
+        case (.board(let a), .board(let b)): a === b
+        case (.issue(let a, let t), .issue(let b, let u)): a === b && t == u
+        default: false
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .list(_, true): "Refresh List and Issue"
+        case .list(_, false): "Refresh List"
+        case .board: "Refresh Board"
+        case .issue: "Refresh Issue"
+        }
+    }
+
+    @MainActor func run(in session: Session) {
+        switch self {
+        case .list(let store, _): store.requestRefresh()
+        case .board(let store): Task { await store.refreshBoard() }
+        case .issue(let store, let target):
+            if let state = session.state(target.accountID) {
+                Task { await store.refreshIssue(state, key: target.key) }
+            }
+        }
+    }
 }
 
 /// Jira's single keys on top of the ⌘ ones in the menus. They act while no text field has the focus, so typing
@@ -164,6 +201,11 @@ enum Shortcuts {
 /// Menu bar commands that act on whatever the key window shows.
 struct AppCommands: Commands {
     let session: Session
+    @FocusedValue(\.refreshCommand) private var focusedRefresh
+    private var refresh: RefreshCommand? {
+        if let page = session.keyIssue { return .issue(page.store, page.target) }
+        return focusedRefresh
+    }
     @FocusedValue(\.issueActions) private var focused
     private var issue: IssueActions? { if let page = session.keyIssue { page.actions } else { focused } }
     @FocusedValue(\.listActions) private var list
@@ -215,12 +257,9 @@ struct AppCommands: Commands {
             // No Recently Viewed: issueHistory() is one account's, so All Accounts has no such list.
             Button("Watching") { go(.watching) }.keyboardShortcut("3")
             Divider()
-            Button("Refresh") {
-                session.refreshesAsked += 1
-                session.reloadTick += 1
-            }
-            .keyboardShortcut("r")
-            Button("Refresh Projects") { Task { await session.refreshAll() } }
+            Button(refresh?.title ?? "Refresh") { refresh?.run(in: session) }
+                .keyboardShortcut("r")
+                .disabled(refresh == nil)
         }
         CommandGroup(before: .windowList) {
             // Mail's "Message Viewer" ⌘0: the list window, after it was closed behind an issue window.
@@ -282,7 +321,6 @@ struct AppCommands: Commands {
             item(issue?.isEpic == true ? "Create Child Issue…" : "Create Subtask…", .subtask, "n", [.command, .shift])
                 .disabled(issue?.isSubtask == true)
             Divider()
-            item("Refresh Issue", .refresh, "r", [.command, .shift])
             item("Activity History", .history, "y", [.command, .option])
         }
     }

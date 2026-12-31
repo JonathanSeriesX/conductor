@@ -416,7 +416,7 @@ struct SidebarView: View {
     @State private var expandedAllProjects: [UUID: Bool] = [:]
     @State private var editingAccount: AccountState?
     @State private var editingPreset: Preset?
-    @State private var starError: String?
+    @State private var sidebarError: String?
     @State private var signingOut: Account?
     @State private var updatingToken: Account?
     /// The account being dragged: shut to its header until the drag ends, so it moves as one.
@@ -535,9 +535,15 @@ struct SidebarView: View {
                     }
                     .contextMenu {
                         Button("Edit Account…", systemImage: "pencil") { editingAccount = st }
-                        Button("Refresh", systemImage: "arrow.clockwise") {
-                            Task { do { try await st.load() } catch { st.error = error } }
+                        Button("Refresh Projects", systemImage: "arrow.clockwise") {
+                            Task {
+                                do { try await st.refreshProjects() } catch {
+                                    guard !error.isCancelled, !st.account.cacheAccess.isRemoved else { return }
+                                    sidebarError = error.localizedDescription
+                                }
+                            }
                         }
+                        .disabled(st.refreshingProjects)
                         Button(st.account.updateTokenTitle, systemImage: "key") { updatingToken = st.account }
                         Divider()
                         Button(
@@ -589,7 +595,7 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                     .contextMenu {
-                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await session.retry(account) } }
+                        Button("Retry", systemImage: "arrow.clockwise") { Task { await session.retry(account) } }
                         Button(account.updateTokenTitle, systemImage: "key") { updatingToken = account }
                         Divider()
                         Button("Sign Out…", systemImage: "rectangle.portrait.and.arrow.forward", role: .destructive) {
@@ -673,7 +679,7 @@ struct SidebarView: View {
             }
             .frame(width: 440).padding(20)
         }
-        .errorAlert($starError)
+        .errorAlert($sidebarError)
         .signOutDialog($signingOut, session: session)
         .sheet(item: $editingPreset) { preset in
             FilterEditor(filters: preset.filters, editing: preset)
@@ -811,7 +817,7 @@ struct SidebarView: View {
                         do { try await st.setStarred(!starred, project: p) } catch {
                             guard !error.isCancelled, !owner.access.isRemoved else { return }
                             OutgoingWrites.shared.refused([p.key], error, owner: owner)
-                            starError = error.localizedDescription
+                            sidebarError = error.localizedDescription
                         }
                     }
                 } label: {

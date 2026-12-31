@@ -787,24 +787,43 @@ final class AccountState: Identifiable {
         apply(catalog)
     }
 
-    private func apply(_ catalog: Catalog) {
-        if var fresh = catalog.projects {
-            // A refresh begun before a write can arrive after it, especially on a site with many pages.
-            if !writtenStars.isEmpty {
-                for i in fresh.indices {
-                    if let star = writtenStars[fresh[i].id], star.at > catalog.started {
-                        fresh[i].favourite = star.value
-                    }
+    private(set) var refreshingProjects = false
+    @ObservationIgnored private var lastProjectRead: ContinuousClock.Instant?
+
+    func refreshProjects() async throws {
+        let version = credentialVersion
+        guard isCurrent(version), !refreshingProjects else { return }
+        refreshingProjects = true
+        defer { refreshingProjects = false }
+        let started = ContinuousClock.now
+        let fresh = try await client.projects()
+        guard isCurrent(version) else { return }
+        applyProjects(fresh, started: started)
+    }
+
+    private func applyProjects(_ fresh: [Project], started: ContinuousClock.Instant) {
+        if let lastProjectRead, started < lastProjectRead { return }
+        lastProjectRead = started
+        var fresh = fresh
+        // A refresh begun before a write can arrive after it, especially on a site with many pages.
+        if !writtenStars.isEmpty {
+            for i in fresh.indices {
+                if let star = writtenStars[fresh[i].id], star.at > started {
+                    fresh[i].favourite = star.value
                 }
             }
-            projects = fresh
-            DiskCache.saveAsync(fresh, account: account, name: "projects")
         }
+        projects = fresh
+        updateStars()
+        DiskCache.saveAsync(fresh, account: account, name: "projects")
+    }
+
+    private func apply(_ catalog: Catalog) {
+        if let fresh = catalog.projects { applyProjects(fresh, started: catalog.started) }
         if let fresh = catalog.filters {
             filters = fresh
             DiskCache.saveAsync(fresh, account: account, name: "filters")
         }
-        updateStars()
         if let fresh = catalog.issueTypes {
             issueTypeNames = Array(Set(fresh.map(\.name))).sorted()
             DiskCache.saveAsync(issueTypeNames, account: account, name: "issueTypes")
@@ -1050,8 +1069,6 @@ final class Session {
         }
     }
 
-    /// The user's own refreshes (⌘R, the Refresh button, a pull): VoiceOver hears what one changed in the list.
-    @ObservationIgnored var refreshesAsked = 0
     /// Bumped after any write to an issue, so every list redraws with the change; issue pages reload themselves.
     var listTick = 0
     /// Per issue key, so a page of the same issue in another window follows a write made here.
@@ -1600,22 +1617,6 @@ final class Session {
         var live = states.compactMap { st in stored.first { $0.id == st.id } }.makeIterator()
         stored = stored.map { a in states.contains { $0.id == a.id } ? live.next() ?? a : a }
         Keychain.save(stored)
-    }
-
-    func refreshAll() async {
-        let tasks = states.map { st in
-            Task { @MainActor in
-                // An account whose launch check failed runs it again whole: only a check that passes clears the
-                // sidebar's error mark, and a refresh that merely reached it left the mark up for good.
-                if st.error != nil {
-                    do { try await st.load() } catch { if !error.isCancelled { st.error = error } }
-                    return
-                }
-                await st.refreshCatalog()
-                await st.prefetchLists()
-            }
-        }
-        for t in tasks { await t.value }
     }
 
     /// Tries again what failed: an account whose check failed or whose site stopped answering runs it again whole

@@ -142,6 +142,8 @@ final class IssueDetailStore {
     private(set) var displayed: IssueTarget?
     /// The issue a full load is asking Jira for now: its window coming on screen need not ask again.
     @ObservationIgnored private(set) var asking: IssueTarget?
+    private(set) var refreshing: IssueTarget?
+    private(set) var manualRefreshes = 0
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
     var paused = false
     /// Counts the times the page's ages ("2 minutes ago") are written anew: as its window comes up or is come back to,
@@ -504,9 +506,22 @@ final class IssueDetailStore {
     /// Jira's last answer for the page, by the fields a change made outside the app moves.
     @ObservationIgnored private var stamp: (target: IssueTarget, value: JiraClient.Stamp)?
 
+    func refreshIssue(_ state: AccountState, key: String) async {
+        let target = IssueTarget(accountID: state.id, key: key)
+        guard !paused, holds(state, key), asking == nil, refreshing != target else { return }
+        refreshing = target
+        manualRefreshes += 1
+        defer { if refreshing == target { refreshing = nil } }
+        if displayed != target || isPartial || gone || stamp?.target != target || stamp?.value.fields.updated == nil {
+            await load(state, key: key)
+        } else {
+            await check(state, key: key, children: true)
+        }
+    }
+
     /// Asks Jira whether the issue changed outside the app, and loads it again only then (CON-452): one small answer
     /// where a load is six requests, so a page can ask every minute and draws nothing when nothing changed.
-    /// `children`: an epic's too, which move nothing of the epic's own. A search, so only as the app comes back.
+    /// An epic’s children can change without moving the epic’s own stamp.
     func check(_ state: AccountState, key: String, children wanted: Bool) async {
         let target = IssueTarget(accountID: state.id, key: key)
         guard displayed == target, holds(state, key), asking == nil, !Task.isCancelled else { return }
@@ -515,8 +530,12 @@ final class IssueDetailStore {
         func current() -> Bool { revision == read && holds(state, key) && check.current }
         let now: JiraClient.Stamp
         do { now = try await check.stamp.value } catch {
-            // Deleted or moved since: the load says so. Offline or turned away: the next check asks again.
-            if (error as? JiraError)?.status == 404, current() { await load(state, key: key, check: check) }
+            guard current() else { return }
+            if (error as? JiraError)?.status == 404 {
+                await load(state, key: key, check: check)
+            } else if refreshing == target, !error.isCancelled, !error.isOffline {
+                self.error = error.localizedDescription
+            }
             return
         }
         guard current() else { return }
@@ -714,8 +733,6 @@ private final class PageState {
     /// Folded cards and work-log groups, per issue, as this Mac remembers them.
     var folded: Set<String>
     init(account: UUID) { folded = Folds.load(account) }
-    /// Refresh Issue is loading: the Refresh button spins meanwhile.
-    var refreshing = false
 
     // Read by actions alone, never drawn. Here all the same: as the page's `@State`, a part's older copy of the page
     // answers with the value of its own last pass when the action runs inside an update.
@@ -807,6 +824,7 @@ private struct IssuePage: View, @MainActor Equatable {
     let forward: Bool
     let store: IssueDetailStore
     @Bindable var ui: PageState
+    @Environment(IssueListStore.self) private var list: IssueListStore?
     let pageReveal: PageReveal
     /// Skip the full reload when a write has already scheduled a lighter refresh.
     @Binding var ownLoad: String
@@ -914,7 +932,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 if !ui.broughtBack.contains(.summary) { commitSummary(of: old.target) }
             } else {
                 pageReveal.open(at: nil)
-                (ui.refreshing, ownLoad) = (false, "")
+                ownLoad = ""
             }
             if old.store != new.store || old.target.accountID != new.target.accountID {
                 ui.folded = Folds.load(new.target.accountID)
@@ -2228,9 +2246,9 @@ private struct IssuePage: View, @MainActor Equatable {
             // On a refresh or a slow write, the spinner replaces the arrow. Symbols, not a
             // ProgressView: a custom view took the button out of its glass group. Both always laid out, so the
             // button keeps the wider one's width and nothing beside it moves.
-            let busy = store.showsWriteProgress || ui.refreshing
+            let busy = store.showsWriteProgress || store.refreshing == target
             Label {
-                Text("Refresh")
+                if embedded { Text("Refresh List and Issue") } else { Text("Refresh Issue") }
             } icon: {
                 ZStack {
                     Image(systemName: "progress.indicator").opacity(0).overlay { BusySymbol(on: busy) }
@@ -2238,7 +2256,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 }
             }
         }
-        .help("Refresh (⇧⌘R)")
+        .help(embedded ? "Refresh List and Issue (⌘R)" : "Refresh Issue (⌘R)")
     }
 
     /// Attach and the Issue menu's actions that open a form, one click each.
@@ -2414,11 +2432,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 value: CreateRequest(
                     accountID: target.accountID, projectKey: store.issue?.fields.project?.key, cloneKey: key))
         case .refresh:
-            Task {
-                ui.refreshing = true
-                await store.load(jira, key: key)
-                ui.refreshing = false
-            }
+            if embedded, let list { list.requestRefresh() } else { Task { await store.refreshIssue(jira, key: key) } }
         case .history: openWindow(id: "history", value: target)
         }
     }
@@ -3074,6 +3088,7 @@ private struct ScrolledWatch: ViewModifier {
 private struct PageLoader: View {
     let target: IssueTarget
     let store: IssueDetailStore
+    @Environment(IssueListStore.self) private var list: IssueListStore?
     @Binding var ownLoad: String
     @Environment(Session.self) private var session
     @Environment(\.jira) private var jira
@@ -3088,6 +3103,9 @@ private struct PageLoader: View {
 
     var body: some View {
         Color.clear
+            .onChange(of: list?.previewRefreshesAsked) {
+                if let jira { Task { await store.refreshIssue(jira, key: target.key) } }
+            }
             .onReceive(session.issueChanges) { c in
                 if c.targets.contains(target) { store.apply(c) }
             }
@@ -3097,9 +3115,7 @@ private struct PageLoader: View {
                     await store.load(jira, key: target.key)
                 }
             }
-            // SwiftUI keeps a closed main window with its state and shows that same one next time, with no appear or
-            // task; its scene comes back from .background, and the page refreshes itself as Refresh Issue does.
-            // A new window's scene comes up from .background too, its own load already asking: not a second time.
+            // SwiftUI can reopen a closed main window from the background without running its task again.
             .onChange(of: scenePhase) { old, new in
                 if old == .background, new != .background, store.issue != nil, store.asking != target, let jira,
                     jira.account.oauth == nil
@@ -3107,10 +3123,10 @@ private struct PageLoader: View {
                     Task { await store.load(jira, key: target.key) }
                 }
             }
-            // Restart the interval after a return, a manual refresh or a write, even on token accounts.
             .modifier(
                 WindowRefresh(
-                    surface: .issue, hasOAuth: jira?.account.oauth != nil, cycle: loadID.map { "\($0)|\(checks)" }
+                    surface: .issue, hasOAuth: jira?.account.oauth != nil, cycle: loadID.map { "\($0)|\(checks)" },
+                    manual: store.manualRefreshes
                 ) { scope in
                     guard let jira, scope.includes(jira.account), !store.paused else { return }
                     checkChildren = scope.returning

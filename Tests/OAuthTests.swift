@@ -12,6 +12,7 @@ private final class OAuthStub: URLProtocol {
         var refreshStatus = 200
         var user = "tester"
         var deny = false
+        var pagedProjects = false
         var graphBodies: [[String: JSONValue]] = []
         var starReply: String?
         var hold: String?
@@ -71,8 +72,14 @@ private final class OAuthStub: URLProtocol {
                         """
             }
         case "search":
-            status = 200
-            body = #"{"isLast":true,"values":[{"id":"7","key":"QA","name":"Updated name","favourite":false}]}"#
+            if fixture.pagedProjects && url.query()?.contains("startAt=0") == true {
+                (status, body) = (
+                    200, #"{"isLast":false,"values":[{"id":"8","key":"AA","name":"Another","favourite":false}]}"#
+                )
+            } else {
+                status = fixture.deny ? 403 : 200
+                body = #"{"isLast":true,"values":[{"id":"7","key":"QA","name":"Updated name","favourite":false}]}"#
+            }
         case "board":
             (status, body) = (200, #"{"values":[]}"#)
         default:
@@ -322,6 +329,53 @@ private final class OAuthStub: URLProtocol {
                 XCTAssertEqual((error as? URLError)?.code, .badServerResponse)
             }
         }
+    }
+
+    func testRefreshProjectsOnlyLoadsThatSitesProjectPagesAndPreservesThemOnFailure() async throws {
+        let st = AccountState(account: account())
+        defer { DiskCache.remove(st.account) }
+        st.projects = [project]
+        OAuthStub.state.withLock { ($0.hold, $0.pagedProjects) = ("search", true) }
+        let first = Task { try await st.refreshProjects() }
+        let resume = try await waitForHeldReply()
+        XCTAssertTrue(st.refreshingProjects)
+        try await st.refreshProjects()
+        resume()
+        try await first.value
+        XCTAssertFalse(st.refreshingProjects)
+        XCTAssertEqual(st.projects.map(\.name), ["Another", "Updated name"])
+        XCTAssertEqual(requests.count, 2)
+        let url = try XCTUnwrap(requests.first?.url)
+        XCTAssertTrue(url.path.hasSuffix("/project/search"))
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "expand" }?.value, "favourite")
+        XCTAssertTrue(requests.last?.url?.query()?.contains("startAt=1") == true)
+
+        try await st.setStarred(true, project: project)
+        OAuthStub.state.withLock { $0.deny = true }
+        do {
+            try await st.refreshProjects()
+            XCTFail("Expected Jira to refuse the refresh")
+        } catch { XCTAssertEqual((error as? JiraError)?.status, 403) }
+        XCTAssertFalse(st.refreshingProjects)
+        XCTAssertEqual(st.starred, ["QA"])
+        XCTAssertEqual(st.projects.count, 2)
+        await DiskCache.drained()
+        XCTAssertEqual(DiskCache.load([Project].self, account: st.account, name: "projects")?.last?.favourite, true)
+        XCTAssertEqual(requests.count, 5)
+    }
+
+    func testOlderCatalogCannotUndoNewerProjectRefresh() async throws {
+        let st = AccountState(account: account())
+        defer { DiskCache.remove(st.account) }
+        OAuthStub.state.withLock { $0.hold = "search" }
+        let catalog = Task { await st.refreshCatalog() }
+        let resume = try await waitForHeldReply()
+        OAuthStub.state.withLock { $0.pagedProjects = true }
+        try await st.refreshProjects()
+        resume()
+        await catalog.value
+        XCTAssertEqual(st.projects.map(\.key), ["AA", "QA"])
     }
 
     func testSlowCatalogKeepsNewStarAndFreshProjectName() async throws {

@@ -326,7 +326,9 @@ struct RootView: View {
                             IssueWindow(
                                 target: Binding(
                                     get: { previewed ?? sel }, set: { if previewed != nil { selection = [$0] } }),
-                                embedded: true)
+                                embedded: true
+                            )
+                            .environment(listStore)
                         }
                     } else {
                         ContentUnavailableView(
@@ -344,17 +346,17 @@ struct RootView: View {
                             // Where the issue page's Refresh sits, so it stays put as an issue is picked or let go.
                             ToolbarItem {
                                 Button {
-                                    session.refreshesAsked += 1
-                                    session.listTick += 1
+                                    listStore.requestRefresh()
                                 } label: {
-                                    Label("Refresh", systemImage: "arrow.clockwise")
+                                    Label("Refresh List", systemImage: "arrow.clockwise")
                                 }
-                                .help("Refresh (⌘R)")
+                                .help("Refresh List (⌘R)")
                             }
                             ToolbarItem { EmptyView() }.glassTitle()
                         }
                     }
                 }
+                .focusedSceneValue(\.refreshCommand, .list(listStore, preview: previewed != nil))
                 .background(
                     IssueKeyMonitor { e, issue in
                         if let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {

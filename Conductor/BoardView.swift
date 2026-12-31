@@ -26,6 +26,7 @@ final class BoardStore {
     var truncated = false
     private var generation = 0
     @ObservationIgnored private var fetching = false
+    private(set) var manualRefreshes = 0
     /// The board pick that owns config, sprints, quick filters and the spinner; `generation` owns only the cards.
     private var boardGeneration = 0
     /// The board the cards on screen came from: a board picked since still shows the last one's until its own land.
@@ -141,6 +142,7 @@ final class BoardStore {
     func load(_ state: AccountState, project: String) async {
         self.state = state
         projectKey = project
+        isLoading = true
         let client = state.client
         if issues.isEmpty, let snap = state.boardSnapshots[project] { apply(snap) }
         if issues.isEmpty,
@@ -151,7 +153,6 @@ final class BoardStore {
         }
         boardGeneration += 1
         let gen = boardGeneration
-        isLoading = true
         defer { if gen == boardGeneration { isLoading = false } }
         do {
             guard state.accepts(client) else { return }
@@ -206,7 +207,7 @@ final class BoardStore {
     }
 
     /// Pages through the whole board, showing cards as each page lands.
-    func loadIssues(_ client: JiraClient) async {
+    func loadIssues(_ client: JiraClient, prefetch: Bool = true) async {
         guard let board, state?.accepts(client) != false else { return }
         generation += 1
         let gen = generation
@@ -292,18 +293,19 @@ final class BoardStore {
             if let before, before != issues { Speech.refreshed(issues.count) }
             (cardsBoard, cardsSprint) = (id, sprintID)
             saveSnapshot()
-            if let state { IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200) }
+            if prefetch, let state {
+                IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200)
+            }
         }
     }
 
-    func refreshIfIdle(_ state: AccountState, project: String) async {
-        guard !isLoading, !fetching, state.account.oauth != nil, NSApp.isActive,
-            !Connectivity.shared.offlineHosts.contains(state.host)
-        else { return }
+    func refreshBoard(manual: Bool = true) async {
+        guard !isLoading, !fetching, let state else { return }
+        if manual { manualRefreshes += 1 }
         if board == nil || config == nil {
-            await load(state, project: project)
+            await load(state, project: projectKey)
         } else {
-            await loadIssues(state.client)
+            await loadIssues(state.client, prefetch: false)
         }
     }
 
@@ -601,6 +603,7 @@ struct BoardView: View {
         // The arrows walk the cards as laid out: ↑↓ along a column, ←→ across at the same height; ↩ opens.
         .focusable().focusEffectDisabled().focused($focused)
         .onCopyCommand { keyItems(picked.map(\.key)) }
+        .focusedSceneValue(\.refreshCommand, .board(store))
         .focusedSceneValue(
             \.selectedLinks, picked.isEmpty ? nil : picked.compactMap { state?.client.browseURL($0.key) }
         )
@@ -700,12 +703,11 @@ struct BoardView: View {
             }
             ToolbarItem(id: "refresh") {
                 Button {
-                    if let c = state?.client { Task { await store.loadIssues(c) } }
+                    Task { await store.refreshBoard() }
                 } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label("Refresh Board", systemImage: "arrow.clockwise")
                 }
-                .keyboardShortcut("r")
-                .help("Refresh (⌘R)")
+                .help("Refresh Board (⌘R)")
             }
         }
         .onReceive(session.issueChanges) { change in
@@ -717,8 +719,11 @@ struct BoardView: View {
             if let state { await store.load(state, project: projectKey) }
         }
         .modifier(
-            WindowRefresh(surface: .board, hasOAuth: state?.account.oauth != nil) { _ in
-                if let state { Task { await store.refreshIfIdle(state, project: projectKey) } }
+            WindowRefresh(surface: .board, hasOAuth: state?.account.oauth != nil, manual: store.manualRefreshes) { _ in
+                guard let state, state.account.oauth != nil, NSApp.isActive,
+                    !Connectivity.shared.offlineHosts.contains(state.host)
+                else { return }
+                Task { await store.refreshBoard(manual: false) }
             }
         )
         .errorAlert($store.error)

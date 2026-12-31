@@ -44,6 +44,7 @@ struct WindowRefresh: ViewModifier {
     let surface: Surface
     let hasOAuth: Bool
     var cycle: String? = nil
+    var manual = 0
     var isActive: @MainActor () -> Bool = { NSApp.isActive }
     let refresh: @MainActor (Scope) -> Void
     @Environment(Session.self) private var session
@@ -77,7 +78,9 @@ struct WindowRefresh: ViewModifier {
                 guard !Task.isCancelled else { return }
                 request(activation: true, other: false)
             }
-            .task(id: cycle) {
+            // A manual refresh also covers any check queued when the window came back.
+            .onChange(of: manual) { schedule = Schedule(last: .now) }
+            .task(id: [cycle, String(manual)]) {
                 ticks = 0
                 while !Task.isCancelled {
                     try? await Task.sleep(for: surface.tick)
