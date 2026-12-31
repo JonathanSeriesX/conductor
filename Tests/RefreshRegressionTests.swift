@@ -115,15 +115,18 @@ final class RefreshRegressionTests: XCTestCase {
             return w
         }
         let cover = window(-230, 460)
+        let control = window(-245, 30)
         let surfaces: [WindowRefresh.Surface] = [.list, .issue, .board]
         var refreshes = [0, 0, 0]
         var windows: [NSWindow] = []
         defer {
             for w in windows { w.close() }
+            control.close()
             cover.close()
         }
         // XCTest can run behind Finder. Keep app activation deterministic and use real AppKit occlusion.
         cover.setFrame(cover.frame.insetBy(dx: -20, dy: -45), display: false)
+        control.orderFrontRegardless()
         for (index, surface) in surfaces.enumerated() {
             let w = window(CGFloat(index * 150 - 200), 100)
             let view = Color.clear.modifier(
@@ -136,9 +139,22 @@ final class RefreshRegressionTests: XCTestCase {
             windows.append(w)
         }
         try await Task.sleep(for: .milliseconds(450))
-        XCTAssertTrue(windows.allSatisfy { $0.occlusionState.contains(.visible) })
+        let covered = windows + [control]
+        XCTAssertTrue(covered.allSatisfy { $0.occlusionState.contains(.visible) && cover.frame.contains($0.frame) })
         cover.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(500))
+        // Some virtual displays report even a plain AppKit window behind an opaque cover as visible.
+        // Verify the stacking order first, then exercise the same hide and reveal events there.
+        let order = try XCTUnwrap(NSWindow.windowNumbers(options: []))
+        let front = try XCTUnwrap(order.firstIndex(of: NSNumber(value: cover.windowNumber)))
+        for w in covered {
+            XCTAssertGreaterThan(try XCTUnwrap(order.firstIndex(of: NSNumber(value: w.windowNumber))), front)
+        }
+        if control.occlusionState.contains(.visible) {
+            print("AppKit reports the covered control as visible. Hiding windows with orderOut.")
+            for w in windows { w.orderOut(nil) }
+            try await Task.sleep(for: .milliseconds(250))
+        }
         XCTAssertTrue(windows.allSatisfy { !$0.occlusionState.contains(.visible) })
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         try await Task.sleep(for: .milliseconds(100))
@@ -387,8 +403,12 @@ final class RefreshRegressionTests: XCTestCase {
         let page = IssueDetailView(
             target: IssueTarget(accountID: state.id, key: "QA-1"), writes: state.writes, open: { _ in },
             embedded: embedded, store: store)
+        // A window parked offscreen can yield between resizing its document and moving the thread.
+        // Measure the position as AppKit lays out a visible window.
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
         let window = NSWindow(
-            contentRect: NSRect(x: -30_000, y: -30_000, width: embedded ? 610 : 980, height: 770), styleMask: [.titled],
+            contentRect: NSRect(x: screen.minX + 40, y: screen.minY + 40, width: embedded ? 610 : 980, height: 770),
+            styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: page.environment(Session(accounts: [])).environment(\.jira, state))
@@ -412,6 +432,7 @@ final class RefreshRegressionTests: XCTestCase {
         }
         func count() -> Int { store.issue?.fields.comment?.comments.count ?? 0 }
         try await settle { count() == 40 && views(host, CommentThreadView.self).first?.unmeasured == 0 }
+        XCTAssertTrue(window.occlusionState.contains(.visible))
         let thread = try XCTUnwrap(views(host, CommentThreadView.self).first)
         let scroll = try XCTUnwrap(thread.enclosingScrollView)
         let clip = scroll.contentView
