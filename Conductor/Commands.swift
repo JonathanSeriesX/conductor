@@ -201,7 +201,7 @@ enum Shortcuts {
 /// Menu bar commands that act on whatever the key window shows.
 struct AppCommands: Commands {
     let session: Session
-    @AppStorage(AppZoom.key) private var zoomPreference = 100
+    @AppStorage(AppZoom.key, store: .conductor) private var zoomPreference = 100
     private var zoom: Int { AppZoom.percent(zoomPreference) }
     @FocusedValue(\.refreshCommand) private var focusedRefresh
     private var refresh: RefreshCommand? {

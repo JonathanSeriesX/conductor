@@ -111,7 +111,7 @@ private struct Magnification: GeometryEffect {
 }
 
 private struct InterfaceZoom: ViewModifier {
-    @AppStorage(AppZoom.key) private var percent = 100
+    @AppStorage(AppZoom.key, store: .conductor) private var percent = 100
     @Environment(\.displayScale) private var pixels
     let factor: CGFloat?
     let fit: Bool

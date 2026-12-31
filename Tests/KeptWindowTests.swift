@@ -65,7 +65,7 @@ private struct Switched: View {
     override func setUp() async throws {
         session = Session()
         try XCTSkipUnless(session.accounts.isEmpty)
-        hint = UserDefaults.standard.data(forKey: "lastIssueWindows")
+        hint = UserDefaults.conductor.data(forKey: "lastIssueWindows")
         state = AccountState(account: Account(site: URL(string: "https://kept.invalid")!, email: "e", token: "t"))
         state.colorName = "blue"  // not dealt one, which is saved
         session.attach(state)
@@ -75,7 +75,7 @@ private struct Switched: View {
         guard state != nil else { return }
         for w in NSApp.windows where w.delegate is IssueWindowController && w.isVisible { w.close() }
         try await Task.sleep(for: .milliseconds(100))  // their bookkeeping
-        UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
+        UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
     }
 
     func testTextEditsPostponePreparingTheSpareWindow() {

@@ -233,7 +233,7 @@ struct ListFilters: Hashable, Codable {
     var jiraFilter: Filter?
     var scope: Scope = .all
     /// Every list starts on Not done unless the Hide Done setting is off; the chip changes it per list.
-    var status: Status = (UserDefaults.standard.object(forKey: "hideDone") as? Bool ?? true) ? .notDone : .any
+    var status: Status = (UserDefaults.conductor.object(forKey: "hideDone") as? Bool ?? true) ? .notDone : .any
     var assignee: Assignee = .any
     /// One of the project's people instead of `assignee`'s built-ins: dropped with the project or account it came from.
     var assignedTo: Person?
@@ -707,7 +707,7 @@ struct SidebarView: View {
     }
 
     private func projectsExpanded(_ id: UUID) -> Bool {
-        expandedAllProjects[id] ?? UserDefaults.standard.bool(forKey: "allProjectsExpanded.\(id)")
+        expandedAllProjects[id] ?? UserDefaults.conductor.bool(forKey: "allProjectsExpanded.\(id)")
     }
 
     @ViewBuilder
@@ -719,7 +719,7 @@ struct SidebarView: View {
                 get: { projectsExpanded(st.id) },
                 set: {
                     expandedAllProjects[st.id] = $0
-                    UserDefaults.standard.set($0, forKey: "allProjectsExpanded.\(st.id)")
+                    UserDefaults.conductor.set($0, forKey: "allProjectsExpanded.\(st.id)")
                 }
             )
         ) {

@@ -553,12 +553,12 @@ enum Swimlanes: String, CaseIterable {
 }
 
 struct BoardView: View {
-    @AppStorage(AppZoom.key) private var zoom = 100
+    @AppStorage(AppZoom.key, store: .conductor) private var zoom = 100
     let target: BoardTarget
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var store = BoardStore()
-    @AppStorage("boardSwimlanes") private var swimlanes = Swimlanes.none
+    @AppStorage("boardSwimlanes", store: .conductor) private var swimlanes = Swimlanes.none
     /// The cards picked with clicks (⌘ adds one, ⇧ a run down the column) or the arrows; ↩ opens them.
     @State private var selection: Set<String> = []
     /// The card the last plain click or arrow landed on: where ⇧ runs from and the arrows move from.

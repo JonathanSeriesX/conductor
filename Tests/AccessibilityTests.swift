@@ -88,8 +88,8 @@ import XCTest
         XCTAssertTrue(said[0].contains("QA-14") && said[2].contains("Done"), "\(said)")
     }
 
-    func testARefusedWriteSaysTheIssueAndJirasReasonAndACancelledOneNothing() throws {
-        let writes = OutgoingWrites(defaults: try XCTUnwrap(UserDefaults(suiteName: "AccessibilityTests")))
+    func testARefusedWriteSaysTheIssueAndJirasReasonAndACancelledOneNothing() {
+        let writes = OutgoingWrites()
         writes.refused(["QA-14"], Refusal(), owner: nil)
         writes.refused(["QA-15"], CancellationError(), owner: nil)
         writes.refused(["QA-16"], URLError(.cancelled), owner: nil)

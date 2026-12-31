@@ -543,7 +543,7 @@ final class AccountState: Identifiable {
 
     private let defaults: UserDefaults
 
-    init(account: Account, defaults: UserDefaults = .standard) {
+    init(account: Account, defaults: UserDefaults = .conductor) {
         self.defaults = defaults
         id = account.id
         writes = IssueWrites(owner: account.writeOwner) {
@@ -1083,8 +1083,8 @@ final class Session {
     @ObservationIgnored var lastFilters: ListFilters?
     /// The list of the main window while it is open, known before the system hands the window's own state back.
     static var storedList: Data? {
-        get { UserDefaults.standard.data(forKey: "lastList") }
-        set { UserDefaults.standard.set(newValue, forKey: "lastList") }
+        get { UserDefaults.conductor.data(forKey: "lastList") }
+        set { UserDefaults.conductor.set(newValue, forKey: "lastList") }
     }
     /// The issue the main window had in its preview at quit, until the window has taken it.
     @ObservationIgnored var launchPreview = storedList == nil ? nil : IssueDetailStore.lastPreviewed
@@ -1120,7 +1120,7 @@ final class Session {
 
     /// Accounts and their caches are read before the first frame, so the window opens showing the last session's
     /// sidebar and list rather than a spinner; the network checks them afterwards in `restore`.
-    init(accounts: [Account]? = nil, defaults: UserDefaults = .standard) {
+    init(accounts: [Account]? = nil, defaults: UserDefaults = .conductor) {
         LaunchProbe.once("session.init")
         self.defaults = defaults
         lastFilters = defaults.data(forKey: "lastList").flatMap {
@@ -1177,7 +1177,7 @@ final class Session {
         LaunchProbe.once("session.ready")
     }
 
-    /// Only after we know which accounts are still signed in. Tests share the installed app's defaults.
+    /// Only after we know which accounts are still signed in.
     private static func reportUnsent() {
         guard !Keychain.isUnavailable, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
             !OutgoingWrites.shared.quitting, let message = OutgoingWrites.shared.takeUnsent()
@@ -1586,7 +1586,7 @@ final class Session {
             defaults.set(try? JSONEncoder().encode(targets.filter { $0.accountID != id }), forKey: "lastIssueWindows")
         }
         ScrollMemory.forget(account: id, defaults: defaults)
-        // The test host shares the installed app's preferences. Only a separate suite can clear shared history there.
+        // Guard the installed app’s history even if a test explicitly passes .standard.
         guard
             defaults !== UserDefaults.standard
                 || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil

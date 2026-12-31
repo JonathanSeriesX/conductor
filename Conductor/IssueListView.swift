@@ -114,7 +114,7 @@ final class IssueListStore {
     private var searchFolds: Set<String> = []
     var toggled: Set<String> { shown.text.isEmpty ? folds : searchFolds }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .conductor) {
         self.defaults = defaults
         folds = Set(defaults.stringArray(forKey: Self.collapsedEpics) ?? [])
     }

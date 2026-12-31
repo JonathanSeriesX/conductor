@@ -1282,10 +1282,10 @@ struct Disclosure: View {
 /// Cards and work-log groups folded on this Mac, by account and issue ("QA-14|comments").
 enum Folds {
     static func key(_ account: UUID) -> String { "foldedSections.\(account)" }
-    static func load(_ account: UUID, defaults: UserDefaults = .standard) -> Set<String> {
+    static func load(_ account: UUID, defaults: UserDefaults = .conductor) -> Set<String> {
         Set(defaults.stringArray(forKey: key(account)) ?? [])
     }
-    static func save(_ folded: Set<String>, for account: UUID, defaults: UserDefaults = .standard) {
+    static func save(_ folded: Set<String>, for account: UUID, defaults: UserDefaults = .conductor) {
         defaults.set(Array(folded.prefix(1000)), forKey: key(account))
     }
 }

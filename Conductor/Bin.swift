@@ -284,7 +284,7 @@ final class SnapshotWriter<Value: Encodable & Sendable>: @unchecked Sendable {
 
     init(defaultsKey key: String, delay: TimeInterval = 0) {
         self.delay = delay
-        persist = { UserDefaults.standard.set($0, forKey: key) }
+        persist = { UserDefaults.conductor.set($0, forKey: key) }
     }
 
     /// A later call before the write replaces the queued value.

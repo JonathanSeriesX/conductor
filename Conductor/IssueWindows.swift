@@ -17,7 +17,7 @@ import SwiftUI
 
     /// Only a hint for reading cached pages. AppKit still decides which windows reopen.
     static var lastTargets: [IssueTarget] {
-        UserDefaults.standard.data(forKey: "lastIssueWindows").flatMap {
+        UserDefaults.conductor.data(forKey: "lastIssueWindows").flatMap {
             try? JSONDecoder().decode([IssueTarget].self, from: $0)
         } ?? []
     }
@@ -26,7 +26,7 @@ import SwiftUI
     fileprivate static func remember(front: IssueWindowController? = nil) {
         let open = all.filter { $0.isOpen && $0 !== front }.sorted { $0.window.orderedIndex < $1.window.orderedIndex }
         let targets = ([front].compactMap { $0 } + open).prefix(5).map(\.page.target)
-        UserDefaults.standard.set(try? JSONEncoder().encode(targets), forKey: "lastIssueWindows")
+        UserDefaults.conductor.set(try? JSONEncoder().encode(targets), forKey: "lastIssueWindows")
     }
 
     private static func controller(for target: IssueTarget) -> IssueWindowController? {

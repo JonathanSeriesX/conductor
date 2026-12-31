@@ -63,7 +63,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
     override func setUp() async throws {
         session = Session()
         try XCTSkipUnless(session.accounts.isEmpty)
-        hint = UserDefaults.standard.data(forKey: "lastIssueWindows")
+        hint = UserDefaults.conductor.data(forKey: "lastIssueWindows")
         state = AccountState(
             account: Account(site: URL(string: "https://parts.atlassian.net")!, email: "e", token: "t"))
         state.colorName = "blue"  // not dealt one, which is saved
@@ -81,7 +81,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         for w in NSApp.windows where w.delegate is IssueWindowController && w.isVisible { w.close() }
         try await Task.sleep(for: .milliseconds(100))  // their bookkeeping
         Drafts.shared.update(target) { $0 = IssueDraft() }
-        UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
+        UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
         URLProtocol.unregisterClass(PartsStub.self)
     }
 
@@ -354,7 +354,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertFalse(w.isVisible)
         XCTAssertTrue(PartsStub.writes.withLock { $0.contains { $0.body.contains(text) } })
         func restored() -> String? {
-            guard let data = UserDefaults.standard.data(forKey: "issueDrafts"),
+            guard let data = UserDefaults.conductor.data(forKey: "issueDrafts"),
                 let drafts = try? JSONDecoder().decode([IssueTarget: IssueDraft].self, from: data)
             else { return nil }
             return drafts[target].flatMap(saved)
@@ -579,7 +579,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         other.colorName = state.colorName
         other.me = state.me
         session.attach(other)
-        let defaults = UserDefaults.standard
+        let defaults = UserDefaults.conductor
         defer {
             defaults.removeObject(forKey: Folds.key(other.id))
             defaults.removeObject(forKey: ChildSorts.key(other.id))
@@ -623,9 +623,9 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
     /// their records, which can arrive after it.
     func testAnOrderAndRecordsThatComeLaterAreDrawn() async throws {
         let sortKey = ChildSorts.key(target.accountID)
-        let sorts = UserDefaults.standard.data(forKey: sortKey)
-        defer { UserDefaults.standard.set(sorts, forKey: sortKey) }
-        UserDefaults.standard.removeObject(forKey: sortKey)
+        let sorts = UserDefaults.conductor.data(forKey: sortKey)
+        defer { UserDefaults.conductor.set(sorts, forKey: sortKey) }
+        UserDefaults.conductor.removeObject(forKey: sortKey)
         let issue = try issueWithSubtasks()
         let store = IssueDetailStore(
             seed: PageSeed(
@@ -635,13 +635,13 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(200))
         var before = try picture(live)
         let newestFirst = ListFilters.Sort(field: .created, descending: true)
-        UserDefaults.standard.set(try JSONEncoder().encode(["QA-1": newestFirst]), forKey: sortKey)
+        UserDefaults.conductor.set(try JSONEncoder().encode(["QA-1": newestFirst]), forKey: sortKey)
         before = try await assertDrawn("the order", on: live, of: store, since: before)
         store.related = ["QA-2": try decode(record(2)), "QA-3": try decode(record(3))]
         before = try await assertDrawn("the subtasks' records", on: live, of: store, since: before)
         store.children = [try decode(record(4)), try decode(record(5))]
         before = try await assertDrawn("the children", on: live, of: store, since: before)
-        UserDefaults.standard.removeObject(forKey: sortKey)
+        UserDefaults.conductor.removeObject(forKey: sortKey)
         _ = try await assertDrawn("the standard order", on: live, of: store, since: before)
         live.contentView = nil
     }

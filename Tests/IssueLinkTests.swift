@@ -62,7 +62,7 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
     private var hint: Data?
 
     override func setUp() async throws {
-        hint = UserDefaults.standard.data(forKey: "lastIssueWindows")
+        hint = UserDefaults.conductor.data(forKey: "lastIssueWindows")
         URLProtocol.registerClass(IssueLinkStub.self)
     }
 
@@ -71,7 +71,7 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         let windows = NSApp.windows.filter { $0.delegate is IssueWindowController && $0.isVisible }
         for window in windows { window.close() }
         try await Task.sleep(for: .milliseconds(50))
-        UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
+        UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
         URLProtocol.unregisterClass(IssueLinkStub.self)
     }
 
@@ -162,7 +162,7 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         let user = try JSONDecoder().decode(JiraUser.self, from: Data(#"{"name":"test","displayName":"Test"}"#.utf8))
         DiskCache.save(user, account: other, name: "me")
         let colorKey = "accountColor.\(other.id)"
-        defer { UserDefaults.standard.removeObject(forKey: colorKey) }
+        defer { UserDefaults.conductor.removeObject(forKey: colorKey) }
         let session = Session(accounts: [other, right])
         XCTAssertFalse(session.isRestoring)
         XCTAssertEqual(session.states.map(\.id), [other.id])
@@ -225,7 +225,9 @@ private final class IssueLinkStub: URLProtocol, @unchecked Sendable {
         let ready = account("ready")
         let session = Session(accounts: [delayed, ready])
         defer {
-            for account in [delayed, ready] { UserDefaults.standard.removeObject(forKey: "accountColor.\(account.id)") }
+            for account in [delayed, ready] {
+                UserDefaults.conductor.removeObject(forKey: "accountColor.\(account.id)")
+            }
         }
         restoredWindows()
         session.open(url: ready.site.appending(path: "browse/QA-26"))

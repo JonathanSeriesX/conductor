@@ -120,8 +120,8 @@ private final class AccountLifecycleStub: URLProtocol, @unchecked Sendable {
     override func tearDown() async throws {
         await DiskCache.drained()
         for account in fixtures {
-            UserDefaults.standard.removeObject(forKey: "accountTitle.\(account.id)")
-            UserDefaults.standard.removeObject(forKey: "accountColor.\(account.id)")
+            UserDefaults.conductor.removeObject(forKey: "accountTitle.\(account.id)")
+            UserDefaults.conductor.removeObject(forKey: "accountColor.\(account.id)")
             try? FileManager.default.removeItem(at: DiskCache.folder(account))
         }
         URLProtocol.unregisterClass(AccountLifecycleStub.self)

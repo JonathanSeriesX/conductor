@@ -122,20 +122,20 @@ enum ScrollMemory {
     private static let key = "listPlaces"
     @MainActor private static var places = stored()
 
-    nonisolated static func stored(in defaults: UserDefaults = .standard) -> [Place] {
+    nonisolated static func stored(in defaults: UserDefaults = .conductor) -> [Place] {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Place].self, from: $0) } ?? []
     }
     @MainActor static func forget(account id: UUID, defaults: UserDefaults) {
-        let current = defaults === UserDefaults.standard ? places : stored(in: defaults)
+        let current = defaults === UserDefaults.conductor ? places : stored(in: defaults)
         let kept = current.filter { !$0.list.accounts.contains(id) }
         guard kept.count != current.count else { return }
-        if defaults === UserDefaults.standard { places = kept }
+        if defaults === UserDefaults.conductor { places = kept }
         defaults.set(try? JSONEncoder().encode(kept), forKey: key)
     }
     @MainActor static func place(_ list: ListKey) -> Place? { places.first { $0.list == list } }
     @MainActor static func keep(_ place: Place) {
         places = Array(([place] + places.filter { $0.list != place.list }).prefix(50))
-        UserDefaults.standard.set(try? JSONEncoder().encode(places), forKey: key)
+        UserDefaults.conductor.set(try? JSONEncoder().encode(places), forKey: key)
     }
 }
 

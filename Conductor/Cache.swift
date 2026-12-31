@@ -203,8 +203,8 @@ enum DiskCache {
                 done.resume()
             }
         }
-        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(Spotlight.wholeKey("")) {
-            UserDefaults.standard.removeObject(forKey: key)
+        for key in UserDefaults.conductor.dictionaryRepresentation().keys where key.hasPrefix(Spotlight.wholeKey("")) {
+            UserDefaults.conductor.removeObject(forKey: key)
         }
         await Spotlight.clear()
     }
@@ -376,7 +376,7 @@ enum DiskCache {
         submit { try await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: items) }
     }
 
-    static func forget(host: String, account: UUID? = nil, defaults: UserDefaults = .standard) {
+    static func forget(host: String, account: UUID? = nil, defaults: UserDefaults = .conductor) {
         // Legacy results belonged to the whole site. A second account there may not see the same issues.
         let domains = [host, account?.uuidString].compactMap { $0 }
         for domain in domains { defaults.removeObject(forKey: wholeKey(domain)) }

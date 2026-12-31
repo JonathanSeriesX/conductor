@@ -50,7 +50,7 @@ final class CreateIssueModel {
     init(request: CreateRequest, session: Session) {
         parentLevel = request.parentKey.map { _ in request.parentLevel ?? 0 }
         let saved = Drafts.shared.creates.first { $0.id == request.id }
-        let last = UserDefaults.standard.string(forKey: "lastCreateProject")
+        let last = UserDefaults.conductor.string(forKey: "lastCreateProject")
         if let saved, let id = saved.accountID, let st = session.state(id),
             let p = st.projects.first(where: { $0.key == saved.projectKey })
         {
@@ -618,7 +618,7 @@ struct CreateIssueView: View {
             do {
                 let created = try await c.createIssue(fields: try m.payload())
                 guard !c.account.cacheAccess.isRemoved else { return }
-                UserDefaults.standard.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
+                UserDefaults.conductor.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
                 st.writes.committed(created.key, id: created.id)  // or the lists reload before Jira's search has it
                 session.listTick += 1
                 // The parent's page lists its new subtask or child.

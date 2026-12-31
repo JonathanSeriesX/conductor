@@ -61,7 +61,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private var enabled: Bool { UserDefaults.standard.object(forKey: "notificationsEnabled") as? Bool ?? true }
+    private var enabled: Bool { UserDefaults.conductor.object(forKey: "notificationsEnabled") as? Bool ?? true }
 
     static func minutes(_ account: Account, setting: Int, background: Bool = false) -> Int {
         if setting != 0 { return max(1, setting) }
@@ -81,7 +81,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private func poll(returning: Bool = false) async {
         guard enabled, let session, session.isSignedIn else { return }
-        let setting = UserDefaults.standard.integer(forKey: "pollMinutes")
+        let setting = UserDefaults.conductor.integer(forKey: "pollMinutes")
         func due(_ account: Account) -> Bool {
             self.due(account, at: Date(), setting: setting, background: !NSApp.isActive, returning: returning)
         }

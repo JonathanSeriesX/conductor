@@ -174,7 +174,9 @@ extension ListPatchTests {
 
     func testClosingAfterRapidDraftChangesPersistsOnlyTheLastEdit() throws {
         let key = "test-drafts-\(UUID().uuidString)"
-        defer { UserDefaults.standard.removeObject(forKey: key) }
+        XCTAssertFalse(UserDefaults.conductor === UserDefaults.standard)
+        XCTAssertNotEqual(UserDefaults.conductorDomain, Bundle.main.bundleIdentifier)
+        defer { UserDefaults.conductor.removeObject(forKey: key) }
         let target = IssueTarget(accountID: UUID(), key: "QA-1")
         let writer = SnapshotWriter<[IssueTarget: IssueDraft]>(defaultsKey: key)
         var draft = IssueDraft()
@@ -186,9 +188,10 @@ extension ListPatchTests {
         writer.flush()
         func saved() throws -> [IssueTarget: IssueDraft] {
             try JSONDecoder().decode(
-                [IssueTarget: IssueDraft].self, from: XCTUnwrap(UserDefaults.standard.data(forKey: key)))
+                [IssueTarget: IssueDraft].self, from: XCTUnwrap(UserDefaults.conductor.data(forKey: key)))
         }
         XCTAssertEqual(try saved(), [target: draft])
+        XCTAssertNil(UserDefaults.standard.data(forKey: key))
         writer.save([:])
         writer.flush()
         XCTAssertTrue(try saved().isEmpty)

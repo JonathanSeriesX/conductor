@@ -2,6 +2,18 @@ import CoreSpotlight
 import SwiftUI
 import Synchronization
 
+extension UserDefaults {
+    // Every test host gets a fresh domain, including concurrent runs of the same bundle.
+    // Choose it before Session or a background snapshot writer first touches preferences.
+    static let conductorDomain = ConductorApp.hostingTests ? "ConductorTests.\(UUID())" : Bundle.main.bundleIdentifier!
+
+    nonisolated(unsafe) static let conductor: UserDefaults = {
+        guard ConductorApp.hostingTests else { return .standard }
+        atexit { UserDefaults.standard.removePersistentDomain(forName: UserDefaults.conductorDomain) }
+        return UserDefaults(suiteName: conductorDomain)!
+    }()
+}
+
 struct BoardTarget: Hashable, Codable {
     let accountID: UUID
     let projectKey: String
@@ -31,7 +43,8 @@ struct ConductorApp: App {
     }
 
     // The test host has no Keychain accounts, but shares the installed app's saved window state.
-    private static let hostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    nonisolated fileprivate static let hostingTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {
         LaunchProbe.install()
@@ -40,7 +53,7 @@ struct ConductorApp: App {
         if Self.hostingTests {
             UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
         } else {
-            AppZoom.setInitialZoom(in: .standard, domain: Bundle.main.bundleIdentifier!)
+            AppZoom.setInitialZoom(in: .conductor, domain: UserDefaults.conductorDomain)
             UserDefaults.standard.set(true, forKey: "NSQuitAlwaysKeepsWindows")
         }
         LaunchProbe.once("defaults.set")
@@ -282,7 +295,7 @@ struct RootView: View {
     }
     /// The list toolbar's title item, measured: the list column is never narrower than its toolbar.
     @State private var listTitleWidth: CGFloat = 0
-    @AppStorage(AppZoom.key) private var zoom = 100
+    @AppStorage(AppZoom.key, store: .conductor) private var zoom = 100
     @State private var splitScale: CGFloat = 1
     @State private var compactSearchWidth: CGFloat?
     private var toolbarBackground: Visibility {
@@ -592,7 +605,7 @@ struct RootView: View {
     static func opening(_ session: Session?, stored: String = "") -> ListFilters? {
         guard let session else { return nil }
         let kept = try? JSONDecoder().decode(ListFilters.self, from: Data(stored.utf8))
-        let smart = UserDefaults.standard.string(forKey: "defaultSource").flatMap(Smart.init) ?? .assigned
+        let smart = UserDefaults.conductor.string(forKey: "defaultSource").flatMap(Smart.init) ?? .assigned
         return [kept, session.lastFilters].compactMap { $0 }
             .first { $0.account.map { session.state($0) != nil } ?? true } ?? session.filters(for: smart)
     }

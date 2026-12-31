@@ -626,9 +626,9 @@ final class RefreshRegressionTests: XCTestCase {
             $0 = .init()
             $0.comments = 40
         }
-        let order = UserDefaults.standard.object(forKey: "commentsNewestFirst")
-        UserDefaults.standard.set(newest, forKey: "commentsNewestFirst")
-        defer { UserDefaults.standard.set(order, forKey: "commentsNewestFirst") }
+        let order = UserDefaults.conductor.object(forKey: "commentsNewestFirst")
+        UserDefaults.conductor.set(newest, forKey: "commentsNewestFirst")
+        defer { UserDefaults.conductor.set(order, forKey: "commentsNewestFirst") }
         var account = Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t")
         if oauth {
             account.oauth = OAuthGrant(

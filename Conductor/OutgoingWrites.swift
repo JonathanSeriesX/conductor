@@ -28,7 +28,7 @@ extension Account {
     private let defaults: UserDefaults
     private static let key = "unsentWrites"
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = .conductor) { self.defaults = defaults }
 
     /// `names`: the issues written to, as the next launch names them if it comes to that. `end` it with the id.
     func begin(_ names: [String], owner: Account.WriteOwner?) -> Int {

@@ -14,13 +14,13 @@ struct SettingsView: View {
 }
 
 private struct GeneralSettings: View {
-    @AppStorage("defaultSource") private var defaultSource = "assigned"
-    @AppStorage("hideDone") private var hideDone = true
+    @AppStorage("defaultSource", store: .conductor) private var defaultSource = "assigned"
+    @AppStorage("hideDone", store: .conductor) private var hideDone = true
     @Environment(Session.self) private var session
     /// The app's own AppleLanguages override, as System Settings › Language & Region › Applications writes it;
     /// empty follows the system. Read once: the picker, not the defaults, is the source while the pane is open.
     @State private var language =
-        (UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier!)?["AppleLanguages"]
+        (UserDefaults.conductor.persistentDomain(forName: UserDefaults.conductorDomain)?["AppleLanguages"]
         as? [String])?.first ?? ""
     /// Every language the app ships, by its own name, English first.
     private static let languages: [(code: String, name: String)] = {
@@ -55,9 +55,9 @@ private struct GeneralSettings: View {
                 }
                 .onChange(of: language) { _, code in
                     if code.isEmpty {
-                        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+                        UserDefaults.conductor.removeObject(forKey: "AppleLanguages")
                     } else {
-                        UserDefaults.standard.set([code], forKey: "AppleLanguages")
+                        UserDefaults.conductor.set([code], forKey: "AppleLanguages")
                     }
                 }
                 HStack {
@@ -250,8 +250,8 @@ private struct SignOutDialog: ViewModifier {
 
 private struct NotificationSettings: View {
     @Environment(Session.self) private var session
-    @AppStorage("notificationsEnabled") private var notifications = true
-    @AppStorage("pollMinutes") private var pollMinutes = 0
+    @AppStorage("notificationsEnabled", store: .conductor) private var notifications = true
+    @AppStorage("pollMinutes", store: .conductor) private var pollMinutes = 0
 
     var body: some View {
         Form {

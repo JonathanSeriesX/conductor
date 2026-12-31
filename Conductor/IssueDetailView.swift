@@ -217,13 +217,13 @@ final class IssueDetailStore {
     /// The issue the main window's preview shows, kept across launches: the next launch builds its page early.
     static var lastPreviewed: IssueTarget? {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: "lastPreviewed"), let bar = raw.firstIndex(of: "|"),
+            guard let raw = UserDefaults.conductor.string(forKey: "lastPreviewed"), let bar = raw.firstIndex(of: "|"),
                 let id = UUID(uuidString: String(raw[..<bar]))
             else { return nil }
             return IssueTarget(accountID: id, key: String(raw[raw.index(after: bar)...]))
         }
         set {
-            UserDefaults.standard.set(newValue.map { "\($0.accountID.uuidString)|\($0.key)" }, forKey: "lastPreviewed")
+            UserDefaults.conductor.set(newValue.map { "\($0.accountID.uuidString)|\($0.key)" }, forKey: "lastPreviewed")
         }
     }
 
@@ -798,7 +798,7 @@ struct IssueDetailView: View {
         IssuePage(
             target: current, open: open, back: back, embedded: embedded,
             forward: forward, store: store, ui: ui, pageReveal: pageReveal, ownLoad: $ownLoad,
-            childSorts: AppStorage(wrappedValue: Data(), ChildSorts.key(current.accountID))
+            childSorts: AppStorage(wrappedValue: Data(), ChildSorts.key(current.accountID), store: .conductor)
         )
         .equatable()
         .onChange(of: target) { old, next in
@@ -896,7 +896,7 @@ private struct IssuePage: View, @MainActor Equatable {
             })
     }
     /// The thread's order, the same on every issue.
-    @AppStorage("commentsNewestFirst") private var newestFirst = true
+    @AppStorage("commentsNewestFirst", store: .conductor) private var newestFirst = true
 
     var body: some View {
         Group {

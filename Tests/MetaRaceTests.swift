@@ -1226,10 +1226,10 @@ final class IssueWindowsTests: XCTestCase {
     @MainActor func testAClosedWindowTakesTheNextIssueAfresh() throws {
         let session = Session()
         try XCTSkipUnless(session.accounts.isEmpty)
-        let hint = UserDefaults.standard.data(forKey: "lastIssueWindows")
+        let hint = UserDefaults.conductor.data(forKey: "lastIssueWindows")
         defer {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))  // the closed windows' bookkeeping
-            UserDefaults.standard.set(hint, forKey: "lastIssueWindows")
+            UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
         }
         // Signed in: a window whose account is gone closes itself.
         let state = AccountState(
