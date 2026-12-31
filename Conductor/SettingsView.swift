@@ -90,8 +90,6 @@ private struct AccountSettings: View {
     @State private var changing: Account?
     @State private var expanded: UUID?
     @State private var editing = false
-    @State private var name = ""
-    @State private var color = ""
 
     var body: some View {
         Form {
@@ -127,15 +125,11 @@ private struct AccountSettings: View {
                         }
                         if open {
                             if editing, let st {
-                                editor(st)
+                                AccountEditor(st) { editing = false }
                             } else {
                                 HStack {
-                                    if let st {
-                                        Button("Edit") {
-                                            name = st.title
-                                            color = st.colorName
-                                            editing = true
-                                        }
+                                    if st != nil {
+                                        Button("Edit") { editing = true }
                                     }
                                     Button(account.oauth == nil ? "Update Sign-In" : "Reconnect") { changing = account }
                                     Spacer(minLength: 8)
@@ -163,8 +157,22 @@ private struct AccountSettings: View {
         .sheet(item: $changing) { LoginView(isSheet: true, updating: $0) }
         .signOutDialog($signingOut, session: session)
     }
+}
 
-    private func editor(_ st: AccountState) -> some View {
+struct AccountEditor: View {
+    private let st: AccountState
+    private let done: () -> Void
+    @State private var name: String
+    @State private var color: String
+
+    init(_ state: AccountState, done: @escaping () -> Void) {
+        st = state
+        self.done = done
+        _name = State(initialValue: state.title)
+        _color = State(initialValue: state.colorName)
+    }
+
+    var body: some View {
         HStack {
             namedField("Name", text: $name).labelsHidden().textFieldStyle(.roundedBorder)
             Picker("Colour", selection: $color) {
@@ -177,11 +185,11 @@ private struct AccountSettings: View {
                 }
             }
             .labelsHidden().fixedSize()
-            Button("Cancel") { editing = false }.keyboardShortcut(.cancelAction)
+            Button("Cancel", action: done).keyboardShortcut(.cancelAction)
             Button("Save") {
                 if name != st.title { st.rename(name) }
                 if color != st.colorName { st.setColor(color) }
-                editing = false
+                done()
             }
             .keyboardShortcut(.defaultAction)
         }

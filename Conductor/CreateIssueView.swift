@@ -692,10 +692,13 @@ private struct ProjectPopUp: NSViewRepresentable {
             b.menu = menu
             c.size = nil
         }
-        // The search over the items only when the shown one is not the choice already.
-        if b.selectedItem == nil || b.selectedItem?.representedObject as? ProjectChoice != choice {
-            b.select(
-                choice == nil ? b.item(at: 0) : b.itemArray.first { $0.representedObject as? ProjectChoice == choice })
+        // A star can change while this window is open. The project still has the same identity.
+        func matches(_ item: NSMenuItem) -> Bool {
+            let value = item.representedObject as? ProjectChoice
+            return value?.accountID == choice?.accountID && value?.project.id == choice?.project.id
+        }
+        if b.selectedItem.map(matches) != true {
+            b.select(choice == nil ? b.item(at: 0) : b.itemArray.first(where: matches))
             c.size = nil
         }
     }

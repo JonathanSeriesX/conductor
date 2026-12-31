@@ -230,6 +230,8 @@ final class AccountState: Identifiable {
     var projects: [Project] = []
     var filters: [Filter] = []
     var starred: Set<String> = []
+    private(set) var pendingStars: [String: Bool] = [:]
+    @ObservationIgnored private var writtenStars: [String: (at: ContinuousClock.Instant, value: Bool)] = [:]
     var issueTypeNames: [String] = []
     var jqlFields: [JQLAutocomplete.Field] = []
     /// Set when the last network check failed; the cached catalog stays usable. A 401 (`isRejectedSignIn`) asks for
@@ -577,7 +579,7 @@ final class AccountState: Identifiable {
         listCounts = c.listCounts
         // The rows of the cached lists are what an issue page knows about its subtasks and links before the network.
         for issues in lists.values { for i in issues where peek[i.key] == nil { rememberRow(i) } }
-        starred = Set(projects.filter { $0.favourite == true }.map(\.key))
+        updateStars()
         // Edit screens are the biggest file by far (a megabyte on a busy site) and only an issue page reads them.
         let account = account
         Task { @MainActor in
@@ -593,7 +595,34 @@ final class AccountState: Identifiable {
         return me != nil
     }
 
+    /// The sidebar moves immediately. Only confirmed stars belong in the cached projects.
+    private func updateStars() {
+        starred = Set(
+            projects.compactMap { p in
+                (pendingStars[p.id] ?? p.favourite ?? false) ? p.key : nil
+            })
+    }
+
+    func setStarred(_ value: Bool, project: Project) async throws {
+        guard !signedOut, !account.isServer, pendingStars[project.id] == nil,
+            projects.contains(where: { $0.id == project.id }), starred.contains(project.key) != value
+        else { return }
+        let version = credentialVersion
+        pendingStars[project.id] = value
+        updateStars()
+        defer {
+            pendingStars[project.id] = nil
+            updateStars()
+        }
+        try await client.setStarred(value, projectID: project.id)
+        guard isCurrent(version), let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
+        writtenStars[project.id] = (.now, value)
+        projects[index].favourite = value
+        DiskCache.saveAsync(projects, account: account, name: "projects")
+    }
+
     fileprivate struct Catalog {
+        let started = ContinuousClock.now
         let projects: [Project]?
         let filters: [Filter]?
         let issueTypes: [IssueType]?
@@ -714,7 +743,10 @@ final class AccountState: Identifiable {
         if self.account != account {
             credentialVersion += 1
             peopleDue = .distantPast
-            if self.account.site != account.site { baseURL = nil }
+            if self.account.site != account.site {
+                baseURL = nil
+                writtenStars.removeAll()
+            }
             client.account = account
         }
         me = checked.me
@@ -756,7 +788,15 @@ final class AccountState: Identifiable {
     }
 
     private func apply(_ catalog: Catalog) {
-        if let fresh = catalog.projects {
+        if var fresh = catalog.projects {
+            // A refresh begun before a write can arrive after it, especially on a site with many pages.
+            if !writtenStars.isEmpty {
+                for i in fresh.indices {
+                    if let star = writtenStars[fresh[i].id], star.at > catalog.started {
+                        fresh[i].favourite = star.value
+                    }
+                }
+            }
             projects = fresh
             DiskCache.saveAsync(fresh, account: account, name: "projects")
         }
@@ -764,7 +804,7 @@ final class AccountState: Identifiable {
             filters = fresh
             DiskCache.saveAsync(fresh, account: account, name: "filters")
         }
-        starred = Set(projects.filter { $0.favourite == true }.map(\.key))
+        updateStars()
         if let fresh = catalog.issueTypes {
             issueTypeNames = Array(Set(fresh.map(\.name))).sorted()
             DiskCache.saveAsync(issueTypeNames, account: account, name: "issueTypes")

@@ -414,9 +414,9 @@ struct SidebarView: View {
     /// Each account's All Projects group, open or shut, kept across launches as Mail's sidebar keeps its folders.
     /// An account not toggled this launch reads its saved state; the dictionary is there so a toggle redraws.
     @State private var expandedAllProjects: [UUID: Bool] = [:]
-    @State private var renaming: AccountState?
+    @State private var editingAccount: AccountState?
     @State private var editingPreset: Preset?
-    @State private var newTitle = ""
+    @State private var starError: String?
     @State private var signingOut: Account?
     @State private var updatingToken: Account?
     /// The account being dragged: shut to its header until the drag ends, so it moves as one.
@@ -501,9 +501,10 @@ struct SidebarView: View {
                                     ? "Sign in with Atlassian again."
                                     : "Showing cached data. Sign-in was rejected: click to enter a new token.")
                         } else if isDown(st) {
-                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline").foregroundStyle(.orange).help(
-                                "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
-                            )
+                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline")
+                                .foregroundStyle(.orange).help(
+                                    "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
+                                )
                             if downCount == 1 { reconnectButton }
                         }
                     }
@@ -533,24 +534,7 @@ struct SidebarView: View {
                         dropFrames.headers[st.id] = $0
                     }
                     .contextMenu {
-                        Button("Rename…", systemImage: "pencil") {
-                            newTitle = st.title
-                            renaming = st
-                        }
-                        Menu("Colour", systemImage: "paintpalette") {
-                            ForEach(Palette.names, id: \.self) { name in
-                                Toggle(
-                                    isOn: Binding(get: { st.colorName == name }, set: { if $0 { st.setColor(name) } })
-                                ) {
-                                    Label {
-                                        Text(Palette.title(name))
-                                    } icon: {
-                                        Image(nsImage: Palette.swatch(name))
-                                    }
-                                    .labelStyle(.titleAndIcon)  // a menu shows titles alone unless told otherwise
-                                }
-                            }
-                        }
+                        Button("Edit Account…", systemImage: "pencil") { editingAccount = st }
                         Button("Refresh", systemImage: "arrow.clockwise") {
                             Task { do { try await st.load() } catch { st.error = error } }
                         }
@@ -596,8 +580,9 @@ struct SidebarView: View {
                                     ? "Sign in with Atlassian again."
                                     : "Sign-in was rejected: click to enter a new token.")
                         } else {
-                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline").foregroundStyle(.orange).help(
-                                "Couldn't connect. \(error?.localizedDescription ?? "")")
+                            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline")
+                                .foregroundStyle(.orange).help(
+                                    "Couldn't connect. \(error?.localizedDescription ?? "")")
                             if downCount == 1 { reconnectButton }
                         }
                     }
@@ -681,16 +666,14 @@ struct SidebarView: View {
             if f == bare { openWindow(id: "board", value: BoardTarget(accountID: id, projectKey: key)) }
         }
         .sheet(item: $updatingToken) { LoginView(isSheet: true, updating: $0) }
-        .alert("Rename Account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            namedField("Name", text: $newTitle)
-            Button("Rename") {
-                renaming?.rename(newTitle)
-                renaming = nil
+        .sheet(item: $editingAccount) { st in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(st.host).font(.headline)
+                AccountEditor(st) { editingAccount = nil }
             }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        } message: {
-            Text("Shown as the section title in the sidebar.")
+            .frame(width: 440).padding(20)
         }
+        .errorAlert($starError)
         .signOutDialog($signingOut, session: session)
         .sheet(item: $editingPreset) { preset in
             FilterEditor(filters: preset.filters, editing: preset)
@@ -737,6 +720,14 @@ struct SidebarView: View {
             ForEach(st.projects.filter { !st.starred.contains($0.key) }) { projectRow($0, st) }
         } label: {
             tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color, iconScale: 0.85)
+        }
+        .onChange(of: st.starred) { old, new in
+            // Keep the open project selected when its row moves under a closed All Projects group.
+            if filters.account == st.id, let key = filters.project, old.contains(key), !new.contains(key),
+                session.preset(matching: filters) == nil
+            {
+                expandedAllProjects[st.id] = true
+            }
         }
     }
 
@@ -812,6 +803,27 @@ struct SidebarView: View {
         }
         .tag(row).id(row)
         .contextMenu {
+            if !st.account.isServer {
+                let starred = st.starred.contains(p.key)
+                Button {
+                    let owner = st.account.writeOwner
+                    _ = OutgoingWrites.shared.track([p.key], owner: owner) {
+                        do { try await st.setStarred(!starred, project: p) } catch {
+                            guard !error.isCancelled, !owner.access.isRemoved else { return }
+                            OutgoingWrites.shared.refused([p.key], error, owner: owner)
+                            starError = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    if starred {
+                        Label("Remove from Starred", systemImage: "star.slash")
+                    } else {
+                        Label("Add to Starred", systemImage: "star")
+                    }
+                }
+                .disabled(st.pendingStars[p.id] != nil)
+                Divider()
+            }
             Button("Open Board", systemImage: "rectangle.split.3x1") {
                 openWindow(id: "board", value: BoardTarget(accountID: st.id, projectKey: p.key))
             }

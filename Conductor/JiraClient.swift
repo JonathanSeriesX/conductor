@@ -16,6 +16,7 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
         let removed = Mutex(false)
         var isRemoved: Bool { removed.withLock { $0 } }
         let images = ImageCache()
+        let cloudID = Mutex<(host: String, id: UUID)?>(nil)
         let mentions = Mutex((loaded: false, names: [String: String]()))
     }
     var cacheAccess = CacheAccess()
@@ -216,6 +217,7 @@ struct JiraClient: Sendable {
         guard let target = request.url, target.scheme == "https", target.host() == OAuth.api.host(),
             target.port == nil, target.user == nil, target.password == nil,
             target.standardized.path.hasPrefix(prefix + "/rest/")
+                || (request.httpMethod == "POST" && target == OAuth.api.appending(path: "graphql"))
         else { return try await send(original) }
 
         guard !account.cacheAccess.isRemoved else { throw CancellationError() }
@@ -326,7 +328,7 @@ struct JiraClient: Sendable {
         while true {
             let (data, resp): (Data, URLResponse)
             let sent = ContinuousClock.now
-            do { (data, resp) = try await perform(req) } catch {
+            do { (data, resp) = try await perform(req, delegate: path == "graphql" ? StopAtRedirect() : nil) } catch {
                 await Connectivity.shared.report(error, host: host, sent: sent)
                 throw error
             }
@@ -496,6 +498,50 @@ struct JiraClient: Sendable {
             all += page.values
             if page.isLast || page.values.isEmpty { return all }
         }
+    }
+
+    /// REST returns each project's star but only GraphQL can change it. API tokens use the site's
+    /// gateway and need one tenant lookup. OAuth already knows the site ID.
+    private func projectCloudID() async throws -> UUID {
+        if let grant = account.oauth { return grant.cloudID }
+        guard let host = account.site.host() else { throw URLError(.badURL) }
+        let cache = account.cacheAccess
+        if let known = cache.cloudID.withLock({ $0 }), known.host == host { return known.id }
+        let data = try await graphQL(
+            "query SiteID($host: String!) { tenantContexts(hostNames: [$host]) { cloudId } }",
+            variables: ["host": .string(host)])
+        guard case .array(let sites) = data["tenantContexts"], let value = sites.first?.object?["cloudId"]?.string,
+            let id = UUID(uuidString: value)
+        else { throw URLError(.badServerResponse) }
+        cache.cloudID.withLock { $0 = (host, id) }
+        return id
+    }
+
+    func setStarred(_ starred: Bool, projectID: String) async throws {
+        guard !server else { throw URLError(.unsupportedURL) }
+        let site = try await projectCloudID()
+        let entity = "ari:cloud:jira:\(site.uuidString.lowercased()):project/\(projectID)"
+        let data = try await graphQL(
+            """
+            mutation ProjectStar($input: JiraSetIsFavouriteInput!) {
+              jira { setEntityIsFavourite(input: $input) { success errors { message } favouriteValue { isFavourite } } }
+            }
+            """, variables: ["input": .object(["entityId": .string(entity), "isFavourite": .bool(starred)])])
+        guard let result = data["jira"]?.object?["setEntityIsFavourite"]?.object,
+            result["success"] == .bool(true), result["errors"] == .array([]),
+            result["favouriteValue"]?.object?["isFavourite"] == .bool(starred)
+        else { throw URLError(.badServerResponse) }
+    }
+
+    private func graphQL(_ query: String, variables: [String: JSONValue]) async throws -> [String: JSONValue] {
+        let base = account.oauth == nil ? account.site.appending(path: "gateway/api") : OAuth.api
+        let body: [String: JSONValue] = ["query": .string(query), "variables": .object(variables)]
+        let reply = try await request("graphql", method: "POST", body: body, base: base)
+        let json = try decoder.decode([String: JSONValue].self, from: reply)
+        // GraphQL can return a partial result and errors together with HTTP 200.
+        guard json["errors"] == nil || json["errors"] == .array([]), let data = json["data"]?.object
+        else { throw URLError(.badServerResponse) }
+        return data
     }
 
     func favouriteFilters() async throws -> [Filter] { try await get("filter/favourite") }

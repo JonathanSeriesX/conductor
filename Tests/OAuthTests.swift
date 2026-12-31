@@ -12,6 +12,10 @@ private final class OAuthStub: URLProtocol {
         var refreshStatus = 200
         var user = "tester"
         var deny = false
+        var graphBodies: [[String: JSONValue]] = []
+        var starReply: String?
+        var hold: String?
+        var resume: (@Sendable () -> Void)?
     }
     static let state = Mutex(State())
 
@@ -46,11 +50,45 @@ private final class OAuthStub: URLProtocol {
         case "myself":
             status = auth == "Bearer stale" || fixture.deny ? 401 : 200
             body = #"{"accountId":"\#(fixture.user)","displayName":"Tester"}"#
+        case "graphql":
+            status = 200
+            var data = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                var chunk = [UInt8](repeating: 0, count: 4096)
+                while case let n = stream.read(&chunk, maxLength: chunk.count), n > 0 { data.append(chunk, count: n) }
+                stream.close()
+            }
+            let fields = (try? JSONDecoder().decode([String: JSONValue].self, from: data)) ?? [:]
+            Self.state.withLock { $0.graphBodies.append(fields) }
+            if fields["query"]?.string?.contains("tenantContexts") == true {
+                body = #"{"data":{"tenantContexts":[{"cloudId":"\#(Self.cloud)"}]}}"#
+            } else {
+                let value = fields["variables"]?.object?["input"]?.object?["isFavourite"]?.bool ?? false
+                body =
+                    fixture.starReply ?? """
+                        {"data":{"jira":{"setEntityIsFavourite":{"success":true,"errors":[],"favouriteValue":{"isFavourite":\(value)}}}}}
+                        """
+            }
+        case "search":
+            status = 200
+            body = #"{"isLast":true,"values":[{"id":"7","key":"QA","name":"Updated name","favourite":false}]}"#
         case "board":
             (status, body) = (200, #"{"values":[]}"#)
         default:
             (status, body) = (200, "[]")
         }
+        if fixture.hold == url.lastPathComponent {
+            nonisolated(unsafe) let stub = self
+            Self.state.withLock {
+                $0.hold = nil
+                $0.resume = { stub.respond(url, status, body) }
+            }
+            return
+        }
+        respond(url, status, body)
+    }
+    private func respond(_ url: URL, _ status: Int, _ body: String) {
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
@@ -192,14 +230,113 @@ private final class OAuthStub: URLProtocol {
         _ = try await client.data(for: site.appending(path: "rest/api/3/attachment/content/14"))
         _ = try await client.data(for: URL(string: "https://cdn.invalid/file")!)
         _ = try await client.data(for: OAuth.api.appending(path: "ex/jira/other/rest/api/3/file"))
-        XCTAssertEqual(requests.count, 5)
+        _ = try await client.data(for: OAuth.api.appending(path: "graphql"))
+        XCTAssertEqual(requests.count, 6)
         for request in requests.prefix(3) {
             XCTAssertEqual(request.url?.host(), "api.atlassian.com")
             XCTAssertTrue(request.url!.path.hasPrefix("/ex/jira/\(OAuthStub.cloud.uuidString.lowercased())/rest/"))
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer current")
             XCTAssertFalse(request.httpShouldHandleCookies)
         }
-        for request in requests.suffix(2) { XCTAssertNil(request.value(forHTTPHeaderField: "Authorization")) }
+        for request in requests.suffix(3) { XCTAssertNil(request.value(forHTTPHeaderField: "Authorization")) }
+    }
+
+    private let project = Project(
+        id: "7", key: "QA", name: "QA", projectTypeKey: nil, avatarUrls: nil, favourite: false)
+
+    func testProjectStarsUseEachCloudSignInAndCacheOnlyConfirmedValues() async throws {
+        for a in [account("current"), Account(site: site, email: "tester", token: "secret")] {
+            OAuthStub.state.withLock { $0 = .init() }
+            defer { DiskCache.remove(a) }
+            let st = AccountState(account: a)
+            st.projects = [project]
+            for value in [true, false] {
+                try await st.setStarred(value, project: project)
+                XCTAssertEqual(st.starred.contains("QA"), value)
+                await DiskCache.drained()
+                XCTAssertEqual(DiskCache.load([Project].self, account: a, name: "projects")?.first?.favourite, value)
+                let body = try XCTUnwrap(OAuthStub.state.withLock { $0.graphBodies.last })
+                XCTAssertTrue(body["query"]?.string?.contains("setEntityIsFavourite") == true)
+                let input = body["variables"]?.object?["input"]?.object
+                XCTAssertEqual(
+                    input?["entityId"], .string("ari:cloud:jira:\(OAuthStub.cloud.uuidString.lowercased()):project/7"))
+                XCTAssertEqual(input?["isFavourite"], .bool(value))
+            }
+            let token = a.oauth == nil
+            XCTAssertEqual(requests.count, token ? 3 : 2)
+            for request in requests {
+                XCTAssertEqual(
+                    request.url,
+                    token ? site.appending(path: "gateway/api/graphql") : OAuth.api.appending(path: "graphql"))
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "Authorization"),
+                    token ? "Basic " + Data("tester:secret".utf8).base64EncodedString() : "Bearer current")
+                XCTAssertFalse(request.httpShouldHandleCookies)
+            }
+        }
+    }
+
+    private func waitForHeldReply() async throws -> @Sendable () -> Void {
+        for _ in 0..<200 {
+            if let resume = OAuthStub.state.withLock({ $0.resume }) { return resume }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw URLError(.timedOut)
+    }
+
+    func testRejectedStarRollsBackAndBlocksASecondToggleWhilePending() async throws {
+        let st = AccountState(account: account())
+        st.projects = [project]
+        OAuthStub.state.withLock {
+            $0.hold = "graphql"
+            $0.starReply =
+                #"{"data":{"jira":{"setEntityIsFavourite":{"success":false,"errors":[{"message":"Refused"}]}}}}"#
+        }
+        let write = Task { try await st.setStarred(true, project: project) }
+        let resume = try await waitForHeldReply()
+        XCTAssertEqual(st.starred, ["QA"])
+        XCTAssertEqual(st.projects.first?.favourite, false)
+        try await st.setStarred(false, project: project)
+        XCTAssertEqual(requests.count, 1)
+        resume()
+        do {
+            try await write.value
+            XCTFail("Accepted a rejected mutation")
+        } catch {}
+        XCTAssertTrue(st.starred.isEmpty)
+        XCTAssertTrue(st.pendingStars.isEmpty)
+        XCTAssertNil(DiskCache.load([Project].self, account: st.account, name: "projects"))
+    }
+
+    func testStarNeedsAnUnambiguousAcknowledgement() async throws {
+        let client = JiraClient(account: account())
+        for reply in [
+            #"{"errors":[{"message":"Partial data"}],"data":{"jira":{"setEntityIsFavourite":{"success":true,"errors":[],"favouriteValue":{"isFavourite":true}}}}}"#,
+            #"{"data":{"jira":{"setEntityIsFavourite":{"success":true,"errors":[],"favouriteValue":{"isFavourite":false}}}}}"#,
+        ] {
+            OAuthStub.state.withLock { $0.starReply = reply }
+            do {
+                try await client.setStarred(true, projectID: project.id)
+                XCTFail("Accepted an unconfirmed star")
+            } catch {
+                XCTAssertEqual((error as? URLError)?.code, .badServerResponse)
+            }
+        }
+    }
+
+    func testSlowCatalogKeepsNewStarAndFreshProjectName() async throws {
+        let st = AccountState(account: account())
+        defer { DiskCache.remove(st.account) }
+        st.projects = [project]
+        OAuthStub.state.withLock { $0.hold = "search" }
+        let refresh = Task { await st.refreshCatalog() }
+        let resume = try await waitForHeldReply()
+        try await st.setStarred(true, project: project)
+        resume()
+        await refresh.value
+        XCTAssertEqual(st.starredProjects.first?.name, "Updated name")
+        await DiskCache.drained()
+        XCTAssertEqual(DiskCache.load([Project].self, account: st.account, name: "projects")?.first?.favourite, true)
     }
 
     func testSwitchPreservesStateAndRejectsAnotherBrowserUser() async throws {
