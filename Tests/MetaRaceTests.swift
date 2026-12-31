@@ -7,7 +7,8 @@ import XCTest
 /// Answers the board endpoints of race.atlassian.net, and of the Jira Server race.invalid, from memory, board N's
 /// configuration after N tenths of a second, so a test decides which of two picks answers first. A board's issues are
 /// R-1, R-2 and R-3 of status 1, board 4's R-1 to R-250; a rank is kept as sent, and a rank of R-3 refused. Board 2
-/// draws them against their rank; board 3 has a subtask of a later rank second, as Server lists it under its parent.
+/// draws them against their rank; board 3 has a subtask of a later rank second, as Server lists it under its parent;
+/// board 6's filter is not ordered by Rank, which Server tells with an empty `ranking`.
 /// A project's boards are the scrum boards 0 and 1, the first with sprints 1 and 2, the other 11 and 12, the lower one
 /// active; every board has a quick filter that only R-2 passes.
 final class BoardStub: StubProtocol {
@@ -37,7 +38,7 @@ final class BoardStub: StubProtocol {
             body = refused ? #"{"entries":[{"issueId":3,"status":403,"errors":["No ranking for you."]}]}"# : ""
         case "configuration":
             body =
-                #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]},"ranking":{"rankCustomFieldId":7}}"#
+                #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]},"ranking":{\#(id == 6 ? "" : #""rankCustomFieldId":7"#)}}"#
         case "quickfilter": body = #"{"values":[{"id":\#(id),"name":"Two","jql":"key = R-2"}]}"#
         case "board":
             body = #"{"values":[{"id":0,"name":"0","type":"scrum"},{"id":1,"name":"1","type":"scrum"}],"isLast":true}"#
@@ -291,7 +292,7 @@ final class MetaRaceTests: XCTestCase {
 
     /// CON-298 on Server: a subtask under its parent does not make a board one in another order.
     @MainActor func testABoardWithSubtasksUnderTheirParentsIsRanked() async throws {
-        for (board, ranked) in [(0, true), (2, false), (3, true)] {
+        for (board, ranked) in [(0, true), (2, false), (3, true), (6, false)] {
             let answer = try await client.isRanked(board: board)
             XCTAssertEqual(answer, ranked, "board \(board)")
         }
@@ -300,7 +301,7 @@ final class MetaRaceTests: XCTestCase {
     /// A card whose move Jira refused is not in the column it was dropped on, and a board sorted by something else
     /// than Rank has no place for it: nothing is ranked, the order returns.
     @MainActor func testNothingIsRankedAfterARefusedMoveOrOnABoardInAnotherOrder() async throws {
-        for (board, status) in [(0, "3"), (2, "1")] {
+        for (board, status) in [(0, "3"), (2, "1"), (6, "1")] {
             try await dropWithoutARank(board: board, status: status)
         }
     }

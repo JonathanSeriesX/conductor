@@ -306,7 +306,7 @@ struct JiraClient: Sendable {
 
     private func request(
         _ path: String, query: [String: String] = [:], method: String = "GET", body: (any Encodable)? = nil,
-        base: URL? = nil, reconcile: [String] = []
+        upload: (type: String, body: Data)? = nil, base: URL? = nil, reconcile: [String] = []
     ) async throws -> Data {
         try Task.checkCancellation()  // a write whose turn comes as the app quits without it
         var comps = URLComponents(url: (base ?? api).appending(path: path), resolvingAgainstBaseURL: false)!
@@ -314,6 +314,8 @@ struct JiraClient: Sendable {
             comps.queryItems =
                 query.map { URLQueryItem(name: $0.key, value: $0.value) }
                 + reconcile.map { URLQueryItem(name: "reconcileIssues", value: $0) }
+            // URLComponents leaves a "+" as it is, and Jira reads that as a space: the label "c++" found nothing.
+            comps.percentEncodedQuery = comps.percentEncodedQuery?.replacing("+", with: "%2B")
         }
         var req = URLRequest(url: comps.url!)
         req.httpShouldHandleCookies = false
@@ -323,6 +325,12 @@ struct JiraClient: Sendable {
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
+        }
+        if let upload {
+            req.timeoutInterval = 60  // Jira may take its time to store a large file once the last byte is there
+            req.setValue("no-check", forHTTPHeaderField: "X-Atlassian-Token")
+            req.setValue(upload.type, forHTTPHeaderField: "Content-Type")
+            req.httpBody = upload.body
         }
         let host = account.site.host() ?? ""
         var retried = false
@@ -1247,11 +1255,6 @@ struct JiraClient: Sendable {
     @discardableResult
     func uploadAttachment(_ key: String, data: Data, filename: String) async throws -> [Attachment] {
         let boundary = "conductor-\(UUID().uuidString)"
-        var req = URLRequest(url: api.appending(path: "issue/\(key)/attachments"))
-        req.httpShouldHandleCookies = false
-        req.httpMethod = "POST"
-        req.setValue("no-check", forHTTPHeaderField: "X-Atlassian-Token")
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         let safeName = filename.replacingOccurrences(of: "\"", with: "_")
         var body = Data()
         body.append(
@@ -1259,10 +1262,9 @@ struct JiraClient: Sendable {
                 .data(using: .utf8)!)
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-        req.httpBody = body
-        let (resp, http) = try await perform(req)
-        let status = (http as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw JiraError(status: status, data: resp, server: server) }
+        let resp = try await request(
+            "issue/\(key)/attachments", method: "POST",
+            upload: ("multipart/form-data; boundary=\(boundary)", body))
         return try decoder.decode([Attachment].self, from: resp)
     }
 
@@ -1302,7 +1304,8 @@ struct JiraClient: Sendable {
     {
         // Jira's "History Search" section only knows issues opened on the web; the "Current Search" section
         // needs a JQL scope, and an empty-text query lists recent issues of that scope.
-        var q = ["query": query, "showSubTasks": "true", "currentJQL": jql]
+        // It also looks for a "+" as typed, which its index never holds: "C++" would not find "C++ parser".
+        var q = ["query": query.replacing("+", with: " "), "showSubTasks": "true", "currentJQL": jql]
         if let key { q["currentIssueKey"] = key }
         let r: IssuePickerResult = try await get("issue/picker", query: q)
         return r.items
@@ -1382,7 +1385,8 @@ struct JiraClient: Sendable {
     /// and not from subtasks: Server lists them under their parents, whatever their own rank.
     func isRanked(board: Int) async throws -> Bool {
         struct Config: Decodable {
-            struct Ranking: Decodable { let rankCustomFieldId: Int }
+            // Server: `{}` on a board whose filter is not ordered by Rank.
+            struct Ranking: Decodable { let rankCustomFieldId: Int? }
             let ranking: Ranking?
         }
         struct Page: Decodable {
@@ -1390,7 +1394,7 @@ struct JiraClient: Sendable {
             let issues: [Card]
         }
         let config: Config = try await get("board/\(board)/configuration", base: agile)
-        guard let field = config.ranking.map({ "customfield_\($0.rankCustomFieldId)" }) else { return false }
+        guard let field = config.ranking?.rankCustomFieldId.map({ "customfield_\($0)" }) else { return false }
         let page: Page = try await get(
             "board/\(board)/issue", query: ["maxResults": "100", "fields": "\(field),issuetype"], base: boardCards)
         let ranks = page.issues.filter { $0.fields["issuetype"]?.object?["subtask"] != .bool(true) }

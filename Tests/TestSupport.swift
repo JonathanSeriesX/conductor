@@ -17,8 +17,8 @@ class StubProtocol: URLProtocol {
         return data
     }
 
-    func answer(_ body: String, status: Int = 200) {
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+    func answer(_ body: String, status: Int = 200, headers: [String: String]? = nil) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)

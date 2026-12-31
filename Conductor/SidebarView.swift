@@ -336,7 +336,9 @@ struct ListFilters: Hashable, Codable {
         case .month: c.append("updated >= startOfMonth()")
         }
         if !q.isEmpty {
+            // Jira's index holds no "+", and Server takes one for an operator: "foo +" would be an error there.
             let escaped = q.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "+", with: " ")
             // Jira matches whole words, so the last plain word also counts as a prefix ("fil" finds Filler, as in
             // Mail), next to the search as typed: "filling*" skips the stemming that finds "fill" (CON-269).
             let last = q.split(whereSeparator: \.isWhitespace).last ?? ""

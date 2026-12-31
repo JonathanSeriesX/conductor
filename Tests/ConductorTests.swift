@@ -67,6 +67,16 @@ final class JQLTests: XCTestCase {
         }
     }
 
+    /// CON-495: a "+" in typed text separates words, as in Jira's index; Server reads one as an operator and refuses
+    /// "foo +".
+    func testAPlusInFreeTextIsASpace() {
+        var f = blank
+        f.text = "foo +"
+        XCTAssertEqual(f.jql, "text ~ \"foo  \" ORDER BY updated DESC")
+        f.text = "labels = \"c++\""
+        XCTAssertEqual(f.jql, f.text, "JQL goes as typed")
+    }
+
     func testIssueKeyIsLookedUpDirectly() {
         var f = blank
         f.text = "es-2284"
@@ -1366,7 +1376,119 @@ private final class CookieProbe: StubProtocol {
     }
 }
 
+/// Keeps what is asked of requests.atlassian.net and of the Jira Server requests.invalid, and gives the answers set, one
+/// each: a status and its headers, or no network for nil. After those, all is well and empty.
+private final class RequestStub: StubProtocol {
+    static let answers = Mutex<[(status: Int, headers: [String: String])?]>([])
+    static let requests = Mutex<[(request: URLRequest, body: Data)]>([])
+    override class func canInit(with request: URLRequest) -> Bool {
+        ["requests.atlassian.net", "requests.invalid"].contains(request.url?.host())
+    }
+    override func startLoading() {
+        let body = sent
+        Self.requests.withLock { $0.append((request, body)) }
+        let next: (status: Int, headers: [String: String])? = Self.answers.withLock {
+            $0.isEmpty ? (200, [:]) : $0.removeFirst()
+        }
+        guard let next else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let empty =
+            switch request.url!.lastPathComponent {
+            case "jql": #"{"issues":[],"isLast":true}"#
+            case "picker": #"{"sections":[]}"#
+            default: "[]"
+            }
+        answer(empty, status: next.status, headers: next.headers)
+    }
+}
+
 final class JiraRequestTests: XCTestCase {
+    private let cloud = JiraClient(
+        account: Account(site: URL(string: "https://requests.atlassian.net")!, email: "e", token: "t"))
+    private let server = JiraClient(
+        account: Account(site: URL(string: "https://requests.invalid")!, email: "", token: "t"))
+
+    override func setUp() {
+        RequestStub.answers.withLock { $0 = [] }
+        RequestStub.requests.withLock { $0 = [] }
+        URLProtocol.registerClass(RequestStub.self)
+    }
+    override func tearDown() { URLProtocol.unregisterClass(RequestStub.self) }
+
+    /// CON-495: Jira reads a "+" in a query as a space, as every Java server does, so the label "c++" found nothing.
+    /// The issue picker is still to get the space: it finds nothing for "C++" itself.
+    func testAPlusReachesJiraAsAPlus() async throws {
+        let jql = #"labels = "c++" AND text ~ "50%2B & a=b;c é""#
+        _ = try await cloud.search(jql: jql)
+        _ = try await cloud.users(matching: "a+b@x.com")
+        _ = try await cloud.pickIssues(query: "C++ parser")
+        let asked = RequestStub.requests.withLock { $0.map { $0.request.url!.query(percentEncoded: true)! } }
+        let read = asked.map { query in
+            query.split(separator: "&").map { $0.replacing("+", with: " ").removingPercentEncoding! }
+        }
+        XCTAssertEqual(asked.count, 3)
+        XCTAssertTrue(read[0].contains("jql=" + jql), asked[0])
+        XCTAssertTrue(read[1].contains("query=a+b@x.com"), asked[1])
+        XCTAssertTrue(read[2].contains("query=C   parser"), asked[2])
+    }
+
+    /// CON-495: a file turned away by the rate limiter goes out again, whole, once the wait Jira named is over.
+    func testAnUploadWaitsOutTheRateLimiterAsOtherWritesDo() async throws {
+        RequestStub.answers.withLock { $0 = [(429, ["Retry-After": "0"])] }
+        _ = try await cloud.uploadAttachment("QA-1", data: Data("hello".utf8), filename: #"a "b".txt"#)
+        let sent = RequestStub.requests.withLock { $0 }
+        XCTAssertEqual(sent.count, 2)
+        for (request, body) in sent {
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path(), "/rest/api/3/issue/QA-1/attachments")
+            XCTAssertNil(request.url?.query())
+            XCTAssertEqual(request.timeoutInterval, 60)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Atlassian-Token"), "no-check")
+            let type = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
+            let boundary = try XCTUnwrap(type.split(separator: "multipart/form-data; boundary=").first)
+            XCTAssertEqual(
+                String(decoding: body, as: UTF8.self),
+                "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a _b_.txt\"\r\n"
+                    + "Content-Type: application/octet-stream\r\n\r\nhello\r\n--\(boundary)--\r\n")
+        }
+        // Without a wait named, or with another refusal, it is not repeated.
+        let refusals: [(Int, [String: String])] = [(429, [:]), (503, ["Retry-After": "0"]), (413, [:])]
+        for (status, headers) in refusals {
+            RequestStub.answers.withLock { $0 = [(status, headers)] }
+            RequestStub.requests.withLock { $0 = [] }
+            do {
+                _ = try await cloud.uploadAttachment("QA-1", data: Data(), filename: "a")
+                XCTFail("\(status) passed")
+            } catch { XCTAssertEqual((error as? JiraError)?.status, status) }
+            XCTAssertEqual(RequestStub.requests.withLock { $0.count }, 1)
+        }
+    }
+
+    /// CON-495: an upload is the only request a page may have out: it too says that the site is gone, or back.
+    @MainActor func testAnUploadTellsWhetherItsSiteAnswers() async throws {
+        let host = "requests.atlassian.net"
+        defer { Connectivity.shared.reportSuccess(host: host) }
+        RequestStub.answers.withLock { $0 = [nil] }
+        do {
+            _ = try await cloud.uploadAttachment("QA-1", data: Data(), filename: "a")
+            XCTFail("There is no network")
+        } catch { XCTAssertTrue(error.isOffline) }
+        XCTAssertTrue(Connectivity.shared.offlineHosts.contains(host))
+        _ = try await cloud.uploadAttachment("QA-1", data: Data(), filename: "a")
+        XCTAssertFalse(Connectivity.shared.offlineHosts.contains(host))
+    }
+
+    /// CON-495: Server takes a dead token for an anonymous visitor, who may not see the issue (404).
+    func testAnUploadWithADeadServerTokenIsARejectedSignIn() async {
+        RequestStub.answers.withLock { $0 = [(404, ["X-AUSERNAME": "anonymous"])] }
+        do {
+            _ = try await server.uploadAttachment("QA-1", data: Data(), filename: "a")
+            XCTFail("An anonymous answer passed as a signed-in one")
+        } catch { XCTAssertTrue(error.isRejectedSignIn, "\(error)") }
+    }
+
     func testJiraRequestsIgnoreCookies() async throws {
         let url = URL(string: "https://cookies.atlassian.net")!
         var jira = JiraClient(account: Account(site: url, email: "e", token: "t"))
