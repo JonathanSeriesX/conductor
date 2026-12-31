@@ -117,6 +117,21 @@ private struct Switched: View {
         return try XCTUnwrap(rep.tiffRepresentation)
     }
 
+    func testBoardAndIssueWindowsSkipTheFadeDuringFocusTransfer() async throws {
+        let board = BoardView(target: BoardTarget(accountID: state.id, projectKey: "QA")).environment(session)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: board))
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.layoutIfNeeded()
+        XCTAssertEqual(window.animationBehavior, .none)
+
+        let target = try await shown("QA-14")
+        IssueWindows.open(target)
+        await IssueWindows.opening?.value
+        let issue = try XCTUnwrap(IssueWindows.window(for: target))
+        XCTAssertEqual(issue.animationBehavior, .none)
+    }
+
     func testMovingBetweenPreviewsLeavesTheSpareAloneUntilNeeded() async throws {
         let first = try await shown("QA-1")
         let next = try await shown("QA-2")

@@ -235,6 +235,7 @@ import SwiftUI
             defer: false)
         super.init()
         page.store.paused = true
+        window.animationBehavior = .none  // See NoCloseFade.
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.restorationClass = Self.self

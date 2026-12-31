@@ -636,18 +636,6 @@ struct CreateIssueView: View {
     }
 }
 
-/// Takes the window's open and close animations away. While this window faded out after ⌘W, a request for the app's
-/// window list, which Accessibility clients send as the keyboard moves to another window, waited about 550 ms on the
-/// window server, and the main thread with it: the window behind took the keyboard nearly a second after the key
-/// (CON-280). An issue window's fade held such a request 100 ms at most.
-private struct NoCloseFade: NSViewRepresentable {
-    final class Probe: NSView {
-        override func viewDidMoveToWindow() { window?.animationBehavior = .none }
-    }
-    func makeNSView(context: Context) -> Probe { Probe() }
-    func updateNSView(_ view: Probe, context: Context) {}
-}
-
 /// The Project pop-up as AppKit's own. SwiftUI's Picker built and measured a Text per project of every account on
 /// each layout pass, twice per window: most of a New Issue window's opening on a site of many projects (CON-244).
 /// Menu items are not laid out until the menu opens. One section per account, titled when there are several.

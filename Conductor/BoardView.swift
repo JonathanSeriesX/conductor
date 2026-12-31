@@ -600,6 +600,7 @@ struct BoardView: View {
         .environment(\.jira, state)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Backdrop())
+        .background(NoCloseFade())
         // The arrows walk the cards as laid out: ↑↓ along a column, ←→ across at the same height; ↩ opens.
         .focusable().focusEffectDisabled().focused($focused)
         .onCopyCommand { keyItems(picked.map(\.key)) }

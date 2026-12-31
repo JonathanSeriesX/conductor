@@ -698,6 +698,16 @@ extension View {
     }
 }
 
+/// During a window fade, an Accessibility request for the app's windows can block the main thread
+/// for half a second as the next window takes the keyboard (CON-280, CON-473).
+struct NoCloseFade: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() { window?.animationBehavior = .none }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
+}
+
 /// Sees events of `mask` aimed at the window this view sits in, before any view handles them; return nil to swallow one.
 /// Invisible to clicks. SwiftUI has no modifier for a key press outside a focused view.
 struct WindowEventMonitor: NSViewRepresentable {
