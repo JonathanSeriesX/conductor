@@ -330,14 +330,14 @@ final class IssueDetailStore {
         return true
     }
 
-    func load(_ state: AccountState, key: String, full: Bool = true) async {
+    func load(_ state: AccountState, key: String, full: Bool = true, check: AccountState.IssueCheck? = nil) async {
         LaunchProbe.tick("detail.load")
         revision += 1
         let read = revision
         let version = state.writes.version(key)
         func current() -> Bool {
             !state.account.cacheAccess.isRemoved && holds(state, key) && revision == read
-                && state.writes.version(key) == version
+                && state.writes.version(key) == version && check?.current != false
         }
         if full { asking = IssueTarget(accountID: state.id, key: key) }
         defer { if revision == read { asking = nil } }
@@ -404,11 +404,17 @@ final class IssueDetailStore {
             LaunchProbe.once("issue.shown")
         }
         do {
-            let i = pending ?? Task { try await client.issue(key) }
-            async let t = client.transitions(key)
-            async let m = client.editMeta(key)
-            async let kids = full ? client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC") : nil
-            async let types = full ? state.linkTypes() : nil
+            let i = pending ?? check?.issue ?? Task { try await client.issue(key) }
+            async let t = if let check { try await check.transitions.value } else { try await client.transitions(key) }
+            async let m = if let check { try await check.editMeta.value } else { try await client.editMeta(key) }
+            async let kids: SearchPage? =
+                if let check {
+                    try await check.children.value
+                } else {
+                    full ? try await client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC") : nil
+                }
+            async let types: [LinkType]? =
+                if let check { await check.linkTypes.value } else { full ? await state.linkTypes() : nil }
             let fresh = try await i.value
             let moves = try? await t
             let meta = try? await m
@@ -453,7 +459,7 @@ final class IssueDetailStore {
                 let list = await types
                 guard current() else { return }
                 if let list { update(\.linkTypes, list) }
-                prefetchRelated(state)
+                prefetchRelated(state, check: check)
             }
             if current(), !state.writes.hasEdits(key) { remember() }  // as Jira has it now, for a preview that goes before its next issue
             if let meta { await state.learnEditMeta(meta, of: fresh) }
@@ -476,9 +482,10 @@ final class IssueDetailStore {
             update(\.sprints, list)
         }
         // Once the page has all it draws, so nothing of it waits for these.
-        if full, let list = try? await client.moreFields(key) {
+        if full {
+            let list = if let check { try? await check.moreFields.value } else { try? await client.moreFields(key) }
             guard current() else { return }
-            if list != moreFields {
+            if let list, list != moreFields {
                 moreFields = list
                 DiskCache.saveAsync(list, account: state.account, name: "more-\(key)")
                 if !state.writes.hasEdits(key) { remember() }
@@ -502,26 +509,28 @@ final class IssueDetailStore {
     /// `children`: an epic's too, which move nothing of the epic's own. A search, so only as the app comes back.
     func check(_ state: AccountState, key: String, children wanted: Bool) async {
         let target = IssueTarget(accountID: state.id, key: key)
-        guard displayed == target, holds(state, key), asking == nil else { return }
+        guard displayed == target, holds(state, key), asking == nil, !Task.isCancelled else { return }
         let read = revision
-        func current() -> Bool { revision == read && holds(state, key) }
-        let client = state.client
+        let check = state.issueCheck(key)
+        func current() -> Bool { revision == read && holds(state, key) && check.current }
         let now: JiraClient.Stamp
-        do { now = try await client.stamp(key) } catch {
+        do { now = try await check.stamp.value } catch {
             // Deleted or moved since: the load says so. Offline or turned away: the next check asks again.
-            if (error as? JiraError)?.status == 404, current() { await load(state, key: key) }
+            if (error as? JiraError)?.status == 404, current() { await load(state, key: key, check: check) }
             return
         }
         guard current() else { return }
-        guard let stamp, stamp.target == target, stamp.value == now else { return await load(state, key: key) }
+        guard let stamp, stamp.target == target, stamp.value == now else {
+            return await load(state, key: key, check: check)
+        }
         guard wanted, issue?.isEpic == true,
-            let page = try? await client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC"), current()
+            let page = try? await check.children.value, current()
         else { return }
         let list = page.issues.filter { !$0.fields.issuetype.isSubtask }
         guard list != children else { return }
         children = list
         DiskCache.saveAsync(list, account: state.account, name: "children-\(key)")
-        prefetchRelated(state)
+        prefetchRelated(state, check: check)
         if !state.writes.hasEdits(key) { remember() }
     }
 
@@ -567,14 +576,16 @@ final class IssueDetailStore {
 
     /// Full records for everything this page can open with a click: subtasks, children, the parent and linked
     /// issues. One batched request, skipping what is already on disk.
-    private func prefetchRelated(_ state: AccountState) {
+    private func prefetchRelated(_ state: AccountState, check: AccountState.IssueCheck?) {
         let keys = Self.relatedKeys(of: issue, children: children)
         for k in keys where related[k] == nil { if let p = state.peek[k] { related[k] = p } }
         let missing = Set(keys).filter { state.prefetched[$0] == nil || state.peek[$0] == nil }
         guard !missing.isEmpty else { return }
         guard let key else { return }
         Task { @MainActor in
-            for i in await state.fetchDetails(Array(missing)) where holds(state, key) { related[i.key] = i }
+            let issues = if let check { await check.details(missing) } else { await state.fetchDetails(Array(missing)) }
+            guard holds(state, key), check?.current != false else { return }
+            for i in issues { related[i.key] = i }
         }
     }
 

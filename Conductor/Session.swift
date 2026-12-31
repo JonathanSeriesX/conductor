@@ -637,6 +637,55 @@ final class AccountState: Identifiable {
         !signedOut && account == client.account && !Task.isCancelled
     }
 
+    // The preview and an issue window can ask about the same issue on the same return to the app.
+    // Only join while the stamp is in flight. Its readers share any further requests they need,
+    // but each compares the stamp and updates its own page.
+    @ObservationIgnored private var checks: [String: IssueCheck] = [:]
+
+    func issueCheck(_ key: String) -> IssueCheck {
+        if let check = checks[key], check.current { return check }
+        let check = IssueCheck(self, key: key)
+        checks[key] = check
+        return check
+    }
+
+    @MainActor final class IssueCheck {
+        private let state: AccountState
+        private let client: JiraClient
+        private let key: String
+        private let version: Int
+
+        fileprivate init(_ state: AccountState, key: String) {
+            self.state = state
+            client = state.client
+            self.key = key
+            version = state.writes.version(key)
+        }
+
+        var current: Bool {
+            state.accepts(client) && state.writes.version(key) == version
+        }
+
+        lazy var stamp = Task { @MainActor in
+            defer { if state.checks[key] === self { state.checks[key] = nil } }
+            return try await client.stamp(key)
+        }
+        lazy var issue = Task { try await client.issue(key) }
+        lazy var transitions = Task { try await client.transitions(key) }
+        lazy var editMeta = Task { try await client.editMeta(key) }
+        lazy var children = Task { try await client.search(jql: client.childrenJQL([key]) + " ORDER BY created ASC") }
+        lazy var linkTypes = Task { await state.linkTypes() }
+        lazy var moreFields = Task { try await client.moreFields(key) }
+
+        private var related: [Set<String>: Task<[Issue], Never>] = [:]
+        func details(_ keys: Set<String>) async -> [Issue] {
+            if let fetch = related[keys] { return await fetch.value }
+            let fetch = Task { await state.fetchDetails(Array(keys)) }
+            related[keys] = fetch
+            return await fetch.value
+        }
+    }
+
     private func isCurrent(_ version: Int) -> Bool {
         !signedOut && credentialVersion == version && !Task.isCancelled
     }

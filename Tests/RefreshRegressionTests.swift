@@ -369,6 +369,142 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertTrue(store.gone)
     }
 
+    @MainActor func testOverlappingChecksShareOnlyTheSameIssueRefresh() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        var account = Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "")
+        account.oauth = OAuthGrant(
+            cloudID: OutsideStub.cloud, tokens: .init(access: "test", refresh: "test", expires: .distantFuture))
+        let state = AccountState(account: account)
+        let preview = IssueDetailStore()
+        let window = IssueDetailStore()
+        await preview.load(state, key: "QA-1")
+        await window.load(state, key: "QA-1")
+
+        func check(_ previewChildren: Bool, _ windowChildren: Bool, _ expected: [String]) async {
+            OutsideStub.jira.withLock { $0.requests = [] }
+            let a = Task { await preview.check(state, key: "QA-1", children: previewChildren) }
+            let b = Task { await window.check(state, key: "QA-1", children: windowChildren) }
+            await a.value
+            await b.value
+            let requests = OutsideStub.jira.withLock { $0.requests.sorted() }
+            XCTAssertEqual(requests, expected.sorted())
+        }
+        await check(false, false, ["stamp"])
+        OutsideStub.jira.withLock { $0.children = ["QA-3"] }
+        await check(false, true, ["stamp", "children"])
+        XCTAssertTrue(preview.children.isEmpty)
+        XCTAssertEqual(window.children.map(\.key), ["QA-3"])
+        await check(true, true, ["stamp", "children"])
+        XCTAssertEqual(preview.children.map(\.key), ["QA-3"])
+
+        OutsideStub.jira.withLock { j in
+            (j.summary, j.comments, j.subtask) = ("changed", 2, "edited")
+            j.children = ["QA-7"]
+        }
+        await check(true, true, ["stamp", "issue", "comment", "children", "transitions", "editmeta", "more"])
+        for _ in 0..<100 where preview.related["QA-7"] == nil || window.related["QA-7"] == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.relatedSearches }, 1)
+        for store in [preview, window] {
+            XCTAssertEqual(store.related["QA-7"]?.fields.summary, "related")
+            XCTAssertEqual(store.issue?.fields.summary, "changed")
+            XCTAssertEqual(store.issue?.fields.comment?.comments.count, 2)
+            XCTAssertEqual(store.issue?.fields.subtasks?.first?.fields.summary, "edited")
+        }
+        await check(false, false, ["stamp"])
+
+        // Only the preview has already seen the next edit. The window still needs all the details.
+        OutsideStub.jira.withLock { ($0.summary, $0.subtask) = ("newer", "again") }
+        await preview.load(state, key: "QA-1")
+        let shown = preview.shown
+        await check(true, true, ["stamp", "issue", "comment", "children", "transitions", "editmeta", "more"])
+        XCTAssertEqual(preview.shown, shown)
+        XCTAssertEqual(window.issue?.fields.summary, "newer")
+
+        // A failed check is forgotten too. Both pages must see the next change.
+        OutsideStub.jira.withLock { $0.refused = true }
+        await check(false, false, ["stamp"])
+        OutsideStub.jira.withLock { ($0.refused, $0.subtask) = (false, "retry") }
+        await check(false, false, ["stamp", "issue", "comment", "children", "transitions", "editmeta", "more"])
+        XCTAssertEqual(preview.issue?.fields.subtasks?.first?.fields.summary, "retry")
+        XCTAssertEqual(window.issue?.fields.subtasks?.first?.fields.summary, "retry")
+    }
+
+    @MainActor func testSharedChecksSurviveCancellationAndDiscardStaleAnswers() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t"))
+        let preview = IssueDetailStore()
+        let window = IssueDetailStore()
+        await preview.load(state, key: "QA-1")
+        await window.load(state, key: "QA-1")
+        func hold(_ store: IssueDetailStore) async throws -> Task<Void, Never> {
+            OutsideStub.jira.withLock { $0.holdStamp = true }
+            let task = Task { await store.check(state, key: "QA-1", children: false) }
+            for _ in 0..<200 where !OutsideStub.waiting {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(OutsideStub.waiting)
+            return task
+        }
+
+        OutsideStub.jira.withLock { ($0.summary, $0.subtask) = ("changed", "edited") }
+        let first = try await hold(preview)
+        first.cancel()
+        // The second page joins on the main actor before it yields to the release.
+        Task { @MainActor in OutsideStub.release() }
+        await window.check(state, key: "QA-1", children: false)
+        await first.value
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.stamps }, 1)
+        XCTAssertEqual(preview.issue?.fields.summary, "first")
+        XCTAssertEqual(window.issue?.fields.summary, "changed")
+
+        // Same issue on another account, another key on this account, and a manual reload all read independently.
+        let other = AccountState(
+            account: Account(site: state.account.site, email: "other", token: "other"))
+        let pending = try await hold(window)
+        let sameKey = other.issueCheck("QA-1").stamp
+        let missing = state.issueCheck("QA-4").stamp
+        await preview.load(state, key: "QA-1")
+        OutsideStub.release()
+        await pending.value
+        _ = try await sameKey.value
+        if case .failure(let error) = await missing.result {
+            XCTAssertEqual((error as? JiraError)?.status, 404)
+        } else {
+            XCTFail("Another issue used QA-1's stamp")
+        }
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.stamps }, 3)
+        XCTAssertEqual(OutsideStub.jira.withLock { $0.loads }, 4)
+        XCTAssertEqual(preview.issue?.fields.summary, "changed")
+
+        // An old 404 must neither start a load nor absorb a new check after a write or a new sign-in.
+        for update in [true, false] {
+            OutsideStub.jira.withLock { $0.gone = true }
+            let stale = try await hold(window)
+            if update { state.writes.committed("QA-1", id: "1") } else { state.client.account.token = "new" }
+            let before = OutsideStub.jira.withLock { j in
+                j.gone = false
+                return (j.loads, j.stamps)
+            }
+            let fresh = Task { await window.check(state, key: "QA-1", children: false) }
+            for _ in 0..<100 where OutsideStub.jira.withLock({ $0.stamps }) == before.1 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            OutsideStub.release()
+            await stale.value
+            await fresh.value
+            XCTAssertEqual(OutsideStub.jira.withLock { $0.stamps }, before.1 + 1)
+            XCTAssertEqual(OutsideStub.jira.withLock { $0.loads }, before.0)
+            XCTAssertFalse(window.gone)
+        }
+    }
+
     /// A comment written elsewhere lands above the one being read, newest first. The page takes it as the app comes
     /// back, and the row being read stays where it is (CON-452).
     @MainActor func testACommentFromOutsideLeavesTheRowBeingReadInPlace() async throws {
@@ -578,9 +714,26 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
         var removed = 0
         var counts: [String] = []
         var lists: [String] = []
+        var requests: [String] = []
+        var relatedSearches = 0
+        var holdStamp = false
+        var reply: Reply?
+        var refused = false
         var gone = false
         /// Requests for the full record, for the stamp and for the children.
         var (loads, stamps, childSearches) = (0, 0, 0)
+    }
+    // One suspended URLProtocol response, handed to the test exactly once under the lock.
+    struct Reply: @unchecked Sendable {
+        let send: () -> Void
+    }
+    static var waiting: Bool { jira.withLock { $0.reply != nil } }
+    static func release() {
+        let reply = jira.withLock { j in
+            defer { j.reply = nil }
+            return j.reply
+        }
+        reply?.send()
     }
     static let jira = Mutex(Jira())
     static let cloud = UUID()
@@ -595,17 +748,22 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
         let url = request.url!
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let fields = query.first { $0.name == "fields" }?.value ?? ""
+        let stamp = fields == "updated,watches,subtasks,issuelinks"
         let (status, body): (Int, String) = Self.jira.withLock { j in
             let type =
                 #""status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"2","name":"Epic","hierarchyLevel":1}"#
-            let stamp = fields == "updated,watches,subtasks,issuelinks"
             let oauth = url.host() == "api.atlassian.com"
+            if url.path().contains("/issue/QA-1") {
+                let name = fields.hasPrefix("summary,") ? "issue" : "more"
+                j.requests.append(stamp ? "stamp" : url.lastPathComponent == "QA-1" ? name : url.lastPathComponent)
+            }
             if url.path().hasSuffix("/approximate-count") {
                 j.counts.append(oauth ? "oauth" : "token")
                 return (200, #"{"count":1}"#)
             }
             if url.path().hasSuffix("/issue/QA-1"), stamp || fields.hasPrefix("summary,") {
                 if stamp { j.stamps += 1 } else { j.loads += 1 }
+                if j.refused { return (403, "{}") }
                 guard !j.gone else { return (404, "{}") }
                 let moved =
                     #""updated":"\#(j.updated)","subtasks":[{"id":"2","key":"QA-2","fields":{"summary":"\#(j.subtask)"}}]"#
@@ -654,13 +812,35 @@ private final class OutsideStub: URLProtocol, @unchecked Sendable {
                     let row = #"{"id":"\#(id)","key":"QA-\#(id)","fields":{"summary":"\#(j.summary)",\#(type)}}"#
                     return (200, #"{"issues":[\#(row)],"isLast":true}"#)
                 }
+                if jql.hasPrefix("issuekey in"), jql.contains("QA-7") {
+                    j.relatedSearches += 1
+                    return (
+                        200,
+                        #"{"issues":[{"id":"7","key":"QA-7","fields":{"summary":"related",\#(type)}}],"isLast":true}"#
+                    )
+                }
                 guard jql.hasPrefix("parent in") else { return (200, #"{"issues":[],"isLast":true}"#) }
+                j.requests.append("children")
                 j.childSearches += 1
                 let rows = j.children.map { #"{"id":"\#($0)","key":"\#($0)","fields":{"summary":"child",\#(type)}}"# }
                 return (200, #"{"issues":[\#(rows.joined(separator: ","))],"isLast":true}"#)
             }
             return (404, "{}")
         }
+        if stamp,
+            Self.jira.withLock({ j in
+                guard j.holdStamp else { return false }
+                j.holdStamp = false
+                j.reply = Reply { [self] in answer(url, status, body) }
+                return true
+            })
+        {
+            return
+        }
+        answer(url, status, body)
+    }
+
+    private func answer(_ url: URL, _ status: Int, _ body: String) {
         client?.urlProtocol(
             self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!,
             cacheStoragePolicy: .notAllowed)
