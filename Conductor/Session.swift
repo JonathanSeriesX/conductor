@@ -269,7 +269,6 @@ final class AccountState: Identifiable {
     @ObservationIgnored var listCounts: [String: Int] = [:]
     /// Each board as it was last drawn, by project key, so a board window reopens without a disk read and decode.
     @ObservationIgnored var boardSnapshots: [String: BoardStore.Snapshot] = [:]
-    @ObservationIgnored private var linkTypesCache: [LinkType]?
     @ObservationIgnored private var sprintsByProject: [String: [Sprint]] = [:]
     /// Transitions per "project|type|status", so a row's context menu can offer them without a round trip.
     /// ponytail: a workflow can differ per issue inside one project (conditions, screens); a wrong guess just errors.
@@ -403,7 +402,8 @@ final class AccountState: Identifiable {
             if let until, let oldest = page.issues.last?.fields.updated, oldest < until { break }
         } while token != nil
         guard isCurrent(version) else { return }
-        if complete {
+        // Clear Cache during the pass took the files of the pages before it: the next pass reads them all again.
+        if complete, issues.allSatisfy({ prefetched[$0.key] != nil }) {
             if until == nil {
                 Spotlight.index(issues, account: account)
                 // Retire the shared index after the first complete pass in the account's own domain.
@@ -970,18 +970,11 @@ final class AccountState: Identifiable {
         return memo(name, once: true, fetch: fetch)
     }
 
+    /// Last run's list at once; the fresh one lands behind it for the next open, as with `sprints`.
     func linkTypes() async -> [LinkType] {
-        if let linkTypesCache { return linkTypesCache }
-        if let disk: [LinkType] = await DiskCache.loadAsync(account: account, name: "linkTypes") {
-            linkTypesCache = disk
-            return disk
-        }
-        let fresh = (try? await client.linkTypes()) ?? []
-        if !fresh.isEmpty {
-            linkTypesCache = fresh
-            DiskCache.saveAsync(fresh, account: account, name: "linkTypes")
-        }
-        return fresh
+        let (now, fresh) = await memoOnce("linkTypes") { [client] in try await client.linkTypes() }
+        if let now { return now }
+        return await fresh.value ?? []
     }
 
     /// Active and future sprints of a project's scrum boards, fetched once per session, also when Jira refuses.
@@ -1115,6 +1108,13 @@ final class Session {
     var accounts: [Account] { stored }
     /// A locked Keychain hasn't answered yet. An offline account still belongs in the sidebar.
     var needsSignIn: Bool { !isRestoring && stored.isEmpty }
+
+    /// Forgets whose details are on disk in the same step as their deletion is queued: a download that lands before it
+    /// loses its files and its mark, one that lands after keeps both.
+    func clearCache(_ folders: [URL] = DiskCache.folders) async {
+        for state in states { state.prefetched = [:] }
+        await DiskCache.clear(folders)
+    }
 
     func state(_ id: UUID) -> AccountState? { states.first { $0.id == id } }
     func state(host: String) -> AccountState? { Self.state(host: host, in: states) }

@@ -292,6 +292,7 @@ final class EpicStub: StubProtocol {
 /// What the pass behind a launch keeps for the issue pages, and what the pages ask for themselves.
 final class WarmPassTests: XCTestCase {
     private let account = Account(site: URL(string: "https://epics.atlassian.net")!, email: "e", token: "t")
+    private let trash = FileManager.default.temporaryDirectory.appending(path: "clear-\(UUID())")
 
     override func setUp() async throws {
         URLProtocol.registerClass(EpicStub.self)
@@ -357,6 +358,71 @@ final class WarmPassTests: XCTestCase {
             let saved = await children(key)
             XCTAssertEqual(saved, (0..<count).map { "C\(key.suffix(1))-\($0)" }, key)
         }
+    }
+
+    /// CON-492: the disk's link types were never read from Jira again. One request a session brings them up to date.
+    @MainActor func testLinkTypesAreReadAgainOnceASession() async {
+        for (session, names) in [["Blocks"], ["Blocks", "Causes"]].enumerated() {
+            EpicStub.jira.withLock { $0.linkTypes = names }
+            let state = AccountState(account: account)
+            let first = await state.linkTypes().map(\.name)
+            XCTAssertEqual(first, ["Blocks"], "the disk's copy at once, when there is one")
+            var last = first
+            for _ in 0..<400 where last != names {
+                try? await Task.sleep(for: .milliseconds(5))
+                last = await state.linkTypes().map(\.name)
+            }
+            XCTAssertEqual(last, names)
+            XCTAssertEqual(EpicStub.jira.withLock { $0.linkTypeReads }, session + 1)
+            await DiskCache.drained()
+            XCTAssertEqual(
+                DiskCache.load([LinkType].self, account: account, name: "linkTypes")?.map(\.name), names)
+        }
+    }
+
+    /// CON-492: Clear Cache deleted the details and still counted them as downloaded, so no later pass fetched them.
+    @MainActor func testClearCacheHasTheNextPassDownloadDetailsAgain() async throws {
+        let session = Session(accounts: [])
+        let state = AccountState(account: account)
+        session.attach(state)
+        func fetched() -> [String] {
+            EpicStub.jira.withLock { j in
+                defer { j.details = [] }
+                return j.details.sorted()
+            }
+        }
+        let all = (1...4).map { "E-\($0)" }
+        await state.warm()
+        XCTAssertEqual(fetched(), all)
+        await state.warm()
+        XCTAssertEqual(fetched(), [])
+
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        await session.clearCache([trash])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trash.path))
+        await state.fetchDetails(["E-2"])
+        await DiskCache.drained()
+        let marks = DiskCache.load([String: Date].self, account: account, name: AccountState.prefetchedFile)
+        XCTAssertEqual(marks?.keys.sorted(), ["E-2"], "only what was downloaded since")
+        XCTAssertEqual(fetched(), ["E-2"])
+        await state.warm()
+        XCTAssertEqual(fetched(), ["E-1", "E-3", "E-4"])
+
+        // Cleared as the last page of a whole pass is on its way: the pages before it are fetched again too.
+        await session.clearCache([trash])
+        EpicStub.jira.withLock { $0.holds = true }
+        let pass = Task { await state.warm() }
+        await waitFor { EpicStub.jira.withLock { $0.reply != nil } }
+        await session.clearCache([trash])
+        let reply = EpicStub.jira.withLock { j in
+            defer { (j.reply, j.holds) = (nil, false) }
+            return j.reply
+        }
+        reply?.value()
+        await pass.value
+        XCTAssertEqual(fetched(), all)
+        await state.warm()
+        XCTAssertEqual(fetched(), ["E-1", "E-2", "E-3"])
     }
 }
 

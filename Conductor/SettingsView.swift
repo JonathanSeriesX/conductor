@@ -310,7 +310,7 @@ private struct AdvancedSettings: View {
                 HStack {
                     Button("Clear Cache and Spotlight Index") {
                         Task {
-                            await DiskCache.clear()
+                            await session.clearCache()
                             cacheSize = await DiskCache.size()
                         }
                     }

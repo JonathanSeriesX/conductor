@@ -190,14 +190,13 @@ enum DiskCache {
     /// Returns once every write queued so far has landed: a test that reads a file back waits for it here.
     static func drained() async { await withCheckedContinuation { done in queue.async { done.resume() } } }
 
-    static func clear() async {
+    /// Call `Session.clearCache`, which also forgets what these files were. On the main actor, so that the deletion is
+    /// queued before anything else there can save.
+    @MainActor static func clear(_ folders: [URL]) async {
         // Drain earlier saves first.
         await withCheckedContinuation { done in
             queue.async {
-                let fm = FileManager.default
-                try? fm.removeItem(at: root)
-                try? fm.removeItem(at: imageRoot)
-                try? fm.removeItem(at: previewRoot)
+                for folder in folders { try? FileManager.default.removeItem(at: folder) }
                 done.resume()
             }
         }
@@ -212,6 +211,7 @@ enum DiskCache {
     private static let imageRoot = URL.cachesDirectory.appending(path: "Conductor/images", directoryHint: .isDirectory)
     private static let previewRoot = FileManager.default.temporaryDirectory.appending(
         path: "attachments", directoryHint: .isDirectory)
+    static let folders = [root, imageRoot, previewRoot]
 
     /// Old URL hashes and numeric attachment folders have no owner. Keep the offline copies of signed-in users.
     static func removeLegacyMedia(keeping accounts: Set<UUID>, images: URL = imageRoot, previews: URL = previewRoot) {
@@ -281,7 +281,7 @@ enum DiskCache {
     static func size() async -> Int64 {
         await Task.detached(priority: .utility) { () -> Int64 in
             var total: Int64 = 0
-            for dir in [root, imageRoot, previewRoot] {
+            for dir in folders {
                 guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
                     continue
                 }
