@@ -2715,10 +2715,10 @@ final class SortWordsAndSignInTests: XCTestCase {
 
 /// Sixty open issues, L-1 the latest updated, of which L-55 was just written: lag.atlassian.net answers as Cloud, whose
 /// index has not seen the write (CON-342: L-55 set to Done is still listed, on top; L-55 assigned is still in its old
-/// place and not among the changed) unless the search names the issue to reconcile; lag.example.com as Server, which
-/// has seen it. The fields an answer carries are fresh either way.
+/// place and not among the changed; L-55 just created is not found, even by its key) unless the search names the issue
+/// to reconcile; lag.example.com as Server, which has seen it. The fields an answer carries are fresh either way.
 final class LagStub: StubProtocol {
-    enum Write { case none, done, assigned }
+    enum Write { case none, done, assigned, created }
     static let write = Mutex(Write.none)
     /// The page token of each search and the issues it named to reconcile.
     static let asked = Mutex<[(token: String?, named: [String])]>([])
@@ -2750,12 +2750,15 @@ final class LagStub: StubProtocol {
             let others = (1...60).filter { $0 != 55 }
             var (found, changed) = (Array(1...60), [Int]())
             switch (write, last == "search" || named.contains("55")) {
-            case (.none, _), (.assigned, false): break
+            case (.none, _), (.assigned, false), (.created, true): break
             case (.assigned, true), (.done, false): (found, changed) = ([55] + others, [55])
-            case (.done, true): found = others
+            case (.done, true), (.created, false): found = others
             }
             if jql.contains("updated >=") { found = changed }
-            if jql.contains("issuekey in") { found = (1...60).filter { jql.contains("\"L-\($0)\"") } }
+            if jql.contains("key in") {
+                let keys = jql.components(separatedBy: CharacterSet(charactersIn: "(\",)"))
+                found = (write == .created ? found : Array(1...60)).filter { keys.contains("L-\($0)") }
+            }
             let start = (value("nextPageToken") ?? value("startAt")).flatMap(Int.init) ?? 0
             let end = min(start + (value("maxResults").flatMap(Int.init) ?? 50), found.count)
             let page = found[min(start, end)..<end].map {
@@ -2851,6 +2854,27 @@ final class SearchLagTests: XCTestCase {
             XCTAssertEqual(asked.map { $0.token }, [nil, "50"])
             XCTAssertEqual(asked.map { $0.named }, [first, first])
         }
+    }
+
+    /// CON-486: an issue just created is not found by its key for a second or two: a write to its card brings the card
+    /// back as Jira has it, and a page gets its details.
+    @MainActor func testAnIssueJustCreatedIsRefetchedByItsKey() async throws {
+        let state = AccountState(
+            account: Account(site: URL(string: "https://lag.atlassian.net")!, email: "just-created", token: "t"))
+        defer { DiskCache.remove(state.account) }
+        LagStub.write.withLock { $0 = .none }
+        let store = BoardStore()
+        store.restore(state, project: "L")
+        store.issues = try await state.client.search(jql: "key in (L-54,L-55)").issues
+        for i in store.issues.indices { store.issues[i].fields.summary = "before" }
+        LagStub.write.withLock { $0 = .created }
+        state.writes.committed("L-55", id: "55")
+        await store.refresh(["L-54", "L-55"], client: state.client)
+        XCTAssertEqual(store.issues.map(\.key), ["L-54", "L-55"])
+        XCTAssertEqual(store.issues.map(\.fields.summary), ["s", "s"])
+        let details = await state.fetchDetails(["L-54", "L-55"])
+        XCTAssertEqual(details.map(\.key), ["L-54", "L-55"])
+        await DiskCache.drained()
     }
 
     /// The last 50 written, the newest last, each once: what Jira reconciles in one search.

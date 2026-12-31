@@ -8,7 +8,11 @@ import XCTest
 /// configuration after N tenths of a second, so a test decides which of two picks answers first. A board's issues are
 /// R-1, R-2 and R-3 of status 1, board 4's R-1 to R-250; a rank is kept as sent, and a rank of R-3 refused. Board 2
 /// draws them against their rank; board 3 has a subtask of a later rank second, as Server lists it under its parent.
+/// A project's boards are the scrum boards 0 and 1, the first with sprints 1 and 2, the other 11 and 12, the lower one
+/// active; every board has a quick filter that only R-2 passes.
 final class BoardStub: StubProtocol {
+    /// What a board asked for its sprints answers instead: an HTTP status, or 0 for no network.
+    static let refused = Mutex<[Int: Int]>([:])
     /// Each rank asked for: its method, path and body.
     static let ranks = Mutex<[String]>([])
     /// Each page of cards asked for: its path, and its query but for the fields.
@@ -21,7 +25,7 @@ final class BoardStub: StubProtocol {
     override func startLoading() {
         let url = request.url!
         let parts = url.pathComponents
-        let id = parts.firstIndex(of: "board").flatMap { Int(parts[$0 + 1]) } ?? 0
+        let id = parts.firstIndex(of: "board").flatMap { parts.dropFirst($0 + 1).first }.flatMap { Int($0) } ?? 0
         var status = 200
         let body: String
         switch parts.last {
@@ -34,7 +38,19 @@ final class BoardStub: StubProtocol {
         case "configuration":
             body =
                 #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]},"ranking":{"rankCustomFieldId":7}}"#
-        case "quickfilter": body = #"{"values":[]}"#
+        case "quickfilter": body = #"{"values":[{"id":\#(id),"name":"Two","jql":"key = R-2"}]}"#
+        case "board":
+            body = #"{"values":[{"id":0,"name":"0","type":"scrum"},{"id":1,"name":"1","type":"scrum"}],"isLast":true}"#
+        case "sprint":
+            if let refusal = Self.refused.withLock({ $0[id] }) {
+                guard refusal != 0 else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                    return
+                }
+                status = refusal
+            }
+            body =
+                #"{"values":[{"id":\#(id * 10 + 1),"name":"Now","state":"active"},{"id":\#(id * 10 + 2),"name":"Next","state":"future"}]}"#
         case "issue":
             // Cloud pages by token, 120 cards at most here whatever is asked, and no longer answers under /agile/;
             // Server pages by offset and counts.
@@ -54,7 +70,8 @@ final class BoardStub: StubProtocol {
                 cloud
                 ? end < total ? #""isLast":false,"nextPageToken":"t\#(end)""# : #""isLast":true"#
                 : #""total":\#(total),"startAt":\#(start),"maxResults":100"#
-            let cards = (start + 1..<end + 1).map {
+            let two = value("jql")?.contains("R-2") == true
+            let cards = (start + 1..<end + 1).filter { !two || $0 == 2 }.map {
                 #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task","subtask":\#(id == 3 && $0 == 2)},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : id == 3 && $0 == 2 ? 9 : $0):"}}"#
             }
             body = #"{"issues":[\#(cards.joined(separator: ","))],\#(paging)}"#
@@ -299,6 +316,150 @@ final class MetaRaceTests: XCTestCase {
         XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-2", "R-3"])
         XCTAssertEqual(BoardStub.ranks.withLock { $0 }, [])
         XCTAssertNil(store.error)
+    }
+}
+
+/// CON-486: a project's board, opened as its window does.
+@MainActor final class BoardLoadTests: XCTestCase {
+    private var state: AccountState!
+    private var cards: String { "/rest/software/1.0/board" }
+
+    override func setUp() async throws {
+        URLProtocol.registerClass(BoardStub.self)
+        BoardStub.pages.withLock { $0 = [] }
+        BoardStub.refused.withLock { $0 = [:] }
+        state = AccountState(
+            account: Account(site: URL(string: "https://race.atlassian.net")!, email: "board-load", token: "t"))
+    }
+    override func tearDown() async throws {
+        URLProtocol.unregisterClass(BoardStub.self)
+        await DiskCache.drained()
+        DiskCache.remove(state.account)
+    }
+
+    private func reopened(_ state: AccountState) -> BoardStore {
+        let store = BoardStore()
+        store.restore(state, project: "R")
+        XCTAssertEqual(store.activeFilters, [])
+        return store
+    }
+
+    /// A board closed with a quick filter on comes back whole, from memory and from disk, with the cards changed under
+    /// the filter as they are now.
+    func testABoardClosedWithAQuickFilterOnReopensWhole() async throws {
+        let store = BoardStore()
+        await store.load(state, project: "R")
+        let filter = try XCTUnwrap(store.quickFilters.first)
+        await store.toggle(filter, client: state.client)
+        XCTAssertEqual(store.issues.map(\.key), ["R-2"])
+        XCTAssertEqual(reopened(state).issues.map(\.key), ["R-1", "R-2", "R-3"])
+
+        let done = Status(id: "3", name: "Done", statusCategory: .init(key: "done", name: "Done"))
+        let column = BoardConfiguration.Column(name: "Done", statuses: [.init(id: "3")], min: nil, max: nil)
+        await store.move(store.issues[0], to: column, state: state) {
+            store.issues[0].fields.status = $0
+        } finish: {
+        } transfer: { _ in
+            done
+        }?.value
+        XCTAssertEqual(reopened(state).issues.map(\.fields.status.id), ["1", "3", "1"])
+
+        // After a relaunch only the copy on disk is left, and a filter may be on before anything whole was loaded.
+        await DiskCache.drained()
+        let later = AccountState(account: state.account)
+        let restored = reopened(later)
+        restored.activeFilters = [filter.id]
+        await restored.load(later, project: "R")
+        XCTAssertEqual(restored.issues.map(\.key), ["R-2"])
+        XCTAssertEqual(reopened(later).issues.map(\.key), ["R-1", "R-2", "R-3"])
+    }
+
+    /// The sprint picked under a filter is the one the board reopens on, without another sprint's cards or only some
+    /// of its own.
+    func testASprintPickedUnderAQuickFilterIsKeptWithoutCards() async throws {
+        let store = BoardStore()
+        await store.load(state, project: "R")
+        await store.toggle(try XCTUnwrap(store.quickFilters.first), client: state.client)
+        store.sprint = try XCTUnwrap(store.sprints.last)
+        await store.loadIssues(state.client)
+        XCTAssertEqual(store.issues.map(\.key), ["R-2"])
+        XCTAssertEqual(reopened(state).sprint?.id, 2)
+        XCTAssertEqual(reopened(state).issues.map(\.key), [])
+        await store.toggle(store.quickFilters[0], client: state.client)
+        XCTAssertEqual(reopened(state).issues.map(\.key), ["R-1", "R-2", "R-3"])
+    }
+
+    /// Sprints that fail to load are not "no sprints": the backlog is neither shown nor saved, and ⌘R gets the sprint.
+    func testAFailedSprintRequestDoesNotLoadTheWholeBoard() async throws {
+        BoardStub.refused.withLock { $0 = [0: 500, 1: 500] }
+        let store = BoardStore()
+        await store.load(state, project: "R")
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(BoardStub.pages.withLock { $0 }, [])
+        XCTAssertNil(state.boardSnapshots["R"])
+
+        BoardStub.refused.withLock { $0 = [1: 500] }
+        store.error = nil
+        await store.refreshBoard()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.sprint?.id, 1)
+        XCTAssertEqual(BoardStub.pages.withLock { $0 }, ["\(cards)/0/sprint/1/issue maxResults=100"])
+
+        // The same on a board picked after: its first load that works brings its own columns and sprint.
+        store.board = store.boards[1]
+        await store.loadBoard(state.client)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.issues.map(\.key), [])
+        XCTAssertEqual(state.boardSnapshots["R"]?.board?.id, 0)
+        BoardStub.refused.withLock { $0 = [:] }
+        BoardStub.pages.withLock { $0 = [] }
+        await store.refreshBoard()
+        XCTAssertEqual(store.columns.map(\.name), ["Board 1"])
+        XCTAssertEqual(store.sprint?.id, 11)
+        XCTAssertEqual(BoardStub.pages.withLock { $0 }, ["\(cards)/1/sprint/11/issue maxResults=100"])
+    }
+
+    /// Sprints that fail behind a restored board leave its sprint and cards on screen.
+    func testAFailedSprintRequestKeepsTheRestoredSprint() async throws {
+        await BoardStore().load(state, project: "R")
+        BoardStub.refused.withLock { $0 = [0: 500] }
+        let store = reopened(state)
+        await store.load(state, project: "R")
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.sprints.map(\.id), [1, 2])
+        XCTAssertEqual(store.sprint?.id, 1)
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-2", "R-3"])
+    }
+
+    /// Jira's own no, as it gives for a board without sprints, still opens the board.
+    func testABoardWithoutSprintsLoadsWhole() async {
+        for status in [400, 403, 404] {
+            BoardStub.refused.withLock { $0 = [0: status] }
+            BoardStub.pages.withLock { $0 = [] }
+            let store = BoardStore()
+            store.board = Board(id: 0, name: "0", type: "scrum")
+            await store.loadBoard(state.client)
+            XCTAssertNil(store.error)
+            XCTAssertEqual(store.sprints, [])
+            XCTAssertEqual(BoardStub.pages.withLock { $0 }, ["\(cards)/0/issue maxResults=100"])
+        }
+    }
+
+    /// A project's sprints with one board cut off by the network are kept nowhere: the next page asks again.
+    func testSprintsMissingABoardTheNetworkCutOffAreNotKept() async {
+        BoardStub.refused.withLock { $0 = [1: 0] }
+        let partial = await state.sprints(project: "R")
+        XCTAssertEqual(partial.map(\.id), [1, 2])
+        await DiskCache.drained()
+        let kept = await state.cachedSprints(project: "R")
+        XCTAssertEqual(kept, [])
+        BoardStub.refused.withLock { $0 = [:] }
+        let whole = await state.sprints(project: "R")
+        XCTAssertEqual(whole.map(\.id), [1, 2, 11, 12])
+        // A board Jira refuses has none.
+        BoardStub.refused.withLock { $0 = [1: 403] }
+        let refused = await state.sprints(project: "S")
+        XCTAssertEqual(refused.map(\.id), [1, 2])
     }
 }
 

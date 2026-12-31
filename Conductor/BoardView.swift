@@ -34,6 +34,10 @@ final class BoardStore {
     @ObservationIgnored private var cardsBoard: Int?
     /// And the sprint of it.
     @ObservationIgnored private var cardsSprint: Int?
+    /// And whether a quick filter held back the rest of them.
+    @ObservationIgnored private var cardsFiltered = false
+    /// The columns, sprints or filters failed to load and may be another board's: the next load asks for them again.
+    @ObservationIgnored private var boardFailed = false
     private var state: AccountState?
     private var projectKey = ""
 
@@ -50,9 +54,18 @@ final class BoardStore {
 
     private func saveSnapshot() {
         guard let state, !projectKey.isEmpty, moving.isEmpty, !state.writes.hasPending else { return }
+        var cards = issues
+        if cardsFiltered {
+            // The last whole board, with the cards the filter lets through as they are now; a sprint picked under the
+            // filter has none yet.
+            let last = state.boardSnapshots[projectKey]
+            let whole = last?.board?.id == board?.id && last?.sprint?.id == sprint?.id ? last?.issues ?? [] : []
+            let shown = Dictionary(issues.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+            cards = whole.map { shown[$0.key] ?? $0 }
+        }
         let snap = Snapshot(
             boards: boards, board: board, config: config, sprints: sprints, sprint: sprint, quickFilters: quickFilters,
-            issues: issues)
+            issues: cards)
         state.boardSnapshots[projectKey] = snap
         DiskCache.saveAsync(snap, account: state.account, name: "board-\(projectKey)")
     }
@@ -117,6 +130,7 @@ final class BoardStore {
             let snap = state.boardSnapshots[project]
                 ?? DiskCache.load(Snapshot.self, account: state.account, name: "board-\(project)")
         else { return }
+        state.boardSnapshots[project] = snap
         apply(snap)
     }
 
@@ -128,7 +142,7 @@ final class BoardStore {
         sprint = snap.sprint
         quickFilters = snap.quickFilters
         issues = state.map { $0.writes.reconcile(snap.issues, since: $0.writes.versions, current: []) } ?? snap.issues
-        (cardsBoard, cardsSprint) = (snap.board?.id, snap.sprint?.id)
+        (cardsBoard, cardsSprint, cardsFiltered) = (snap.board?.id, snap.sprint?.id, false)
         warmImages(issues)
     }
 
@@ -150,6 +164,7 @@ final class BoardStore {
             let snap: Snapshot = await DiskCache.loadAsync(account: state.account, name: "board-\(project)")
         {
             // Last run's board at once; the network pass below replaces it piece by piece.
+            state.boardSnapshots[project] = snap
             apply(snap)
         }
         boardGeneration += 1
@@ -183,8 +198,13 @@ final class BoardStore {
             async let cfg = client.boardConfiguration(board.id)
             async let sp = board.type == "scrum" ? client.sprints(board: board.id) : []
             async let qf = client.quickFilters(board: board.id)
-            let (c, s, q) = (try await cfg, (try? await sp) ?? [], (try? await qf) ?? [])
+            let c = try await cfg
+            let s: [Sprint]
+            // Only Jira's no is a board without sprints: any other failure would load and save its whole backlog.
+            do { s = try await sp } catch let error as JiraError where [400, 403, 404].contains(error.status) { s = [] }
+            let q = (try? await qf) ?? []
             guard gen == boardGeneration, state?.accepts(client) != false else { return }
+            boardFailed = false
             config = c
             sprints = s
             quickFilters = q
@@ -195,6 +215,7 @@ final class BoardStore {
             await loadIssues(client)
         } catch {
             guard gen == boardGeneration, state?.accepts(client) != false else { return }
+            boardFailed = true
             dropOtherBoardsCards(board.id)
             if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
         }
@@ -240,6 +261,7 @@ final class BoardStore {
     /// Pages through the whole board, showing cards as each page lands.
     func loadIssues(_ client: JiraClient, prefetch: Bool = true, returning: Bool = false) async {
         guard let board, state?.accepts(client) != false else { return }
+        if boardFailed { return await loadBoard(client) }
         generation += 1
         let gen = generation
         fetching = true
@@ -273,7 +295,7 @@ final class BoardStore {
             warmImages(all)
             if empty {
                 issues = state?.writes.reconcile(all, since: versions, current: issues) ?? all
-                (cardsBoard, cardsSprint) = (id, sprintID)
+                (cardsBoard, cardsSprint, cardsFiltered) = (id, sprintID, filter != nil)
             }
             // ponytail: 2,000 cards at most; past that a board wants server-side filtering
             if let total = first.total {
@@ -333,7 +355,7 @@ final class BoardStore {
             // within them shows with the next load.
             issues = ranking > 0 || ranked > asked - 10 ? Self.order(fresh, as: issues.map(\.key)) : fresh
             if let before, before != issues { Speech.refreshed(issues.count) }
-            (cardsBoard, cardsSprint) = (id, sprintID)
+            (cardsBoard, cardsSprint, cardsFiltered) = (id, sprintID, filter != nil)
             saveSnapshot()
             if prefetch, let state {
                 IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200)
@@ -379,13 +401,16 @@ final class BoardStore {
         defer {
             for key in keys where latestRefresh[key] == number { latestRefresh[key] = nil }
         }
+        let written = state?.writes.recent ?? []
         // A search page holds 50 issues: a larger selection goes out in that many requests, together.
         let chunks = stride(from: 0, to: keys.count, by: 50).map { Array(keys[$0..<min($0 + 50, keys.count)]) }
         do {
             let fresh = try await withThrowingTaskGroup(of: [Issue].self) { group in
                 for chunk in chunks {
                     group.addTask {
-                        try await client.search(jql: "key in (\(chunk.joined(separator: ","))) ", maxResults: 50).issues
+                        try await client.search(
+                            jql: "key in (\(chunk.joined(separator: ","))) ", maxResults: 50, written: written
+                        ).issues
                     }
                 }
                 var got: [String: Issue] = [:]

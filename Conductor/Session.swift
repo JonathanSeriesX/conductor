@@ -490,9 +490,10 @@ final class AccountState: Identifiable {
         guard !keys.isEmpty, isCurrent(version) else { return [] }
         let jql = "issuekey in (" + keys.map { "\"\($0)\"" }.joined(separator: ",") + ")"
         let client = client
-        guard let page = try? await client.search(jql: jql, fields: client.detailFields), isCurrent(version) else {
-            return []
-        }
+        guard
+            let page = try? await client.search(jql: jql, fields: client.detailFields, written: writes.recent),
+            isCurrent(version)
+        else { return [] }
         let issues = await withTaskGroup(of: Issue.self) { group in
             var done: [String: Issue] = [:]
             // Eight at a time: a page holds up to 50 issues, and each may fetch every page of its comments at once.
@@ -1009,12 +1010,17 @@ final class AccountState: Identifiable {
             return sprintsByProject[project] ?? []
         }
         let tasks = boards.filter { $0.type == "scrum" }.map { b in
-            Task { @MainActor in (try? await self.client.sprints(board: b.id)) ?? [] }
+            Task { @MainActor in try await self.client.sprints(board: b.id) }
         }
         var all: [Sprint] = []
-        for t in tasks { all += await t.value }
+        var unanswered = false
+        for t in tasks {
+            do { all += try await t.value } catch { unanswered = unanswered || error.isOffline || error.isCancelled }
+        }
         var seen = Set<Int>()
         let unique = all.filter { seen.insert($0.id).inserted }
+        // A list short of a board the network cut off replaces neither the known one nor the copy on disk.
+        if unanswered { return sprintsByProject[project] ?? unique }
         sprintsByProject[project] = unique
         DiskCache.saveAsync(unique, account: account, name: "sprints-\(project)")
         return unique
