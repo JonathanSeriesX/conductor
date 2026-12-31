@@ -3,7 +3,10 @@ import type { Metadata } from "next";
 import { Doc } from "../chrome";
 import { issuesUrl } from "../copy";
 
-export const metadata: Metadata = { title: "Support" };
+export const metadata: Metadata = {
+  title: "Support",
+  description: "Have a question or found a bug? Open an issue on GitHub.",
+};
 
 export default function Support() {
   return (

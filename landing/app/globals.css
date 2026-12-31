@@ -994,20 +994,8 @@ html:has(.strip:hover) {
   letter-spacing: -0.035em;
 }
 
-.doc p,
-.doc ul {
+.doc p {
   margin-top: 14px;
-}
-
-.doc ul {
-  display: grid;
-  gap: 12px;
-  padding-left: 1.2em;
-  list-style: disc;
-}
-
-.doc li::marker {
-  color: var(--hot);
 }
 
 .doc-date {

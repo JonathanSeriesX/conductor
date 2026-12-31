@@ -18,13 +18,11 @@ const views = [
 export function Screenshot({
   name,
   crop,
-  alt = shots[name].alt,
 }: {
   name: keyof typeof shots;
   crop?: boolean;
-  alt?: string;
 }) {
-  const { width, height } = shots[name];
+  const { width, height, alt } = shots[name];
   return (["light", "dark"] as const).map((theme) => {
     const src = screenshot(name, theme);
     return (
@@ -38,7 +36,7 @@ export function Screenshot({
         height={height}
         alt={alt}
         loading="eager"
-        fetchPriority={name === "hero" ? "high" : "auto"}
+        fetchPriority={name === "hero" ? "high" : "low"}
       />
     );
   });
@@ -127,7 +125,8 @@ export function Showcase() {
         event.shiftKey ||
         (event.target instanceof HTMLElement &&
           (event.target.isContentEditable ||
-            event.target.matches("input, textarea, select")))
+            // Leaving a slide makes it inert, which would drop this focus.
+            event.target.matches("input, textarea, select, .slide button")))
       )
         return;
 

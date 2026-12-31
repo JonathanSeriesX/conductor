@@ -200,9 +200,6 @@ importers:
       eslint-config-next:
         specifier: ^16.5.3
         version: 16.5.3(@typescript-eslint/parser@8.79.0(eslint@10.17.0(jiti@2.7.0))(typescript@6.0.3))(eslint@10.17.0(jiti@2.7.0))(typescript@6.0.3)
-      postcss:
-        specifier: ^8.5.35
-        version: 8.5.35
       prettier:
         specifier: ^3.10.3
         version: 3.10.3

@@ -33,13 +33,12 @@ export const metadata: Metadata = {
   },
   description,
   robots: { index: true, follow: true },
+  // Next fills in each page’s own title and description and resolves "./" to its path.
   openGraph: {
-    title,
-    description,
     siteName: "Conductor",
     locale: "en_GB",
     type: "website",
-    url,
+    url: "./",
   },
 };
 

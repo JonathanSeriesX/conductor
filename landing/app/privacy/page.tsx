@@ -2,7 +2,11 @@ import type { Metadata } from "next";
 
 import { Doc } from "../chrome";
 
-export const metadata: Metadata = { title: "Privacy Policy" };
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  description:
+    "Conductor has no ads or tracking. Your Jira data stays on your Mac and with your Jira provider.",
+};
 
 export default function Privacy() {
   return (
@@ -10,10 +14,7 @@ export default function Privacy() {
       <h1>Privacy Policy</h1>
       <p className="doc-date">Updated 30 December 2026</p>
 
-      <p className="doc-lede">
-        Conductor has no ads or tracking. Your Jira data stays on your Mac and
-        with your Jira provider.
-      </p>
+      <p className="doc-lede">{metadata.description}</p>
 
       <h2>On your Mac</h2>
       <p>
