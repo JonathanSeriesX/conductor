@@ -646,7 +646,7 @@ final class IssueListStore {
         let restore = opening || restored != queryKey
         query = (f.jql, f.jqlParts, cacheable)
         total = initialCount
-        Task { await countIssues(queries, gen: gen, cache: cacheable, due: due) }
+        let count = Task { await countIssues(queries, gen: gen, cache: cacheable, due: due) }
         let started = Date()
         let whole =
             restore && cacheable && !sorted
@@ -684,7 +684,8 @@ final class IssueListStore {
         if cacheable && !manual {
             Self.prefetchDetails(rows.prefix(50).filter { due.contains($0.state.id) })
         }
-        await fill(gen: gen, started: started, due: due, syncOnly: syncOnly)
+        let returning = automatic?.returning == true && !manual && states.count == 1
+        await fill(gen: gen, started: started, due: due, syncOnly: syncOnly, returnCount: returning ? count : nil)
         guard gen == generation else { return }
         if let before, !Self.same(before, rows) { Speech.refreshed(rows.count) }
         isLoading = false
@@ -693,7 +694,7 @@ final class IssueListStore {
     }
 
     /// One count request per account, in parallel with the page fetch; a failed site leaves the last count standing.
-    private func countIssues(_ queries: [(AccountState, String)], gen: Int, cache: Bool, due: Set<UUID>) async {
+    private func countIssues(_ queries: [(AccountState, String)], gen: Int, cache: Bool, due: Set<UUID>) async -> Int? {
         let tasks = queries.map { st, jql in
             Task {
                 if !due.contains(st.id) { return st.listCounts[Self.countName(jql)] }
@@ -714,6 +715,7 @@ final class IssueListStore {
             sum += c
         }
         if !failed, gen == generation, total != sum { total = sum }
+        return failed ? nil : sum
     }
 
     /// Last known first pages: from memory when this session has them (no suspension, so a list opened from the
@@ -793,13 +795,15 @@ final class IssueListStore {
     /// The pages go on screen when the list is whole, or as they come while the reader is at the end of the rows
     /// showing: each time, the rows are merged, nested and compared whole, which a page of rows per second of a long
     /// Cloud list made a stall a second. End waits for the last one, on the spinner.
-    private func fill(gen: Int, started: Date, due: Set<UUID>, syncOnly: Set<UUID>) async {
+    private func fill(
+        gen: Int, started: Date, due: Set<UUID>, syncOnly: Set<UUID>, returnCount: Task<Int?, Never>?
+    ) async {
         isLoadingMore = true
         defer { if gen == generation { isLoadingMore = false } }
         let tasks = due.map { id in
             Task { @MainActor in
                 if syncOnly.contains(id) {
-                    await self.sync(id, gen: gen, started: started)
+                    await self.sync(id, gen: gen, started: started, returnCount: returnCount)
                 } else {
                     await self.fill(id, gen: gen, started: started)
                 }
@@ -836,7 +840,9 @@ final class IssueListStore {
     /// rows changed since it was last current (its query narrowed to them, with five minutes of slack for the clocks
     /// and for what changed while that pass ran), and by key the few it lists that neither has (an issue viewed on the
     /// web joins Recently Viewed unchanged). A failure leaves the rows as they are, for the next pass.
-    private func sync(_ id: UUID, gen: Int, started: Date, extending: Bool = false) async {
+    private func sync(
+        _ id: UUID, gen: Int, started: Date, extending: Bool = false, returnCount: Task<Int?, Never>? = nil
+    ) async {
         guard gen == generation, let q = query, let p = pages[id], let since = p.since else { return }
         let st = p.state
         let versions = st.writes.versions
@@ -844,11 +850,52 @@ final class IssueListStore {
         // A refresh keeps the reach of a list already read past the prefetch limit. After a restore
         // there is no paging token, so extend the key sweep and ask only for the rows we lack.
         let limit = max(Self.cap, p.rows.count) + (extending ? max(500, st.client.largestPage) : 0)
-        async let sweep = Self.keys(q.parts, state: st, limit: limit)
         // Page after page only while this load stands: the window can close, or another list open, meanwhile.
         let going: @MainActor () -> Bool = { self.generation == gen }
         async let delta = Self.all(
             Self.changed(q.jql, minutes: minutes), state: st, cache: q.cache, limit: limit, while: going)
+        // A return to a whole project list can ask for just the changed keys across the project.
+        // A row that left the filter is among those keys but absent from the matching changes.
+        // Keep the full pass's date: repeated returns must not put off checking deletions and moves.
+        if let returnCount, let project = shown.project, !p.more, q.cache, shown.jiraFilter == nil,
+            shown.scope == .all, shown.updated == .any, sort == .init(),
+            (0..<600).contains(started.timeIntervalSince(since)),
+            !st.writes.hasPending
+        {
+            let revision = editVersion
+            let recent = "project = \"\(project)\" AND updated >= -\(minutes)m"
+            if let touched = try? await st.client.keys(jql: recent, limit: 50, written: st.writes.recent),
+                !touched.more, let changed = try? await delta, let expected = await returnCount.value, gen == generation
+            {
+                if touched.keys.isEmpty, changed.isEmpty, expected == p.rows.count, revision == editVersion,
+                    versions == st.writes.versions, !st.writes.hasPending
+                {
+                    return
+                }
+                let old = p.rows
+                let rows = await Task.detached(priority: .userInitiated) { [sort] in
+                    var seen = Set<String>()
+                    let fresh = changed.filter { seen.insert($0.key).inserted }.map { ListRow(issue: $0, state: st) }
+                    seen.formUnion(touched.keys)
+                    let kept = old.filter { !seen.contains($0.issue.key) }
+                    return Self.merge([fresh, kept], bound: nil, sort: sort)
+                }.value
+                guard gen == generation else { return }
+                if rows.count == expected, rows.count < Self.cap, editVersion == revision,
+                    versions == st.writes.versions, !st.writes.hasPending
+                {
+                    guard !Self.same(old, rows) else { return }
+                    pages[id]!.rows = rows
+                    pages[id]!.fetched = rows.count
+                    show(merged(), animated: true)
+                    pages[id]!.saveWhole(Self.wholeName(q.jql))
+                    Self.remember(rows.prefix(50).map(\.issue), jql: q.jql, state: st)
+                    return
+                }
+            }
+            guard gen == generation else { return }
+        }
+        async let sweep = Self.keys(q.parts, state: st, limit: limit)
         guard let (keys, more) = try? await sweep, let changed = try? await delta, gen == generation,
             let now = pages[id]
         else { return }
@@ -1040,7 +1087,7 @@ final class IssueListStore {
     }
 
     /// `merged` for accounts' rows in a fixed order, `bound` the last row of the account the merge waits on.
-    static func merge(_ accounts: [[ListRow]], bound: ListRow?, sort: ListFilters.Sort) -> [ListRow] {
+    nonisolated static func merge(_ accounts: [[ListRow]], bound: ListRow?, sort: ListFilters.Sort) -> [ListRow] {
         let parts = accounts.map { own in
             guard let bound, own.first?.state !== bound.state else { return own }
             return own.filter {

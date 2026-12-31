@@ -29,6 +29,7 @@ final class BoardStore {
     private(set) var manualRefreshes = 0
     /// The board pick that owns config, sprints, quick filters and the spinner; `generation` owns only the cards.
     private var boardGeneration = 0
+    @ObservationIgnored private var lastFullLoad: Date?
     /// The board the cards on screen came from: a board picked since still shows the last one's until its own land.
     @ObservationIgnored private var cardsBoard: Int?
     /// And the sprint of it.
@@ -206,8 +207,38 @@ final class BoardStore {
         cardsBoard = nil
     }
 
+    /// On return, fetch recent cards and check that all the others still exist and are unchanged.
+    /// A deletion or a move out of the project leaves no recent card. Any doubt about membership
+    /// or order takes the usual full load. Only that load resets the ten-minute limit.
+    private func unchangedOnReturn(
+        _ client: JiraClient, state: AccountState, id: Int, sprint: Int?, since: Date, now: Date
+    ) async throws -> Bool {
+        let age = now.timeIntervalSince(since)
+        guard client.account.oauth != nil, (0..<600).contains(age), cardsBoard == id, cardsSprint == sprint,
+            !truncated, (51...1000).contains(issues.count), moving.isEmpty, ranking == 0, ranked <= since,
+            !state.writes.hasPending, let project = issues.first?.fields.project?.key,
+            issues.allSatisfy({ $0.fields.project?.key == project })
+        else { return false }
+        let cutoff = "-\(Int(age / 60) + 5)m"
+        let ids = issues.map(\.id).joined(separator: ",")
+        let old = "project = \"\(project)\" AND id in (\(ids)) AND updated < \(cutoff)"
+        do {
+            async let count = client.approximateCount(jql: old)
+            let recent = try await client.boardIssues(
+                id, sprint: sprint, jql: "updated >= " + cutoff, maxResults: 20, written: state.writes.recent)
+            guard recent.nextPageToken == nil, recent.isLast != false,
+                try await count + recent.issues.count == issues.count
+            else { return false }
+            let keys = Set(recent.issues.map(\.key))
+            return issues.filter { keys.contains($0.key) } == recent.issues
+        } catch let error as JiraError where [400, 403, 404].contains(error.status) {
+            // A site may reject the additional JQL even when the ordinary board request works.
+            return false
+        }
+    }
+
     /// Pages through the whole board, showing cards as each page lands.
-    func loadIssues(_ client: JiraClient, prefetch: Bool = true) async {
+    func loadIssues(_ client: JiraClient, prefetch: Bool = true, returning: Bool = false) async {
         guard let board, state?.accepts(client) != false else { return }
         generation += 1
         let gen = generation
@@ -220,7 +251,17 @@ final class BoardStore {
         var all: [Issue] = []
         var truncated = false
         let (id, sprintID, filter) = (board.id, sprint?.id, jql.isEmpty ? nil : jql)
+        let since = lastFullLoad
+        lastFullLoad = nil
         do {
+            if returning, filter == nil, let since, let state,
+                try await unchangedOnReturn(client, state: state, id: id, sprint: sprintID, since: since, now: asked),
+                current(), state.writes.versions == versions, !state.writes.hasPending
+            {
+                lastFullLoad = since
+                return
+            }
+            guard current(), !Task.isCancelled else { return }
             // The first page lands at once only while the board is empty; a refresh behind cards already on screen
             // would otherwise shrink the board to its first page and grow it back. Another board's cards go at once.
             let empty = issues.isEmpty || cardsBoard != id
@@ -284,6 +325,7 @@ final class BoardStore {
             return
         }
         if current() {
+            if filter == nil { lastFullLoad = asked }
             self.truncated = truncated
             let before = (cardsBoard, cardsSprint) == (id, sprintID) ? issues : nil
             let fresh = state?.writes.reconcile(all, since: versions, current: issues) ?? all
@@ -299,13 +341,13 @@ final class BoardStore {
         }
     }
 
-    func refreshBoard(manual: Bool = true) async {
+    func refreshBoard(manual: Bool = true, returning: Bool = false) async {
         guard !isLoading, !fetching, let state else { return }
         if manual { manualRefreshes += 1 }
         if board == nil || config == nil {
             await load(state, project: projectKey)
         } else {
-            await loadIssues(state.client, prefetch: false)
+            await loadIssues(state.client, prefetch: false, returning: returning && !manual)
         }
     }
 
@@ -735,11 +777,12 @@ struct BoardView: View {
             if let state { await store.load(state, project: projectKey) }
         }
         .modifier(
-            WindowRefresh(surface: .board, hasOAuth: state?.account.oauth != nil, manual: store.manualRefreshes) { _ in
+            WindowRefresh(surface: .board, hasOAuth: state?.account.oauth != nil, manual: store.manualRefreshes) {
+                scope in
                 guard let state, state.account.oauth != nil, NSApp.isActive,
                     !Connectivity.shared.offlineHosts.contains(state.host)
                 else { return }
-                Task { await store.refreshBoard(manual: false) }
+                Task { await store.refreshBoard(manual: false, returning: scope.returning) }
             }
         )
         .errorAlert($store.error)
