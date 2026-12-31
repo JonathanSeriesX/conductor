@@ -425,6 +425,12 @@ struct SidebarView: View {
     @State private var accountDrop: AccountDrop.Target?
     @State private var dropFrames = DropFrames()
 
+    // When a refresh reorders projects and moves rows across All Projects at once, AppKit can reenter
+    // its height calculation in endUpdates. Apply the stars in the next sidebar update (CON-469).
+    @State private var displayedStars: [UUID: Set<String>] = [:]
+
+    private func stars(_ state: AccountState) -> Set<String> { displayedStars[state.id] ?? state.starred }
+
     /// The selection must name a row the list actually contains, even with its account or project group closed.
     private var currentRow: ListFilters? {
         let state = filters.account.flatMap(session.state)
@@ -438,7 +444,7 @@ struct SidebarView: View {
             return preset.filters.accounts == filters.accounts ? preset.filters : nil
         }
         guard let state, let key = filters.project, state.projects.contains(where: { $0.key == key }),
-            state.starred.contains(key) || projectsExpanded(state.id)
+            stars(state).contains(key) || projectsExpanded(state.id)
         else { return nil }
         var row = ListFilters()
         row.account = state.id
@@ -452,6 +458,17 @@ struct SidebarView: View {
         ScrollViewReader { proxy in
             sidebar(current)
                 .focused(focused)
+                .onChange(
+                    of: Dictionary(uniqueKeysWithValues: session.states.map { ($0.id, $0.starred) }), initial: true
+                ) { old, new in
+                    displayedStars = new
+                    // Keep the open project selected when it moves under a closed All Projects group.
+                    if let id = filters.account, let key = filters.project, old[id]?.contains(key) == true,
+                        new[id]?.contains(key) == false, session.preset(matching: filters) == nil
+                    {
+                        expandedAllProjects[id] = true
+                    }
+                }
                 // Offscreen rows may not have supplied their tags yet. Reveal the row after the list updates,
                 // and again on keyboard entry if the user has scrolled away from it.
                 .onChange(of: current, initial: true) {
@@ -713,7 +730,8 @@ struct SidebarView: View {
     @ViewBuilder
     private func accountContent(_ st: AccountState) -> some View {
         ForEach(session.presets(account: st)) { presetRow($0, color: st.color) }
-        ForEach(st.starredProjects) { projectRow($0, st) }
+        let starred = stars(st)
+        ForEach(st.projects.filter { starred.contains($0.key) }) { projectRow($0, st) }
         DisclosureGroup(
             isExpanded: Binding(
                 get: { projectsExpanded(st.id) },
@@ -724,19 +742,12 @@ struct SidebarView: View {
             )
         ) {
             // The starred ones sit above already; a second row for the same list would light up with the first.
-            ForEach(st.projects.filter { !st.starred.contains($0.key) }) { projectRow($0, st) }
+            ForEach(st.projects.filter { !starred.contains($0.key) }) { projectRow($0, st) }
         } label: {
             tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color, iconScale: 0.85)
                 .background(ProjectCollapse(expanded: projectsExpanded(st.id)))
         }
-        .onChange(of: st.starred) { old, new in
-            // Keep the open project selected when its row moves under a closed All Projects group.
-            if filters.account == st.id, let key = filters.project, old.contains(key), !new.contains(key),
-                session.preset(matching: filters) == nil
-            {
-                expandedAllProjects[st.id] = true
-            }
-        }
+
     }
 
     private func presetRow(_ p: Preset, color: Color?) -> some View {
