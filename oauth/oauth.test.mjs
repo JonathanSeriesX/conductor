@@ -65,6 +65,14 @@ async function finish(
   return call("callback?state=" + state + "&" + query, {}, cookie);
 }
 
+function assertAppError(res, error) {
+  assert.equal(res.status, 302);
+  assert.equal(
+    res.headers.get("location"),
+    "org.evgenii.conductor.oauth://callback?error=" + error,
+  );
+}
+
 async function handoff(session) {
   const res = await finish(session);
   assert.equal(res.status, 302);
@@ -113,23 +121,36 @@ test("the browser goes to Atlassian and only the Mac redeems the ticket", async 
   });
 });
 
-test("missing and mismatched browser sessions stop before the handoff", async () => {
+test("missing and mismatched browser sessions return to the app and keep the cookie", async () => {
   const session = await start();
-  assert.equal((await finish({ state: session.state })).status, 400);
-  assert.equal(
-    (await finish({ ...session, state: (await start()).state })).status,
-    400,
-  );
-  assert.equal((await finish(session, "")).status, 400);
-  const denied = await finish(
-    session,
-    "error=access_denied&error_description=private",
-  );
-  assert.equal(
-    denied.headers.get("location"),
-    "org.evgenii.conductor.oauth://callback?error=access_denied",
-  );
-  assert.match(denied.headers.get("set-cookie"), /Max-Age=0/);
+  for (const mismatched of [
+    { state: session.state },
+    { ...session, state: (await start()).state },
+    { ...session, state: "malformed" },
+  ]) {
+    for (const query of [undefined, "error=access_denied"]) {
+      const res = await finish(mismatched, query);
+      assertAppError(res, "invalid_state");
+      assert.equal(res.headers.has("set-cookie"), false);
+    }
+  }
+  assert.equal(requests.length, 0);
+});
+
+test("only a denied consent reaches the app as a cancel", async () => {
+  const session = await start();
+  for (const [query, error] of [
+    ["error=access_denied&error_description=private", "access_denied"],
+    ["error=unauthorized_client&error_description=private", "provider_error"],
+    ["error=x%26ticket%3Dforged&code=ignored", "provider_error"],
+    ["error=", "provider_error"],
+    ["", "invalid_code"],
+    ["code=" + "x".repeat(4097), "invalid_code"],
+  ]) {
+    const res = await finish(session, query);
+    assertAppError(res, error);
+    assert.match(res.headers.get("set-cookie"), /Max-Age=0/);
+  }
   assert.equal(requests.length, 0);
 });
 
@@ -151,7 +172,7 @@ test("verifier, ticket integrity, and both deadlines are enforced", async (t) =>
   time += 60000;
   assert.equal((await post("exchange", body)).status, 400);
   time = now + 600000;
-  assert.equal((await finish(other)).status, 400);
+  assertAppError(await finish(other), "invalid_state");
   assert.equal(requests.length, 0);
 });
 
@@ -172,6 +193,7 @@ test("refresh returns the rotated pair and sends only the fixed grant", async ()
 });
 
 test("provider errors are sanitized and distinct from a revoked grant", async () => {
+  const exchange = await handoff(await start());
   for (const [status, payload, expected, message] of [
     [
       403,
@@ -184,9 +206,35 @@ test("provider errors are sanitized and distinct from a revoked grant", async ()
     [200, { access_token: "partial" }, 502, "incomplete_tokens"],
   ]) {
     globalThis.fetch = async () => Response.json(payload, { status });
-    const res = await post("refresh", { refresh_token: "previous" });
-    assert.equal(res.status, expected);
-    assert.deepEqual(await res.json(), { error: message });
+    for (const res of [
+      await post("refresh", { refresh_token: "previous" }),
+      await post("exchange", exchange),
+    ]) {
+      assert.equal(res.status, expected);
+      assert.deepEqual(await res.json(), { error: message });
+    }
+  }
+});
+
+test("a provider timeout or a reply that is not JSON is a provider error", async (t) => {
+  const exchange = await handoff(await start());
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    assert.equal(ms, 10000);
+    return AbortSignal.abort(new DOMException("private", "TimeoutError"));
+  });
+  for (const reply of [
+    (init) => init.signal.throwIfAborted(),
+    () => new Response("<html>private</html>"),
+    () => new Response("<html>private</html>", { status: 503 }),
+  ]) {
+    globalThis.fetch = async (_, init) => reply(init);
+    for (const res of [
+      await post("refresh", { refresh_token: "previous" }),
+      await post("exchange", exchange),
+    ]) {
+      assert.equal(res.status, 502);
+      assert.deepEqual(await res.json(), { error: "provider_error" });
+    }
   }
 });
 

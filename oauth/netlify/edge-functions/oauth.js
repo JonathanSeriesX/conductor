@@ -142,10 +142,22 @@ async function finish(params, session, secret) {
   const state = params.get("state");
   const challenge =
     proof.test(state) && (await open(secret, "state:" + state, session));
-  if (!challenge) return failure(400, "invalid_state");
-  if (params.has("error")) return redirect(app + "?error=access_denied");
+  if (!challenge) {
+    // Keep the cookie: it may belong to a newer sign-in still in progress.
+    return new Response(null, {
+      status: 302,
+      headers: { ...headers, Location: app + "?error=invalid_state" },
+    });
+  }
+  // The Mac treats access_denied as a cancel and shows any other error.
+  if (params.has("error")) {
+    const denied = params.get("error") === "access_denied";
+    return redirect(
+      app + "?error=" + (denied ? "access_denied" : "provider_error"),
+    );
+  }
   const code = params.get("code");
-  if (!code || code.length > 4096) return failure(400, "invalid_code");
+  if (!code || code.length > 4096) return redirect(app + "?error=invalid_code");
   // Atlassian consumes the authorization code once, at exchange time.
   const ticket = await seal(secret, "ticket:" + challenge, code, 60);
   return redirect(app + "?ticket=" + ticket);
