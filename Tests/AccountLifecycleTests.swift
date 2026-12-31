@@ -39,9 +39,13 @@ private final class AccountLifecycleStub: StubProtocol {
         take(route)?.answer(route, displayName: displayName)
     }
 
-    static func fail(_ route: Route) {
+    static func scheme(_ route: Route) -> String? {
+        fixture.withLock { $0.waiting[route]?.value.request.url?.scheme }
+    }
+
+    static func fail(_ route: Route, _ code: URLError.Code = .notConnectedToInternet) {
         if let waiting = take(route) {
-            waiting.client?.urlProtocol(waiting, didFailWithError: URLError(.notConnectedToInternet))
+            waiting.client?.urlProtocol(waiting, didFailWithError: URLError(code))
         }
     }
 
@@ -252,6 +256,50 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertTrue(session.state(old.id) === st)
         XCTAssertEqual(st.title, "Personal QA")
         XCTAssertEqual(st.colorName, palette)
+    }
+
+    /// The field stays editable while the site answers: the try over http goes to the site that was submitted.
+    func testTheTokenGoesOnlyToTheSubmittedSiteWhenTheFieldChangesMeanwhile() async throws {
+        let submitted = account("invalid")
+        let other = account("invalid")
+        let session = Session(accounts: [submitted])
+        let window = NSWindow(
+            contentViewController: NSHostingController(
+                rootView: LoginView(isSheet: true, updating: submitted).environment(session)))
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func fields(in view: NSView) -> [NSTextField] {
+            view.subviews.flatMap { ($0 as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? fields(in: $0) }
+        }
+        func type(_ text: String, secure: Bool) throws {
+            let field = try XCTUnwrap(
+                fields(in: try XCTUnwrap(window.contentView)).first { ($0 is NSSecureTextField) == secure })
+            window.makeFirstResponder(field)
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+        window.layoutIfNeeded()
+        await waitFor("no form") { window.contentView.map { fields(in: $0).count == 2 } == true }
+        try type(submitted.token, secure: true)
+        try type(submitted.site.host()!, secure: false)
+        let route = AccountLifecycleStub.Route(submitted, "myself")
+        let elsewhere = AccountLifecycleStub.Route(other, "myself")
+        AccountLifecycleStub.hold(route)
+        // Once: a second press before the button greys out would send a second request.
+        await waitFor("Update stayed off") { press("\r", 36, [], in: window) }
+        await waitFor("nothing was sent") { AccountLifecycleStub.isWaiting(route) }
+        XCTAssertEqual(AccountLifecycleStub.scheme(route), "https")
+
+        try type(other.site.host()!, secure: false)
+        AccountLifecycleStub.fail(route, .secureConnectionFailed)
+        AccountLifecycleStub.hold(route)
+        await waitFor("no try over http") {
+            AccountLifecycleStub.isWaiting(route) || AccountLifecycleStub.saw(elsewhere)
+        }
+        XCTAssertFalse(AccountLifecycleStub.saw(elsewhere), "the token went to a site nobody submitted")
+        XCTAssertEqual(AccountLifecycleStub.scheme(route), "http")
+        AccountLifecycleStub.release(route)
     }
 
     func testLateRestoreCannotReplaceProfileOrCatalogAfterUpdatingCredentials() async throws {

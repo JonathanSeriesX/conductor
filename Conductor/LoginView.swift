@@ -304,7 +304,8 @@ struct LoginView: View {
     }
 
     private func submit() {
-        guard let url = Account.normalizeSite(site) else { return }
+        let typed = site  // the field stays editable while the request is out
+        guard let url = Account.normalizeSite(typed) else { return }
         error = nil
         busy = true
         work = Task {
@@ -320,7 +321,7 @@ struct LoginView: View {
                     let me: JiraUser
                     do { me = try await JiraClient(account: account).myself() } catch {
                         // https is tried first; a site typed without a scheme that speaks no TLS gets one try over http.
-                        guard let http = Account.plainHTTPSite(site, after: error) else { throw error }
+                        guard let http = Account.plainHTTPSite(typed, after: error) else { throw error }
                         url = http
                         account = Account(site: url, email: account.email, token: token)
                         me = try await JiraClient(account: account).myself()
