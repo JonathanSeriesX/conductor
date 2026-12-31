@@ -767,6 +767,10 @@ struct SidebarView: View {
         filters = next
     }
 
+    // Keep icons inside the system's single-line row. Scaling alone changes only the drawing. If AppKit
+    // remeasures a taller row as it comes back onscreen, it drops that row's slide animation (CON-472).
+    private var iconHeight: CGFloat { rowSize == .small ? 16 : 18 }
+
     /// A sidebar label whose icon carries the account colour; unified entries take the accent. Every icon goes grey
     /// with the window, as the system's own do. The colour is set here for every icon: one left to the system's
     /// sidebar tint went missing for a few frames while a reopened window became key.
@@ -774,7 +778,9 @@ struct SidebarView: View {
         Label {
             Text(title).lineLimit(rowSize == .large ? nil : 1)
         } icon: {
-            SidebarIcon(symbol: symbol, color: color ?? .accentColor).scaleEffect(iconScale)
+            SidebarIcon(symbol: symbol, color: color ?? .accentColor)
+                .scaleEffect(iconScale)
+                .frame(maxHeight: iconHeight)
         }
     }
 
@@ -806,6 +812,7 @@ struct SidebarView: View {
                 .environment(\.jira, st)
                 .frame(width: 18, height: 18)
                 .clipShape(.rect(cornerRadius: 4))
+                .frame(maxHeight: iconHeight)
         }
         .tag(row).id(row)
         .contextMenu {

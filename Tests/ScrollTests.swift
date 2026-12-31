@@ -91,7 +91,7 @@ final class ScrollTests: XCTestCase {
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        for size in [SidebarRowSize.medium, .large] {
+        for size in [SidebarRowSize.small, .medium, .large] {
             let host = NSHostingView(
                 rootView: Sidebar(filters: filters).environment(session).environment(\.sidebarRowSize, size))
             window.contentView = host
@@ -103,6 +103,9 @@ final class ScrollTests: XCTestCase {
             let long = table.rect(ofRow: row).height
             let short = table.rect(ofRow: row - 1).height
             XCTAssertEqual(long > short, size == .large)
+            // The short project and All Projects must match AppKit's offscreen estimate (CON-472).
+            XCTAssertEqual(short, table.rowHeight)
+            XCTAssertEqual(table.rect(ofRow: row + 1).height, table.rowHeight)
         }
     }
 
