@@ -1924,13 +1924,8 @@ private struct IssuePage: View, @MainActor Equatable {
                         Button("Save As…", systemImage: "square.and.arrow.down") { saveAs(a) }
                         Divider()
                         Button("Delete", systemImage: "trash", role: .destructive) {
-                            // The bytes first, so the Bin can upload them again.
-                            remove(\.fields.attachment, a.id, ordered: false) { c in
-                                let data = try await c.data(for: a.content)
-                                try await c.deleteAttachment(id: a.id)
-                                await Bin.shared.put(
-                                    .attachment(filename: a.filename, file: Bin.store(data, a.filename)),
-                                    account: c.account, key: key)
+                            remove(\.fields.attachment, a.id, ordered: false) {
+                                try await Bin.shared.delete(a, of: key, client: $0)
                             }
                         }
                     }
@@ -3023,7 +3018,7 @@ private struct IssuePage: View, @MainActor Equatable {
         if c.id == ui.replyingTo { cancelReply() }  // its thread may go with it
         remove(\.thread, c.id) {
             try await $0.deleteComment(key, id: c.id)
-            await Bin.shared.put(.comment(c.body), account: $0.account, key: key)
+            await Bin.shared.put(.comment(c.body, parent: c.parentId), account: $0.account, key: key)
         }
     }
 

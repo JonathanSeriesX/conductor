@@ -3,7 +3,8 @@ import SwiftUI
 /// What a deletion, or a change that is hard to take back, leaves behind: enough to put it back from the Bin.
 struct BinItem: Codable, Identifiable {
     enum Kind: Codable {
-        case comment(ADFNode)
+        /// `parent`: the comment it replied to; missing from what was saved before replies kept it.
+        case comment(ADFNode, parent: String?)
         /// The bytes are in the Bin's folder under `file`.
         case attachment(filename: String, file: String)
         case link(type: String, from: String, to: String)
@@ -35,7 +36,7 @@ struct BinItem: Codable, Identifiable {
 
     var detail: String {
         switch kind {
-        case .comment(let body): body.plainText
+        case .comment(let body, _): body.plainText
         case .attachment(let name, _): name
         case .link(let type, _, _): type
         case .worklog(let seconds, _, _): Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes]))
@@ -118,12 +119,18 @@ final class Bin {
     nonisolated private static let file = dir.appending(path: "items.json")
     private let directory: URL
 
-    /// Writes an attachment's bytes beside the list and names the file for `.attachment`.
-    nonisolated static func store(_ data: Data, _ name: String) -> String {
-        let file = UUID().uuidString + "-" + name.replacingOccurrences(of: "/", with: "_")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? data.write(to: dir.appending(path: file))
-        return file
+    /// Deletes a file from Jira once its bytes are beside the list: with no room for them there, it stays in Jira.
+    nonisolated func delete(_ a: Attachment, of key: String, client: JiraClient) async throws {
+        let data = try await client.data(for: a.content)
+        let file = UUID().uuidString  // without the file's name, which can be as long as the disk allows
+        let copy = directory.appending(path: file)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: copy, options: .atomic)
+        do { try await client.deleteAttachment(id: a.id) } catch {
+            try? FileManager.default.removeItem(at: copy)
+            throw error
+        }
+        await put(.attachment(filename: a.filename, file: file), account: client.account, key: key)
     }
 
     /// A deletion can finish after sign-out, even after the same account has been added again.
@@ -193,7 +200,12 @@ final class Bin {
         }
         let c = st.client
         switch item.kind {
-        case .comment(let body): try await c.addComment(item.key, body: body)
+        case .comment(let body, let parent):
+            do { try await c.addComment(item.key, body: body, parentId: parent) } catch {
+                // Jira's 400 once the parent and its last reply are gone: the text goes back on its own.
+                guard parent != nil, (error as? JiraError)?.status == 400 else { throw error }
+                try await c.addComment(item.key, body: body)
+            }
         case .attachment(let name, let file):
             try await c.uploadAttachment(
                 item.key, data: try Data(contentsOf: directory.appending(path: file)), filename: name)

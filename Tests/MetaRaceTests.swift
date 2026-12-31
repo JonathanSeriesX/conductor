@@ -665,6 +665,28 @@ final class BinStub: StubProtocol {
     }
 }
 
+/// A site that keeps what it is asked and refuses the requests that carry what the test says.
+private final class BinnedStub: StubProtocol {
+    static let asked = Mutex<[String]>([])
+    static let refuses = Mutex<String?>(nil)
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "binned.atlassian.net" }
+    override func startLoading() {
+        let line = "\(request.httpMethod ?? "") \(request.url?.lastPathComponent ?? "")"
+        let all = line + " " + String(decoding: sent, as: UTF8.self)
+        Self.asked.withLock { $0.append(all) }
+        let refused = Self.refuses.withLock { $0 }.map(all.contains) == true
+        answer(refused ? "{}" : line == "GET 7" ? "bytes" : "[]", status: refused ? 400 : 200)
+    }
+
+    /// What it was asked since the last call.
+    static func take() -> [String] {
+        asked.withLock { all in
+            defer { all = [] }
+            return all
+        }
+    }
+}
+
 final class BinRestoreTests: XCTestCase {
     override func setUp() { URLProtocol.registerClass(BinStub.self) }
     override func tearDown() { URLProtocol.unregisterClass(BinStub.self) }
@@ -681,7 +703,7 @@ final class BinRestoreTests: XCTestCase {
         let all = (1...3).map {
             BinItem(
                 id: UUID(), date: Date(timeIntervalSinceReferenceDate: Double($0)), accountID: state.id, key: "B-\($0)",
-                kind: .comment(.document(markdown: "\($0)")))
+                kind: .comment(.document(markdown: "\($0)"), parent: nil))
         }
         func onDisk() throws -> [String] {
             try JSONDecoder().decode([BinItem].self, from: Data(contentsOf: file)).map(\.key)
@@ -713,6 +735,107 @@ final class BinRestoreTests: XCTestCase {
             XCTAssertEqual(bin.shown.map(\.key), left, label)
             for _ in 0..<200 where try onDisk() != left { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(try onDisk(), left, label)
+        }
+    }
+}
+
+extension BinRestoreTests {
+    /// An account at the site above and a folder for its Bin, not made yet.
+    @MainActor private func binned() -> (session: Session, state: AccountState, folder: URL) {
+        URLProtocol.registerClass(BinnedStub.self)
+        BinnedStub.asked.withLock { $0 = [] }
+        BinnedStub.refuses.withLock { $0 = nil }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock {
+            URLProtocol.unregisterClass(BinnedStub.self)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://binned.atlassian.net")!, email: "e", token: "t"))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BinnedStub.self]
+        state.client.mediaSession = URLSession(configuration: config)
+        let session = Session(accounts: [])
+        session.attach(state)
+        return (session, state, folder)
+    }
+
+    /// The Bin has a file's bytes before Jira drops it: with no room for them it stays in Jira (CON-484).
+    @MainActor func testAFileIsDeletedOnlyOnceTheBinHasItsBytes() async throws {
+        let (session, state, folder) = binned()
+        let bin = Bin(file: folder.appending(path: "items.json"))
+        let name = String(repeating: "n", count: 251) + ".txt"  // as long as Jira and the disk take
+        let file = Attachment(
+            id: "7", filename: name, mimeType: nil, size: 5, content: state.account.site.appending(path: "7"),
+            thumbnail: nil, created: .now, author: nil)
+        func delete() async -> Bool {
+            do { try await bin.delete(file, of: "QA-1", client: state.client) } catch { return false }
+            return true
+        }
+
+        try Data().write(to: folder)  // no folder can be made here, so nothing can be kept
+        let unkept = await delete()
+        XCTAssertFalse(unkept)
+        XCTAssertEqual(BinnedStub.take(), ["GET 7 "], "deleted with no copy of it")
+        XCTAssertTrue(bin.items.isEmpty)
+        try FileManager.default.removeItem(at: folder)
+
+        BinnedStub.refuses.withLock { $0 = "DELETE" }
+        let refused = await delete()
+        XCTAssertFalse(refused)
+        XCTAssertEqual(BinnedStub.take(), ["GET 7 ", "DELETE 7 "])
+        XCTAssertTrue(bin.items.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+
+        BinnedStub.refuses.withLock { $0 = nil }
+        let deleted = await delete()
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(BinnedStub.take(), ["GET 7 ", "DELETE 7 "])
+        try await bin.restore(try XCTUnwrap(bin.items.first), session: session).value
+        let upload = try XCTUnwrap(BinnedStub.take().first)
+        XCTAssertTrue(upload.hasPrefix("POST attachments") && upload.contains(name) && upload.contains("bytes"), upload)
+        XCTAssertTrue(bin.items.isEmpty)
+    }
+
+    /// A reply goes back under its parent, or on its own where that thread is gone. One saved before replies kept their
+    /// parent still opens (CON-484).
+    @MainActor func testAReplyGoesBackUnderItsParent() async throws {
+        let (session, state, folder) = binned()
+        /// A Bin of its own for each, with what the disk has.
+        func bin(_ saved: Data) throws -> Bin {
+            let file = folder.appending(path: "\(UUID())/items.json")
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try saved.write(to: file)
+            return Bin(file: file)
+        }
+        let saved = """
+            [{"id":"\(UUID())","date":5,"accountID":"\(state.id)","key":"QA-1","kind":{"comment":{"_0":
+            {"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Old"}]}]}}}}]
+            """
+        let old = try XCTUnwrap(bin(Data(saved.utf8)).items.first)
+        XCTAssertEqual(old.detail, "Old")
+        let reply = BinItem(
+            id: UUID(), date: .now, accountID: state.id, key: "QA-1",
+            kind: .comment(.document(markdown: "Reply"), parent: "9"))
+
+        /// The parent each comment sent to Jira names, and whether the item left the Bin.
+        func restore(_ item: BinItem, refusing: String? = nil) async throws -> (parents: [Bool], left: Bool) {
+            let bin = try bin(JSONEncoder().encode([item]))
+            BinnedStub.refuses.withLock { $0 = refusing }
+            try? await bin.restore(try XCTUnwrap(bin.items.first), session: session).value
+            let sent = BinnedStub.take()
+            XCTAssertTrue(sent.allSatisfy { $0.hasPrefix("POST comment") && $0.contains(item.detail) }, "\(sent)")
+            return (sent.map { $0.contains(#""parentId":"9""#) }, bin.items.isEmpty)
+        }
+        for (item, refusing, parents, left) in [
+            (old, nil, [false], true), (reply, nil, [true], true), (reply, "parentId", [true, false], true),
+            (reply, "POST", [true, false], false), (old, "POST", [false], false),
+        ] as [(BinItem, String?, [Bool], Bool)] {
+            let result = try await restore(item, refusing: refusing)
+            let label = "\(item.detail), refusing \(refusing ?? "nothing")"
+            XCTAssertEqual(result.parents, parents, label)
+            XCTAssertEqual(result.left, left, label)
         }
     }
 }
