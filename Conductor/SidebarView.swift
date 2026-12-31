@@ -410,6 +410,20 @@ struct SidebarView: View {
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
     @Binding var filters: ListFilters
     var focused: FocusState<Bool>.Binding
+    @Binding var showingDrafts: Bool
+    private enum Row: Hashable {
+        case list(ListFilters)
+        case drafts
+    }
+
+    init(
+        filters: Binding<ListFilters>, focused: FocusState<Bool>.Binding,
+        showingDrafts: Binding<Bool> = .constant(false)
+    ) {
+        _filters = filters
+        self.focused = focused
+        _showingDrafts = showingDrafts
+    }
     @State private var collapsed: Set<UUID> = []
     /// Each account's All Projects group, open or shut, kept across launches as Mail's sidebar keeps its folders.
     /// An account not toggled this launch reads its saved state; the dictionary is there so a toggle redraws.
@@ -454,7 +468,7 @@ struct SidebarView: View {
 
     var body: some View {
         let current = currentRow
-        let target = current ?? filters
+        let target: Row = showingDrafts ? .drafts : .list(current ?? filters)
         ScrollViewReader { proxy in
             sidebar(current)
                 .focused(focused)
@@ -471,7 +485,7 @@ struct SidebarView: View {
                 }
                 // Offscreen rows may not have supplied their tags yet. Reveal the row after the list updates,
                 // and again on keyboard entry if the user has scrolled away from it.
-                .onChange(of: current, initial: true) {
+                .onChange(of: target, initial: true) {
                     DispatchQueue.main.async { proxy.scrollTo(target) }
                 }
                 .onChange(of: focused.wrappedValue) {
@@ -481,21 +495,27 @@ struct SidebarView: View {
     }
 
     private func sidebar(_ current: ListFilters?) -> some View {
-        let selection = Binding<ListFilters?>(
-            get: { current ?? filters }, set: { if let f = $0 { filters = f } })
+        let selection = Binding<Row?>(
+            get: { showingDrafts ? .drafts : .list(current ?? filters) },
+            set: { row in
+                guard let row else { return }
+                if case .list(let next) = row { filters = next }
+                showingDrafts = row == .drafts
+            })
         let _ = LaunchProbe.tick("sidebar.body")
         return List(selection: selection) {
             // An unsaved query gets a temporary row. Moving focus alone never replaces the query.
-            if current == nil {
+            if current == nil && !showingDrafts {
                 tinted(
                     session.title(for: filters), symbol: "line.3.horizontal.decrease.circle",
                     color: filters.account.flatMap(session.state)?.color
                 )
-                .tag(filters).id(filters)
+                .tag(Row.list(filters)).id(Row.list(filters))
             }
-            if session.states.count > 1 {
+            if session.states.count > 1 || (session.states.isEmpty && Drafts.shared.count > 0) {
                 Section("All Accounts") {
                     ForEach(session.presets(account: nil)) { presetRow($0, color: nil) }
+                    draftsRow
                 }
             }
             ForEach(session.states) { st in
@@ -682,9 +702,9 @@ struct SidebarView: View {
         }
         // Double-click (or ↩) on a project row opens its board. Read here, not with a double-tap recogniser on the
         // row: that made every single click wait out the double-click interval before the list switched.
-        .contextMenu(forSelectionType: ListFilters.self) { _ in
+        .contextMenu(forSelectionType: Row.self) { _ in
         } primaryAction: { rows in
-            guard let f = rows.first, let id = f.account, let key = f.project else { return }
+            guard case .list(let f) = rows.first, let id = f.account, let key = f.project else { return }
             var bare = ListFilters()
             (bare.account, bare.project) = (id, key)
             if f == bare { openWindow(id: "board", value: BoardTarget(accountID: id, projectKey: key)) }
@@ -727,9 +747,18 @@ struct SidebarView: View {
         expandedAllProjects[id] ?? UserDefaults.conductor.bool(forKey: "allProjectsExpanded.\(id)")
     }
 
+    @ViewBuilder private var draftsRow: some View {
+        let count = Drafts.shared.count
+        if count > 0 {
+            tinted(String(localized: "Drafts"), symbol: "doc.text", color: nil)
+                .badge(count).tag(Row.drafts).id(Row.drafts)
+        }
+    }
+
     @ViewBuilder
     private func accountContent(_ st: AccountState) -> some View {
         ForEach(session.presets(account: st)) { presetRow($0, color: st.color) }
+        if session.states.count == 1 { draftsRow }
         let starred = stars(st)
         ForEach(st.projects.filter { starred.contains($0.key) }) { projectRow($0, st) }
         DisclosureGroup(
@@ -752,7 +781,7 @@ struct SidebarView: View {
 
     private func presetRow(_ p: Preset, color: Color?) -> some View {
         tinted(p.name, symbol: p.symbol, color: color)
-            .tag(p.filters).id(p.filters)
+            .tag(Row.list(p.filters)).id(Row.list(p.filters))
             .contextMenu {
                 if p.custom {
                     Button("Edit Filter…", systemImage: "pencil") { editingPreset = p }
@@ -827,7 +856,7 @@ struct SidebarView: View {
                 .clipShape(.rect(cornerRadius: 4))
                 .frame(maxHeight: iconHeight)
         }
-        .tag(row).id(row)
+        .tag(Row.list(row)).id(Row.list(row))
         .contextMenu {
             if !st.account.isServer {
                 let starred = st.starred.contains(p.key)
@@ -857,6 +886,7 @@ struct SidebarView: View {
                 NSWorkspace.shared.open(st.client.boardURL(project: p.key))
             }
             Button("New Issue in \(p.name)…", systemImage: "plus") {
+                showingDrafts = false
                 filters = row
                 session.createIssueRequested = true
             }

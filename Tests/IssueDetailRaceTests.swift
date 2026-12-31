@@ -313,6 +313,132 @@ extension IssueDetailRaceTests {
         }
     }
 
+    @MainActor func testDraftFolderPutsEachKindBeforeProjectAndAccountBelowTheTitle() throws {
+        let session = Session(accounts: [])
+        let state = AccountState(
+            account: Account(site: URL(string: "https://drafts.invalid")!, email: "qa@example.invalid", token: ""))
+        state.colorName = "blue"
+        state.projects = [Project(id: "1", key: "QA", name: "QA Scratch", projectTypeKey: nil, avatarUrls: nil)]
+        session.attach(state)
+        let drafts = Drafts.shared
+        let target = IssueTarget(accountID: state.id, key: "QA-14")
+        defer { drafts.forget(account: state.id) }
+        let task = CreateDraft(
+            request: CreateRequest(accountID: state.id, projectKey: "QA"),
+            type: IssueType(id: "1", name: "Task", iconUrl: nil, subtask: false), summary: "Check import dates")
+        drafts.set(task)
+        drafts.update(target) {
+            $0.comment = "Top level"
+            $0.setReply("142", .init(text: "Under the parent", mentions: [:]))
+        }
+        let rows = drafts.entries(in: session)
+        let expected: [(DraftID, String, String)] = [
+            (.create(task.id), task.summary, "Task"),
+            (.message(target, root: nil), target.key, String(localized: "Draft comment")),
+            (.message(target, root: "142"), target.key, String(localized: "Draft reply")),
+        ]
+        for (id, title, kind) in expected {
+            let row = try XCTUnwrap(rows.first { $0.id == id })
+            XCTAssertEqual(row.title, title)
+            XCTAssertEqual(row.context, "\(kind)  ·  QA Scratch  ·  \(state.title)")
+            XCTAssertTrue(row.matches(kind))
+        }
+    }
+
+    @MainActor func testDraftFolderUnifiesCreatesAndIndividualMessagesWithoutCountingEmptyForms() throws {
+        let session = Session(accounts: [])
+        let drafts = Drafts.shared
+        let first = IssueTarget(accountID: UUID(), key: "QA-1")
+        let second = IssueTarget(accountID: UUID(), key: first.key)
+        let before = drafts.count
+        defer {
+            drafts.forget(account: first.accountID)
+            drafts.forget(account: second.accountID)
+        }
+        var task = CreateDraft(request: CreateRequest(accountID: first.accountID), summary: " \n")
+        drafts.set(task)
+        drafts.update(first) {
+            $0.description = "Unsaved edit"
+            $0.comment = "   "
+        }
+        XCTAssertEqual(drafts.count, before)
+        task.text = "Description only"
+        drafts.set(task)
+        drafts.update(first) {
+            $0.comment = "First"
+            $0.setReply("a", .init(text: "Answer", mentions: [:]))
+            $0.setReply("b", .init(text: "Another", mentions: [:]))
+        }
+        drafts.update(second) { $0.comment = "Second" }
+        let rows = drafts.entries(in: session)
+        XCTAssertEqual(drafts.count, before + 5)
+        XCTAssertEqual(Set(rows.map(\.id)).count, drafts.count)
+        XCTAssertTrue(rows.first(where: { $0.id == .create(task.id) })?.matches("DESCRIPTION") == true)
+        XCTAssertEqual(rows.first(where: { $0.id == .message(second, root: nil) })?.text, "Second")
+        drafts.discardMessage(first, root: "a")
+        XCTAssertFalse(drafts.contains(.message(first, root: "a")))
+        XCTAssertTrue(drafts.contains(.message(first, root: "b")))
+        drafts.forget(account: first.accountID)
+        XCTAssertEqual(drafts.count, before + 1)
+        drafts.discardMessage(second, root: nil)
+        XCTAssertEqual(drafts.count, before)
+    }
+
+    @MainActor func testDraftMarksCountEditorsByAccountAndParent() {
+        let drafts = Drafts.shared
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        let other = IssueTarget(accountID: UUID(), key: target.key)
+        defer { drafts.forget(account: target.accountID) }
+        drafts.update(target) {
+            $0.comment = " \n"
+            $0.description = "An edit"
+            $0.setReply("1", .init(text: "\t", mentions: [:]))
+        }
+        XCTAssertNil(drafts.marks[target])
+        drafts.update(target) {
+            $0.comment = "A comment"
+            $0.setReply("1", .init(text: "First", mentions: [:]))
+            $0.setReply("2", .init(text: "Second", mentions: [:]))
+        }
+        XCTAssertEqual(drafts.marks[target]?.count, 3)
+        XCTAssertNil(drafts.marks[other])
+        drafts.update(target) { $0.setReply("2", nil) }
+        drafts.send(target, text: "A comment", mentions: [:])
+        drafts.sent(target, ok: true)
+        XCTAssertEqual(drafts.marks[target], .init(comment: false, replies: ["1"]))
+        drafts.sendReply(target, root: "1", message: .init(text: "First", mentions: [:]))
+        drafts.sentReply(target, ok: false)
+        XCTAssertEqual(drafts.marks[target]?.count, 1)
+        drafts.sendReply(target, root: "1", message: .init(text: "First", mentions: [:]))
+        drafts.sentReply(target, ok: true)
+        XCTAssertNil(drafts.marks[target])
+        XCTAssertEqual(drafts[target].description, "An edit")
+    }
+
+    func testOnlyACompleteThreadCanOfferToRecoverAReplyWithoutItsParent() {
+        var draft = IssueDraft(comment: "Notes", commentMentions: ["Ann": "1"])
+        draft.setReply("9", .init(text: "For @Bob", mentions: ["Bob": "2"]))
+        XCTAssertEqual(draft.mark?.missingParents(in: CommentPage(comments: [], total: 1)), [])
+        XCTAssertEqual(draft.mark?.missingParents(in: CommentPage(comments: [], total: 0)), ["9"])
+        draft.moveToComment("9")
+        XCTAssertEqual(draft.comment, "Notes\n\nFor @Bob")
+        XCTAssertEqual(draft.commentMentions, ["Ann": "1", "Bob": "2"])
+        XCTAssertEqual(draft.mark, .init(comment: true, replies: []))
+    }
+
+    func testInterruptedReplyKeepsTheParentAndNewerText() throws {
+        var draft = IssueDraft()
+        draft.pendingReply = .init(root: "9", message: .init(text: "First @Ann", mentions: ["Ann": "1"]))
+        draft.setReply("9", .init(text: "Next @Bob", mentions: ["Bob": "2"]))
+        draft.setReply("10", .init(text: "Unrelated", mentions: [:]))
+        var restored = try JSONDecoder().decode(IssueDraft.self, from: JSONEncoder().encode(draft))
+        restored.finishReply(ok: false)
+        XCTAssertEqual(restored.replies?["9"]?.text, "First @Ann\n\nNext @Bob")
+        XCTAssertEqual(restored.replies?["9"]?.mentions, ["Ann": "1", "Bob": "2"])
+        XCTAssertEqual(restored.replies?["10"]?.text, "Unrelated")
+        XCTAssertNil(restored.pendingReply)
+    }
+
     func testInterruptedSendKeepsBothDraftsAndTheirMentions() throws {
         var draft = IssueDraft(comment: "Next @Bob", commentMentions: ["Bob": "2"])
         draft.pendingComment = .init(text: "First @Ann", mentions: ["Ann": "1"])

@@ -445,8 +445,33 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(editors(w).map(\.string), ["Unsaved", ""])
     }
 
-    /// Text the last quit left behind (CON-354), in every editor at once: each part shows its own, and none takes the
-    /// keyboard (CON-353).
+    func testReplyPreviewsResumeTheRightParentAndEscapeKeepsTheDraft() async throws {
+        Drafts.shared.update(target) {
+            $0.setReply("9", .init(text: "@Ann One", mentions: ["Ann": "1"]))
+            $0.setReply("10", .init(text: "Two", mentions: [:]))
+        }
+        let w = try await open(twoThreads: true)
+        let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
+        let previews = thread.previews.values.sorted { $0.view.frame.minY < $1.view.frame.minY }
+        XCTAssertEqual(previews.count, 2)
+        let first = try XCTUnwrap(previews.first)
+        XCTAssertGreaterThan(first.view.frame.height, 0)
+        XCTAssertLessThan(first.view.frame.maxY, try XCTUnwrap(previews.last).view.frame.minY)
+        try XCTUnwrap(previews.first { $0.rootView.text == "@Ann One" }).rootView.resume()
+        try await Task.sleep(for: .milliseconds(400))
+        let editor = try XCTUnwrap(inlineEditor(w))
+        XCTAssertTrue(w.firstResponder === editor)
+        XCTAssertEqual(editor.string, "@Ann One")
+        XCTAssertEqual(thread.previews.values.map(\.rootView.text), ["Two"])
+        editor.insertText("!", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        XCTAssertTrue(try press("\u{1b}", 53, [], in: w))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(inlineEditor(w))
+        XCTAssertEqual(thread.previews.count, 2)
+        XCTAssertEqual(Drafts.shared[target].replies?["9"], .init(text: "@Ann One!", mentions: ["Ann": "1"]))
+    }
+
+    /// An unsent comment opens as a preview. None of the restored edits takes the keyboard until requested.
     func testTextTheLastQuitLeftIsInItsEditors() async throws {
         Drafts.shared.update(target) {
             ($0.summary, $0.description, $0.comment) = ("A title left", "A description left", "A comment left")
@@ -454,11 +479,15 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
         }
         let w = try await open()
         let texts = editors(w).map(\.string)
-        for left in ["A description left", "A comment left", "An edit left"] {
+        for left in ["A description left", "An edit left"] {
             XCTAssertTrue(texts.contains(left), "\(left) is not on the page: \(texts)")
         }
         XCTAssertEqual(views(w.contentView, NSTextField.self).filter(\.isEditable).map(\.stringValue), ["A title left"])
         XCTAssertFalse(w.firstResponder is NSTextView)
+        XCTAssertFalse(texts.contains("A comment left"))
+        try XCTUnwrap((w.delegate as? IssueWindowController)?.page.actions).perform(.comment)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual((w.firstResponder as? NSTextView)?.string, "A comment left")
     }
 
     /// Text Jira refuses comes back to the page that is still up, into the part that sent it.
@@ -490,7 +519,7 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
 
     // MARK: Every field
 
-    private func page(_ store: IssueDetailStore, embedded: Bool = false) -> NSWindow {
+    private func page(_ store: IssueDetailStore, embedded: Bool = false, list: IssueListStore? = nil) -> NSWindow {
         let size = embedded ? CGSize(width: 610, height: 900) : CGSize(width: 980, height: 1500)
         let w = NSWindow(
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered,
@@ -500,8 +529,115 @@ private final class PartsStub: URLProtocol, @unchecked Sendable {
             rootView: IssueDetailView(
                 target: target, writes: state.writes, open: { _ in }, embedded: embedded, store: store
             )
-            .environment(session).environment(\.jira, state).frame(width: size.width, height: size.height))
+            .environment(session).environment(list).environment(\.jira, state).frame(
+                width: size.width, height: size.height))
         return w
+    }
+
+    func testDraftFolderTargetsOneEditorAtATimeOnTheSameIssue() async throws {
+        var issue = try issueWithSubtasks()
+        let comments = (1...24).map { number in
+            Comment(
+                id: "\(number)", author: nil, body: .document(markdown: "Parent \(number)"),
+                created: Date(timeIntervalSince1970: Double(number)), updated: .now, parentId: nil)
+        }
+        issue.fields.comment = CommentPage(comments: comments, total: comments.count)
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        Drafts.shared.update(target) {
+            $0.comment = "Top level"
+            $0.setReply("1", .init(text: "First thread", mentions: [:]))
+            $0.setReply("23", .init(text: "Another thread", mentions: [:]))
+        }
+        let w = page(store, embedded: true)
+        defer { w.close() }
+        w.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        for (root, text) in [("1" as String?, "First thread"), ("23", "Another thread"), (nil, "Top level")] {
+            store.draftJump = .message(target, root: root)
+            try await Task.sleep(for: .milliseconds(650))
+            let editor = try XCTUnwrap(w.firstResponder as? NSTextView)
+            XCTAssertEqual(editor.string, text)
+            XCTAssertEqual(inlineEditor(w) != nil, root != nil)
+            XCTAssertFalse(editor.visibleRect.isEmpty)
+            XCTAssertNil(store.draftJump)
+        }
+        XCTAssertEqual(Drafts.shared.marks[target]?.count, 3)
+        XCTAssertTrue(PartsStub.writes.withLock { $0.isEmpty })
+    }
+
+    func testDraftRecoveryWaitsForFreshCommentsAndRespectsArchives() throws {
+        var issue = try issueWithSubtasks()
+        let store = IssueDetailStore(fromDrafts: true)
+        store.issue = issue
+        func problem() -> DraftProblem? { DraftProblem.check(store, root: "99", signedIn: true) }
+        XCTAssertNil(problem())
+        store.shown += 1
+        XCTAssertEqual(problem(), .missingParent)
+        issue.fields.comment = CommentPage(comments: [], total: 1)
+        store.issue = issue
+        XCTAssertEqual(problem(), .unavailable)
+        issue.fields.softArchived = .init(isArchived: true)
+        store.issue = issue
+        XCTAssertEqual(problem(), .archived)
+        XCTAssertEqual(DraftProblem.check(store, root: nil, signedIn: false), .unavailable)
+        store.gone = true
+        XCTAssertEqual(problem(), .unavailable)
+        XCTAssertTrue(state.client.detailFields.contains("softArchived"))
+    }
+
+    func testDraftFolderKeepsTheTextOnOfflineAndMissingIssues() async throws {
+        URLProtocol.registerClass(GoneStub.self)
+        defer { URLProtocol.unregisterClass(GoneStub.self) }
+        let missing = AccountState(
+            account: Account(site: URL(string: "https://gone.atlassian.net")!, email: "e", token: "t"))
+        for account in [state!, missing] {
+            let item = IssueTarget(accountID: account.id, key: "QA-1")
+            defer { Drafts.shared.update(item) { $0 = IssueDraft() } }
+            Drafts.shared.update(item) { $0.comment = "Keep this" }
+            let store = IssueDetailStore(fromDrafts: true)
+            await store.load(account, key: item.key)
+            XCTAssertEqual(store.gone, account === missing)
+            XCTAssertEqual(DraftProblem.check(store, root: nil, signedIn: true), .unavailable)
+            XCTAssertNil(store.error)
+            XCTAssertEqual(Drafts.shared[item].comment, "Keep this")
+        }
+    }
+
+    func testPencilOpensFoldedCommentsAndFocusesOnlyASingleDraft() async throws {
+        let list = IssueListStore()
+        var issue = try issueWithSubtasks()
+        let comment = Comment(
+            id: "9", author: nil, body: .document(markdown: "Hello"), created: .now, updated: .now, parentId: nil)
+        issue.fields.comment = CommentPage(comments: [comment], total: 1)
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        let fold = "\(target.key)|comments"
+        let previous = Folds.load(state.id)
+        defer { Folds.save(previous, for: state.id) }
+        Folds.save([fold], for: state.id)
+        Drafts.shared.update(target) {
+            $0.comment = "Top level"
+            $0.setReply("9", .init(text: "Under Hello", mentions: [:]))
+        }
+        let w = page(store, embedded: true, list: list)
+        defer { w.close() }
+        w.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        list.draftRequest = target
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertNil(list.draftRequest)
+        XCTAssertFalse(Folds.load(state.id).contains(fold))
+        XCTAssertNil(inlineEditor(w))
+        XCTAssertFalse(w.firstResponder is NSTextView)
+        Drafts.shared.update(target) { $0.comment = "" }
+        list.draftRequest = target
+        try await Task.sleep(for: .milliseconds(500))
+        let reply = try XCTUnwrap(inlineEditor(w))
+        XCTAssertEqual(reply.string, "Under Hello")
+        XCTAssertTrue(w.firstResponder === reply)
     }
 
     func testAnEmptyPreviewKeepsTheThreadReadyForTheNextIssue() async throws {

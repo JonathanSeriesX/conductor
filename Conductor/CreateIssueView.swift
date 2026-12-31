@@ -7,7 +7,7 @@ struct ProjectChoice: Hashable {
 
 /// What a New Issue window opens with: the list's project, or an issue's project and key for a subtask or a clone.
 struct CreateRequest: Hashable, Codable {
-    /// Every New Issue is a window of its own; File > Drafts brings a closed one back under the same id.
+    /// Every New Issue is a window of its own; Go > Drafts brings a closed one back under the same id.
     var id = UUID()
     var accountID: UUID?
     var projectKey: String?
@@ -255,7 +255,7 @@ struct CreateIssueView: View {
         _m = State(initialValue: CreateIssueModel(request: request, session: session))
     }
 
-    private var hasDraft: Bool { !m.summary.isEmpty || !m.text.isEmpty }
+    private var hasDraft: Bool { hasText(m.summary) || hasText(m.text) }
     /// The form as the drafts store keeps it; written on every change, read back when the window opens.
     private var draft: CreateDraft {
         CreateDraft(
@@ -471,8 +471,8 @@ struct CreateIssueView: View {
             }
 
             HStack {
-                // Closing the window keeps the draft (File > Drafts), as Mail keeps an unsent message; this is the
-                // one way to be rid of it, and it asks nothing: the button says what it does.
+                // Closing the window keeps the draft (Go > Drafts), as Mail keeps an unsent message; the trash button
+                // discards it.
                 Button("Delete Draft", systemImage: "trash", role: .destructive) {
                     Drafts.shared.removeCreate(request.id)
                     dismiss()
@@ -524,9 +524,18 @@ struct CreateIssueView: View {
             }
         )
         .focusSoon($summaryFocused)
+        .onReceive(Drafts.shared.completed) { id in
+            if id == .create(request.id) { dismiss() }
+        }
         .onChange(of: draft) { _, d in
             guard m.state?.account.cacheAccess.isRemoved != true else { return }
-            if hasDraft { Drafts.shared.set(d) } else { Drafts.shared.removeCreate(request.id) }
+            if hasDraft {
+                var saved = d
+                saved.updated = .now
+                Drafts.shared.set(saved)
+            } else {
+                Drafts.shared.removeCreate(request.id)
+            }
         }
         .task {
             // The project and the draft are in place from `init`.

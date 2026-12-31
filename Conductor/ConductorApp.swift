@@ -283,6 +283,9 @@ struct RootView: View {
     @State private var listStore = openingStore()
     /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
     @State private var selection = openingSelection()
+    @State private var showingDrafts = false
+    @State private var draftSelection: DraftID?
+    @State private var draftSearch = ""
     private var previewed: IssueTarget? { selection.count == 1 ? selection.first : nil }
     /// Each list's selection as the window left it, by the list (see `list`): back on a list, the window is as it
     /// was there (see `Returning`).
@@ -299,7 +302,9 @@ struct RootView: View {
     @State private var splitScale: CGFloat = 1
     @State private var compactSearchWidth: CGFloat?
     private var toolbarBackground: Visibility {
-        guard #available(macOS 26, *), previewed != nil, compactSearchWidth != nil else { return .automatic }
+        guard #available(macOS 26, *), !showingDrafts, previewed != nil, compactSearchWidth != nil else {
+            return .automatic
+        }
         return .hidden
     }
     @State private var restored = false
@@ -310,7 +315,7 @@ struct RootView: View {
     @State private var previewedOnce = false
 
     private var currentProject: (Project, AccountState)? {
-        guard let id = filters.account, let st = session.state(id), let key = filters.project,
+        guard !showingDrafts, let id = filters.account, let st = session.state(id), let key = filters.project,
             let p = st.projects.first(where: { $0.key == key })
         else { return nil }
         return (p, st)
@@ -326,16 +331,19 @@ struct RootView: View {
                 }
             } else if !session.needsSignIn {
                 let factor = min(AppZoom.scale(zoom), splitScale)
-                let minimum = AppZoom.listWidth(title: listTitleWidth, scale: factor)
+                let minimum = AppZoom.listWidth(title: showingDrafts ? 0 : listTitleWidth, scale: factor)
                 NavigationSplitView {
-                    SidebarView(filters: $filters, focused: $sidebarFocused)
+                    SidebarView(filters: $filters, focused: $sidebarFocused, showingDrafts: $showingDrafts)
                         .safeAreaPadding(.top, AppZoom.toolbarExtra(factor) / factor)
                         .interfaceZoom(factor)
                         .navigationSplitViewColumnWidth(min: 200 * factor, ideal: 240 * factor)
                 } content: {
                     IssueListView(
                         filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore,
-                        sidebarFocused: $sidebarFocused, compactSearchWidth: previewed == nil ? nil : compactSearchWidth
+                        sidebarFocused: $sidebarFocused,
+                        compactSearchWidth: showingDrafts || previewed == nil ? nil : compactSearchWidth,
+                        folder: showingDrafts
+                            ? DraftList(selection: $draftSelection, search: $draftSearch, showing: $showingDrafts) : nil
                     )
                     .id(ObjectIdentifier(listStore))
                     .interfaceZoom(factor)
@@ -348,7 +356,11 @@ struct RootView: View {
                     .background(ZoomDividers(scale: factor, minimum: minimum))
                     .navigationSplitViewColumnWidth(min: minimum, ideal: max(minimum, 460 * factor))
                 } detail: {
-                    if let sel = previewed {
+                    if showingDrafts {
+                        SettledMinimum {
+                            DraftDetail(selection: $draftSelection).interfaceZoom(factor)
+                        }
+                    } else if let sel = previewed {
                         // Nil-safe: SwiftUI reads the binding once more after Escape emptied the selection.
                         SettledMinimum {
                             IssueWindow(
@@ -395,7 +407,7 @@ struct RootView: View {
                 // AppKit fades the whole preview when its automatic toolbar backdrop
                 // retreats after search. The preview already draws its own ToolbarBand.
                 .toolbarBackgroundVisibility(toolbarBackground, for: .windowToolbar)
-                .focusedSceneValue(\.refreshCommand, .list(listStore, preview: previewed != nil))
+                .focusedSceneValue(\.refreshCommand, showingDrafts ? nil : .list(listStore, preview: previewed != nil))
                 .background { if factor > 1 { ZoomResolution(scale: factor) } }
                 // Scale all three columns together while leaving the preview at least 380 points
                 // beside the 200-point sidebar and the 420-point list.
@@ -406,12 +418,13 @@ struct RootView: View {
                 }
                 .background(
                     IssueKeyMonitor { e, issue in
-                        if let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {
+                        if !showingDrafts, let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {
                             return keyWhileTravelling(e, on, at: t)
                         }
                         // A held arrow just let go: the page's actions are a pass behind the selection, another issue's
                         // or none yet. The key comes again until they are the selected issue's, a second at most.
-                        if Shortcuts.waits(e, shown: issue?.target, selected: previewed) {
+                        let selected = showingDrafts ? draftSelection?.target : previewed
+                        if Shortcuts.waits(e, shown: issue?.target, selected: selected) {
                             if ProcessInfo.processInfo.systemUptime - e.timestamp < 1 {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
                                     NSApp.postEvent(e, atStart: true)
@@ -419,11 +432,23 @@ struct RootView: View {
                             }
                             return nil
                         }
+                        let issue = issue?.target == selected ? issue : nil
                         return escape(e, issue: issue).flatMap {
                             Shortcuts.handle($0, issue: issue, session: session, openWindow: openWindow)
                         }
                     }
                 )
+                .onChange(of: session.draftsRequested, initial: true) { _, on in
+                    guard on else { return }
+                    session.draftsRequested = false
+                    showingDrafts = Drafts.shared.count > 0
+                }
+                .onChange(of: showingDrafts) {
+                    Composer.handOverTyping()
+                    listStore.draftRequest = nil
+                    draftSelection = nil
+                    draftSearch = ""
+                }
                 .onChange(of: session.createIssueRequested) { _, on in
                     guard on else { return }
                     session.createIssueRequested = false
@@ -509,6 +534,7 @@ struct RootView: View {
         }
         .onChange(of: session.navigationRequest) { _, req in
             if let req {
+                showingDrafts = false
                 filters = req
                 session.navigationRequest = nil
             }
@@ -571,6 +597,19 @@ struct RootView: View {
         if issueActions?.isEditing == true { return e }
         // A popover closes before the preview does.
         if NSApp.keyWindow !== e.window || e.window?.showsPopover == true { return e }
+        if showingDrafts {
+            if let window = e.window, window.firstResponder is NSTextView {
+                return window.escapeEditor { draftSearch = "" } ? nil : e
+            }
+            if !draftSearch.isEmpty {
+                draftSearch = ""
+            } else if draftSelection != nil, Drafts.shared.count > 0 {
+                draftSelection = nil
+            } else {
+                showingDrafts = false
+            }
+            return nil
+        }
         if let window = e.window, window.firstResponder is NSTextView {
             return window.escapeEditor { filters.text = "" } ? nil : e
         }

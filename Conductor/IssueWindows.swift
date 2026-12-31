@@ -35,6 +35,20 @@ import SwiftUI
 
     static func window(for target: IssueTarget) -> NSWindow? { controller(for: target)?.window }
 
+    static func resumeIfOpen(_ id: DraftID) -> Bool {
+        guard let target = id.target, let controller = controller(for: target),
+            !controller.page.store.gone, controller.page.store.issue?.fields.softArchived?.isArchived != true
+        else { return false }
+        if case .message(_, let root?) = id,
+            controller.page.store.issue?.thread?.contains(where: { $0.id == root }) != true
+        {
+            return false
+        }
+        controller.page.store.draftJump = id
+        open(target)
+        return true
+    }
+
     static func forget(account id: UUID) {
         preparing?.cancel()
         for controller in all where controller.page.target.accountID == id {

@@ -76,6 +76,7 @@ struct Composer: View {
         }
         .onChange(of: sent) { typed.box?.forgetUndo() }
         .onChange(of: focusRequest) {
+            guard focusRequest > 0 else { return }
             preview = false
             focusEditor()
         }

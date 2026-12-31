@@ -265,7 +265,7 @@ import XCTest
         drafts.keep(mine.id, text: "late")
         XCTAssertFalse(drafts.sending.contains(target))
         XCTAssertNil(drafts.issues[target])
-        XCTAssertFalse(drafts.createTitles.contains { $0.id == mine.id })
+        XCTAssertFalse(drafts.createIDs.contains(mine.id))
         let issueData = try XCTUnwrap(UserDefaults.conductor.data(forKey: "issueDrafts"))
         XCTAssertNil(try JSONDecoder().decode([IssueTarget: IssueDraft].self, from: issueData)[target])
         let createData = try XCTUnwrap(UserDefaults.conductor.data(forKey: "createDrafts"))

@@ -108,6 +108,8 @@ struct ListKey: Hashable, Codable, Sendable {
 @MainActor @Observable
 final class IssueListStore {
     var expandedSearch = false
+    /// Only a press on a pencil asks the preview to scroll and take the keyboard.
+    var draftRequest: IssueTarget?
     private static let collapsedEpics = "collapsedEpics"
     private let defaults: UserDefaults
     private var folds: Set<String>
@@ -1279,6 +1281,7 @@ struct IssueListView: View {
     @Bindable var store: IssueListStore
     var sidebarFocused: FocusState<Bool>.Binding
     var compactSearchWidth: CGFloat?
+    var folder: DraftList? = nil
     @Environment(\.interfaceScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var suggestingFor: Set<UUID>?
@@ -1383,61 +1386,29 @@ struct IssueListView: View {
         let cleared = self.cleared(preset)
         let canSave = canSaveFilter(preset)
         let title =
-            store.shownKey != nil && store.shown != filters
-            ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
-        IssueRows(
-            store: store, selection: $selection,
-            previewFocused: $previewFocused, sidebarFocused: sidebarFocused.wrappedValue, chips: $chipsHeight,
-            waitingForSearch: waitingForSearch,
-            menu: { targets in
-                // Over a selected row the menu acts on the whole selection, else on the row under the pointer.
-                let rows = store.rows.filter { targets.contains($0.target) }
-                guard let state = rows.first?.state, rows.allSatisfy({ $0.state === state }) else { return nil }
-                return NSHostingMenu(
-                    rootView: IssueMenu(
-                        issues: rows.map(\.issue), state: state, write: { act(rows, $0) }
-                    )
-                    // Titles alone, as the List's context menu had: a hosting menu draws the icons too.
-                    .labelStyle(.titleOnly)
-                    .environment(session))
-            },
-            open: { openWindows($0) },
-            key: listKey
-        )
-        .modifier(FollowsOtherWindows(store: store, selection: $selection, opened: $opened))
-        .safeAreaInset(edge: .top, spacing: 0) {
-            chips(cleared: cleared).onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                chipsHeight = $0
-            }
+            folder != nil
+            ? String(localized: "Drafts")
+            : store.shownKey != nil && store.shown != filters
+                ? session.title(for: store.shown) : session.title(for: filters, preset: preset)
+        // A single toolbar and search field survive the switch. Replacing the customizable toolbar
+        // while AppKit lays out its item viewers can crash on returning from Drafts.
+        let query = folder?.$search ?? $filters.text
+        Group {
+            if let folder { folder } else { issueRows(cleared: cleared, canSave: canSave) }
         }
-        .overlay {
-            // Clear Search does what Escape in the field does: the text goes and the list takes the keyboard, so the
-            // field lets go and no Recent Searches strip opens under it.
-            ListOverlay(store: store, filters: $filters, cleared: cleared) {
-                filters.text = ""
-                searchFocused = false
-                NSApp.keyWindow?.focusList()
-            }
-        }
-        .focusedSceneValue(
-            \.listActions,
-            ListActions(
-                saveFilter: canSave ? { savingFilter = true } : nil,
-                board: boardTarget,
-                sort: $filters.sort
-            )
-        )
         .navigationTitle(title)  // the Window menu; the toolbar draws its own, with the sort
         .toolbar(removing: .title)
         .toolbarColorScheme(windowToolbarScheme, for: .windowToolbar)
         .background(ToolbarRelayout())
-        .searchable(text: $filters.text, placement: .toolbar, prompt: "Search, JQL, or paste a Jira link")
+        .searchable(
+            text: query, placement: .toolbar,
+            prompt: folder == nil ? Text("Search, JQL, or paste a Jira link") : Text("Search Drafts")
+        )
+        .onChange(of: folder != nil) { searchFocused = false }
         // A prompt wider than the field (German, or the window at its 1100 pt minimum) ends in "…" rather than being
         // cut mid-word (CON-270); see `SearchFieldTruncation`.
         .background(
-            SearchFieldTruncation(compactWidth: compactSearchWidth, focused: searchFocused, query: filters.text) {
+            SearchFieldTruncation(compactWidth: compactSearchWidth, focused: searchFocused, query: query.wrappedValue) {
                 expanded in
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { store.expandedSearch = expanded }
             }
@@ -1458,6 +1429,7 @@ struct IssueListView: View {
             }
         }
         .onSubmit(of: .search) {
+            guard folder == nil else { return }
             if filters.isKey { openKey() } else { session.recordSearch(filters.text, for: searchAccounts) }
         }
         // A pasted Jira link becomes its key at once, on the account of the link's site when one is signed in.
@@ -1470,7 +1442,8 @@ struct IssueListView: View {
         }
         .modifier(
             ListToolbar(
-                scale: scale, store: store, title: title, boardTarget: boardTarget, canSave: canSave,
+                scale: scale, store: store, title: title, drafts: folder != nil,
+                boardTarget: folder == nil ? boardTarget : nil, canSave: canSave,
                 titleWidth: $titleWidth, sort: $filters.sort, savingFilter: $savingFilter)
         )
         .sheet(isPresented: $savingFilter) { FilterEditor(filters: filters) }
@@ -1482,10 +1455,10 @@ struct IssueListView: View {
                 selectOnEntry(list)
             }
         }
-        .onDisappear { store.stopLoading() }
-        .modifier(ListLoad(filters: filters, store: store, debouncedText: $debouncedText))
         // Again as the field gains or loses the keyboard: it offers rows only while it has it (see `updateSuggestions`).
-        .task(id: SuggestionsKey(text: filters.text, focused: searchFocused, accounts: searchAccounts)) {
+        .task(id: SuggestionsKey(text: filters.text, focused: searchFocused && folder == nil, accounts: searchAccounts))
+        {
+            guard folder == nil else { return }
             await updateSuggestions()
         }
         // Another list (a sidebar click, a chip): the search field lets the keyboard go, whatever it held. Text
@@ -1549,7 +1522,7 @@ struct IssueListView: View {
             store.keep(new)
             let returned = Returning.selection
             Returning.selection = false
-            guard !new.isEmpty, !returned else { return }
+            guard folder == nil, !new.isEmpty, !returned else { return }
             searchFocused = false  // or SwiftUI hands the keyboard straight back to the search field
             NSApp.keyWindow?.focusList()
         }
@@ -1558,6 +1531,7 @@ struct IssueListView: View {
         // that is already selected takes it too (the selection does not change, so onChange above never fires).
         .background(
             WindowEventMonitor(mask: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]) { e in
+                guard folder == nil else { return e }
                 // The held arrow let go, a click, or a modifier, which comes before the key it is for: the selection
                 // catches up (any other key: see `IssueListStore.keyWhileTravelling`).
                 if e.type == .keyDown || e.type == .leftMouseDown { enteringWindow = nil }
@@ -1636,6 +1610,55 @@ struct IssueListView: View {
             }
         )
         .errorAlert($store.error)
+    }
+
+    private func issueRows(cleared: ListFilters, canSave: Bool) -> some View {
+        IssueRows(
+            store: store, selection: $selection,
+            previewFocused: $previewFocused, sidebarFocused: sidebarFocused.wrappedValue, chips: $chipsHeight,
+            waitingForSearch: waitingForSearch,
+            menu: { targets in
+                // Over a selected row the menu acts on the whole selection, else on the row under the pointer.
+                let rows = store.rows.filter { targets.contains($0.target) }
+                guard let state = rows.first?.state, rows.allSatisfy({ $0.state === state }) else { return nil }
+                return NSHostingMenu(
+                    rootView: IssueMenu(
+                        issues: rows.map(\.issue), state: state, write: { act(rows, $0) }
+                    )
+                    // Titles alone, as the List's context menu had: a hosting menu draws the icons too.
+                    .labelStyle(.titleOnly)
+                    .environment(session))
+            },
+            open: { openWindows($0) },
+            key: listKey
+        )
+        .modifier(FollowsOtherWindows(store: store, selection: $selection, opened: $opened))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            chips(cleared: cleared).onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                chipsHeight = $0
+            }
+        }
+        .overlay {
+            // Clear Search does what Escape in the field does: the text goes and the list takes the keyboard, so the
+            // field lets go and no Recent Searches strip opens under it.
+            ListOverlay(store: store, filters: $filters, cleared: cleared) {
+                filters.text = ""
+                searchFocused = false
+                NSApp.keyWindow?.focusList()
+            }
+        }
+        .focusedSceneValue(
+            \.listActions,
+            ListActions(
+                saveFilter: canSave ? { savingFilter = true } : nil,
+                board: boardTarget,
+                sort: $filters.sort
+            )
+        )
+        .onDisappear { store.stopLoading() }
+        .modifier(ListLoad(filters: filters, store: store, debouncedText: $debouncedText))
     }
 
     /// A key opens its issue at once: the list shows the row and the preview shows the page. The list's account
@@ -2137,7 +2160,7 @@ struct IssueListView: View {
     /// Never offer the last selection’s suggestions while a new lookup starts. Read history directly
     /// so clearing it in Settings also empties an open search field’s suggestions.
     private var suggestions: [(display: String, completion: String)] {
-        guard searchFocused, let suggestingFor, suggestingFor == searchAccounts else { return [] }
+        guard folder == nil, searchFocused, let suggestingFor, suggestingFor == searchAccounts else { return [] }
         if filters.text.isEmpty { return session.recentSearches(for: suggestingFor).map { ($0, $0) } }
         return matches
     }
@@ -2237,6 +2260,7 @@ private struct ListToolbar: ViewModifier {
     let scale: CGFloat
     let store: IssueListStore
     let title: String
+    let drafts: Bool
     let boardTarget: BoardTarget?
     let canSave: Bool
     @Binding var titleWidth: CGFloat
@@ -2250,23 +2274,25 @@ private struct ListToolbar: ViewModifier {
             ToolbarItem(id: "title") {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
-                    HStack(spacing: 4) {
-                        ListCount(store: store)
-                        Menu {
-                            SortMenuItems(sort: $sort)
-                        } label: {
-                            HStack(spacing: 2) {
-                                Text("sorted by \(sort.field.headerTitle)")
-                                Image(systemName: sort.descending ? "arrow.down" : "arrow.up")
-                                    .font(.caption2.weight(.bold))
-                                    .accessibilityLabel(sort.field.direction(descending: sort.descending))
+                    if !drafts {
+                        HStack(spacing: 4) {
+                            ListCount(store: store)
+                            Menu {
+                                SortMenuItems(sort: $sort)
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Text("sorted by \(sort.field.headerTitle)")
+                                    Image(systemName: sort.descending ? "arrow.down" : "arrow.up")
+                                        .font(.caption2.weight(.bold))
+                                        .accessibilityLabel(sort.field.direction(descending: sort.descending))
+                                }
+                                .accessibilityElement(children: .combine)
                             }
-                            .accessibilityElement(children: .combine)
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                            .help("Sort order")
                         }
-                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                        .help("Sort order")
+                        .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: true, vertical: false)  // never "47 issue…": the toolbar fits around it
                 .padding(.leading, 14)
@@ -2305,14 +2331,16 @@ private struct ListToolbar: ViewModifier {
                 }
             }
             ToolbarItem(id: "saveFilter") {
-                Button {
-                    savingFilter = true
-                } label: {
-                    Label("Save Filter", systemImage: "bookmark")
+                if !drafts {
+                    Button {
+                        savingFilter = true
+                    } label: {
+                        Label("Save Filter", systemImage: "bookmark")
+                    }
+                    .help("Keep these filters and search in the sidebar (⌘S)")
+                    .disabled(!canSave)
+                    .toolbarIcon(scale)
                 }
-                .help("Keep these filters and search in the sidebar (⌘S)")
-                .disabled(!canSave)
-                .toolbarIcon(scale)
             }
         }
     }
@@ -2406,7 +2434,12 @@ private struct IssueRows: View {
                     expanded: d.isOpen(toggled), pending: store.pending[row.target] != nil,
                     stale: store.stale.contains(row.id), tips: store.hovered == d.id,
                     toggle: d.children.isEmpty
-                        ? nil : { toggle(d) }
+                        ? nil : { toggle(d) },
+                    resume: {
+                        store.travelling = nil
+                        self.selection = [row.target]
+                        store.draftRequest = row.target
+                    }
                 )
             },
             session: session, menu: menu, open: open, key: key,
@@ -2559,6 +2592,7 @@ private struct FollowsOtherWindows: ViewModifier {
                 }
             }
             .onChange(of: selection, initial: true) {
+                if let request = store.draftRequest, selection != [request] { store.draftRequest = nil }
                 IssueWindows.prepare(selection.count == 1 ? selection.first : nil)
             }
             // A change made elsewhere (a card moved on a board) shows in its row at once.
@@ -2603,6 +2637,8 @@ struct ListRowView: View, Equatable {
     let tips: Bool
     /// Not compared: it only flips `expanded`, which is, and it is there exactly when `d` has children.
     let toggle: (() -> Void)?
+    var resume: (() -> Void)?
+    var draftCount: Int { Drafts.shared.marks[d.row.target]?.count ?? 0 }
 
     var foldTitle: LocalizedStringResource {
         if d.row.issue.isEpic { return expanded ? "Collapse" : "Expand" }
@@ -2625,16 +2661,20 @@ struct ListRowView: View, Equatable {
             issue: row.issue, site: site ? (row.state.title, row.state.color) : nil, date: sort.date(of: row.issue),
             dayOnly: sort.field == .due, indentation: d.indentation, parentCrumb: d.parentCrumb,
             folded: d.children.count,
-            expanded: expanded, toggle: toggle, pending: pending, tips: tips
+            expanded: expanded, toggle: toggle, pending: pending, tips: tips, draftCount: draftCount, resume: resume
         )
         .environment(\.jira, row.state)
         // One stop for VoiceOver, where the row was seven: its press opens the issue, as Return does.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: row.issue.spokenLabel(site: site ? row.state.title : nil)))
+        .accessibilityLabel(
+            Text(verbatim: row.issue.spokenLabel(site: site ? row.state.title : nil))
+                + (draftCount > 0 ? Text(verbatim: ", ") + Text("Drafts") : Text(""))
+        )
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { IssueWindows.open(row.target) }
         .accessibilityActions {
             Button("Copy Key") { copyToPasteboard(row.issue.key) }
+            if draftCount > 0, let resume { Button("Resume Draft", action: resume) }
             if let toggle {
                 Button(action: toggle) { Text(foldTitle) }
             }
@@ -2688,8 +2728,11 @@ struct IssueRow: View {
     var pending = false
     /// Tooltips on the icons, the date and the chevron: the list gives them to the row under the pointer alone.
     var tips = true
+    var draftCount = 0
+    var resume: (() -> Void)?
     /// An emphasized selection uses system text colours and a backing behind the icons.
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.colorScheme) private var scheme
 
     static func parentLabel(_ parent: IssueRef) -> some View {
         Label {
@@ -2769,6 +2812,21 @@ struct IssueRow: View {
                     }
                     Spacer(minLength: 0)
                     if let p = issue.fields.priority { PriorityIcon(priority: p, tips: tips) }
+                    if draftCount > 0, let resume {
+                        Button(action: resume) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "square.and.pencil")
+                                if draftCount > 1 { Text(verbatim: String(draftCount)).monospacedDigit() }
+                            }
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(selected ? Color.selectionText : .draftInk(scheme))
+                            .padding(.horizontal, 4).frame(minWidth: 20, minHeight: 18)
+                            .background(selected ? Color.selectionText.opacity(0.18) : .clear, in: .capsule)
+                            .contentShape(.rect)
+                        }
+                        .fixedSize().buttonStyle(.plain)
+                        .help(Text(draftCount > 1 ? "Drafts" : "Resume Draft"), tips: tips)
+                    }
                     Avatar(user: issue.fields.assignee, size: 18, tips: tips)
                 }
             }

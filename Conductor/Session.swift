@@ -1056,6 +1056,7 @@ final class Session {
     func announce(_ targets: Set<IssueTarget>, change: ((inout Issue) -> Void)? = nil, issue: Issue? = nil) {
         issueChanges.send(IssueChange(targets: targets, change: change, issue: issue))
     }
+    var draftsRequested = false
     var focusSearchRequested = false
     var reloadTick = 0
     let recoveredInBackground = PassthroughSubject<Void, Never>()

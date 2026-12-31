@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// What is typed on an issue page and not yet sent: the comment box, an open description edit and an open comment
@@ -7,12 +8,53 @@ struct IssueDraft: Codable, Equatable {
         var text: String
         var mentions: [String: String]
     }
+    var commentDate: Date?
+    var replyDates: [String: Date]?
     var comment = ""
     var commentMentions: [String: String] = [:]
     /// Kept separately until Jira answers. The next draft may have exactly the same text.
     var pendingComment: Message?
-    /// A reply left while writing in another thread, by parent comment ID.
+    /// Replies stay here even while their editors are open, keyed by thread root.
     var replies: [String: Message]?
+    struct PendingReply: Codable, Equatable {
+        let root: String
+        let message: Message
+    }
+    var pendingReply: PendingReply?
+
+    struct Mark: Equatable {
+        let comment: Bool
+        let replies: Set<String>
+        var count: Int { (comment ? 1 : 0) + replies.count }
+
+        /// A parent can still arrive on an older page.
+        func missingParents(in page: CommentPage?) -> [String] {
+            guard !replies.isEmpty, let page, page.comments.count >= page.total else { return [] }
+            return replies.subtracting(page.comments.lazy.map(\.id)).sorted()
+        }
+    }
+
+    var mark: Mark? {
+        let roots = (replies ?? [:]).compactMap { hasText($0.value.text) ? $0.key : nil }
+        let mark = Mark(comment: hasText(comment), replies: Set(roots))
+        return mark.count == 0 ? nil : mark
+    }
+
+    mutating func setReply(_ root: String, _ message: Message?) {
+        if replies == nil, message != nil { replies = [:] }
+        if replies?[root] != message {
+            if replyDates == nil, message != nil { replyDates = [:] }
+            replyDates?[root] = message == nil ? nil : .now
+        }
+        replies?[root] = message
+    }
+
+    mutating func moveToComment(_ root: String) {
+        guard let message = replies?[root] else { return }
+        setReply(root, nil)
+        comment = Drafts.joined(comment, message.text)
+        commentMentions.merge(message.mentions) { current, _ in current }
+    }
 
     mutating func keepReply(_ root: String, text: String, mentions: [String: String]) {
         var message = Message(text: text, mentions: mentions)
@@ -20,8 +62,16 @@ struct IssueDraft: Codable, Equatable {
             message.text = Drafts.joined(text, newer.text)
             message.mentions.merge(newer.mentions) { _, new in new }
         }
-        if replies == nil { replies = [:] }
-        replies?[root] = message
+        setReply(root, message)
+    }
+
+    mutating func finishReply(ok: Bool) {
+        guard let pendingReply else { return }
+        if !ok {
+            let message = pendingReply.message
+            keepReply(pendingReply.root, text: message.text, mentions: message.mentions)
+        }
+        self.pendingReply = nil
     }
 
     mutating func finishComment(ok: Bool) {
@@ -45,12 +95,13 @@ struct IssueDraft: Codable, Equatable {
     /// A title Jira refused once the page had moved on, for the way back.
     var summary: String?
     var isEmpty: Bool {
-        comment.isEmpty && pendingComment == nil && replies?.isEmpty != false && description == nil
+        comment.isEmpty && pendingComment == nil && pendingReply == nil && replies?.isEmpty != false
+            && description == nil
             && editingComment == nil && summary == nil
     }
 }
 
-/// A New Issue window's form, kept while the window is open and after it closes, under File > Drafts.
+/// A New Issue window's form, kept while the window is open and after it closes, in Drafts.
 struct CreateDraft: Codable, Equatable, Identifiable {
     var request: CreateRequest
     var id: UUID { request.id }
@@ -67,6 +118,21 @@ struct CreateDraft: Codable, Equatable, Identifiable {
     /// The cloned issue on the web, when its description held what the editor can't keep: a reopened draft still
     /// warns. Missing from drafts saved before it, which decode with none.
     var lossyClone: URL?
+    var updated: Date?
+}
+
+func hasText(_ text: String) -> Bool {
+    text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+}
+
+enum DraftID: Hashable {
+    case create(UUID)
+    case message(IssueTarget, root: String?)
+
+    var target: IssueTarget? {
+        if case .message(let target, _) = self { return target }
+        return nil
+    }
 }
 
 @MainActor @Observable
@@ -74,32 +140,56 @@ final class Drafts {
     static let shared = Drafts()
     /// The comment on its way to Jira, per issue: gone from the box, kept in its draft on disk until Jira has it.
     private(set) var sending: Set<IssueTarget> = []
-    private(set) var issues: [IssueTarget: IssueDraft] = Drafts.load("issueDrafts") ?? [:]
-    /// Newest first. Not observed: the File menu reads `createTitles`, which changes only when a draft comes, goes
-    /// or is renamed. Reading this, the whole menu bar rebuilt itself on every keystroke in a New Issue window.
+    private(set) var sendingReplies: Set<IssueTarget> = []
+    // The list and the thread only need to know which editors have text, never each keystroke.
+    private(set) var marks: [IssueTarget: IssueDraft.Mark] = [:]
+    @ObservationIgnored private(set) var issues: [IssueTarget: IssueDraft] = Drafts.load("issueDrafts") ?? [:]
     @ObservationIgnored private(set) var creates: [CreateDraft] = Drafts.load("createDrafts") ?? [] {
         didSet {
-            let titles = creates.map(Title.init)
-            if titles != createTitles { createTitles = titles }
+            updateCreates()
+            revision += 1
         }
     }
-    /// What File > Drafts shows of each draft.
-    struct Title: Equatable, Identifiable {
-        let request: CreateRequest
-        let title: String
-        var id: UUID { request.id }
-        init(_ d: CreateDraft) { (request, title) = (d.request, String(d.summary.prefix(60))) }
+    // Only the open folder reads the revision. The sidebar and Go menu observe membership alone.
+    private(set) var revision = 0 { didSet { changes.send() } }
+    let changes = PassthroughSubject<Void, Never>()
+    // Emptying an editor to rewrite the text must not close it. Only an explicit discard or send ends editing.
+    let completed = PassthroughSubject<DraftID, Never>()
+
+    func discardMessage(_ target: IssueTarget, root: String?) {
+        update(target) {
+            if let root { $0.setReply(root, nil) } else { ($0.comment, $0.commentMentions) = ("", [:]) }
+        }
+        completed.send(.message(target, root: root))
     }
-    private(set) var createTitles: [Title] = []
+
+    private(set) var createIDs: Set<UUID> = []
+    private func updateCreates() {
+        let ids = Set(creates.lazy.filter { hasText($0.summary) || hasText($0.text) }.map(\.id))
+        if ids != createIDs { createIDs = ids }
+    }
+
+    var count: Int { marks.values.reduce(createIDs.count) { $0 + $1.count } }
+
+    func contains(_ id: DraftID) -> Bool {
+        switch id {
+        case .create(let uuid): createIDs.contains(uuid)
+        case .message(let target, nil): marks[target]?.comment == true
+        case .message(let target, let root?): marks[target]?.replies.contains(root) == true
+        }
+    }
+
     private let issueWriter = SnapshotWriter<[IssueTarget: IssueDraft]>(defaultsKey: "issueDrafts")
     private let createWriter = SnapshotWriter<[CreateDraft]>(defaultsKey: "createDrafts")
 
     private init() {
         // A quit during a send left no receipt. Bring the unsent text back on the next launch.
-        for (target, draft) in issues where draft.pendingComment != nil {
+        for (target, draft) in issues where draft.pendingComment != nil || draft.pendingReply != nil {
             issues[target]?.finishComment(ok: false)
+            issues[target]?.finishReply(ok: false)
         }
-        createTitles = creates.map(Title.init)
+        marks = issues.compactMapValues(\.mark)
+        updateCreates()
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [issueWriter, createWriter] _ in
@@ -122,8 +212,16 @@ final class Drafts {
     func keep(_ target: IssueTarget, _ change: (inout IssueDraft) -> Void) {
         var d = issues[target] ?? IssueDraft()
         change(&d)
+        if d.comment != (issues[target]?.comment ?? "") { d.commentDate = d.comment.isEmpty ? nil : .now }
         issues[target] = d.isEmpty ? nil : d
+        let mark = d.mark
+        if marks[target] != mark { marks[target] = mark }
+        revision += 1
         issueWriter.save(issues)
+    }
+
+    func waitForSave() async {
+        await Task.detached(priority: .utility) { [issueWriter] in issueWriter.flush() }.value
     }
 
     /// The box was emptied into the thread.
@@ -139,7 +237,24 @@ final class Drafts {
     func sent(_ target: IssueTarget, ok: Bool) {
         guard sending.contains(target) else { return }
         update(target) { $0.finishComment(ok: ok) }
-        sending.remove(target)  // last: the box reads its draft again
+        sending.remove(target)  // the box reads its draft again
+        if ok { completed.send(.message(target, root: nil)) }
+    }
+
+    func sendReply(_ target: IssueTarget, root: String, message: IssueDraft.Message) {
+        guard sendingReplies.insert(target).inserted else { return }
+        update(target) {
+            $0.pendingReply = .init(root: root, message: message)
+            $0.setReply(root, nil)
+        }
+    }
+
+    func sentReply(_ target: IssueTarget, ok: Bool) {
+        guard sendingReplies.contains(target) else { return }
+        let root = issues[target]?.pendingReply?.root
+        update(target) { $0.finishReply(ok: ok) }
+        sendingReplies.remove(target)
+        if ok, let root { completed.send(.message(target, root: root)) }
     }
 
     nonisolated static func joined(_ a: String, _ b: String) -> String {
@@ -148,8 +263,7 @@ final class Drafts {
 
     func set(_ d: CreateDraft) {
         Composer.handOverTyping()  // `d` can be a key behind: the window sets the whole next
-        // Publish the replacement once. Removing and reinserting it rebuilt the
-        // File menu twice per keystroke, even when only the description changed.
+        // Publish the replacement once.
         if creates.first?.id == d.id {
             creates[0] = d
         } else {
@@ -162,6 +276,7 @@ final class Drafts {
     func keep(_ id: UUID, text: String) {
         guard let i = creates.firstIndex(where: { $0.id == id }) else { return }
         creates[i].text = text
+        creates[i].updated = .now
         createWriter.save(creates)
     }
 
@@ -181,6 +296,8 @@ final class Drafts {
                 || creates.contains(where: { $0.accountID == id || $0.request.accountID == id })
         else { return }
         sending = sending.filter { $0.accountID != id }
+        sendingReplies = sendingReplies.filter { $0.accountID != id }
+        marks = marks.filter { $0.key.accountID != id }
         issues = issues.filter { $0.key.accountID != id }
         creates = creates.compactMap { draft in
             guard (draft.accountID ?? draft.request.accountID) != id else { return nil }
@@ -202,4 +319,71 @@ final class Drafts {
         UserDefaults.conductor.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
+}
+
+extension Color {
+    static func draftInk(_ scheme: ColorScheme) -> Color {
+        scheme == .light ? Color(red: 0.61, green: 0.30, blue: 0.04) : .orange
+    }
+}
+
+struct DraftPreview: View {
+    let text: String
+    var reply = false
+    var canResume = true
+    var missingParent = false
+    let resume: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: resume) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.pencil")
+                    Text(reply ? "Draft reply" : "Draft comment")
+                    Spacer()
+                    if canResume {
+                        Text(missingParent ? "Move to Comment" : "Resume")
+                        Image(systemName: "chevron.forward").imageScale(.small)
+                    }
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(Color.draftInk(scheme))
+                Text(verbatim: String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)))
+                    .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(.orange.opacity(0.08), in: .rect(cornerRadius: 10))
+            .contentShape(.rect)
+        }.buttonStyle(.plain).disabled(!canResume)
+    }
+}
+
+/// Confirm the first local save without changing the format bar's width as typing continues.
+struct DraftActions: View {
+    let focused: Bool
+    let collapse: () -> Void
+    let discard: () -> Void
+    @State private var saved = false
+    @State private var confirming = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label("Saved on this Mac", systemImage: "checkmark")
+                .font(.caption).foregroundStyle(.secondary).fixedSize().opacity(saved ? 1 : 0)
+                .task {
+                    await Drafts.shared.waitForSave()
+                    saved = true
+                }
+            Button("Collapse", systemImage: "chevron.up", action: collapse)
+                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Collapse").keyboardShortcut(focused ? .cancelAction : nil)
+            Button("Delete Draft", systemImage: "trash") { confirming = true }
+                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Delete this draft")
+                .confirmationDialog("Delete this draft?", isPresented: $confirming) {
+                    Button("Delete Draft", role: .destructive, action: discard)
+                }
+        }
+    }
 }

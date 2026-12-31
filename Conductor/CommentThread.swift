@@ -36,6 +36,8 @@ struct CommentThread: NSViewRepresentable {
     let client: JiraClient?
     /// The page's, for `shown`, which only the thread follows.
     let store: IssueDetailStore
+    var drafts: [String: String] = [:]
+    var revealDraft = 0
 
     func makeNSView(context: Context) -> CommentThreadView { CommentThreadView() }
 
@@ -49,7 +51,8 @@ struct CommentThread: NSViewRepresentable {
         v.target = store.displayed
         v.update(
             comments: comments, newestFirst: newestFirst, attachments: attachments, meID: meID, editingID: editingID,
-            replyingTo: replyingTo, editor: editor, replier: replier, opening: store.shown)
+            replyingTo: replyingTo, editor: editor, replier: replier, opening: store.shown, drafts: drafts,
+            revealDraft: revealDraft)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView v: CommentThreadView, context: Context) -> CGSize? {
@@ -103,6 +106,10 @@ private struct HostedEditor: View {
     private var replyingTo: String?
     /// The row the reply composer sits under: the last of its thread.
     private var replyIndex: Int?
+    // Only unfinished threads get a view. An index is the last row of its thread, in either sort order.
+    private var drafts: [String: String] = [:]
+    private(set) var previews: [Int: NSHostingController<DraftPreview>] = [:]
+    private var revealDraft = 0
     /// Each comment's text, built once; rebuilt when the comment or an image in it changes.
     private var strings: [String: (comment: Comment, text: NSAttributedString)] = [:]
     /// Body heights by comment id and the width they were measured at. A height measured at another width
@@ -136,7 +143,8 @@ private struct HostedEditor: View {
     func update(
         comments: [Comment], newestFirst: Bool, attachments: [Attachment], meID: String?, editingID: String?,
         replyingTo: String?, editor: @escaping (Comment, FocusState<Bool>.Binding) -> AnyView,
-        replier: @escaping (String, FocusState<Bool>.Binding) -> AnyView, opening: Int = 0
+        replier: @escaping (String, FocusState<Bool>.Binding) -> AnyView, opening: Int = 0,
+        drafts: [String: String] = [:], revealDraft: Int = 0
     ) {
         // Laid out again only for a change here: the page updates the thread on every keystroke in its editors, and
         // each update had the whole page laid out again around it. (The client is the account's and never changes.)
@@ -202,6 +210,23 @@ private struct HostedEditor: View {
             changed = true
         }
         replyIndex = replyingTo.flatMap { roots.lastIndex(of: $0) }
+        if drafts != self.drafts || (changed && !drafts.isEmpty) {
+            self.drafts = drafts
+            for host in previews.values { host.view.removeFromSuperview() }
+            previews.removeAll()
+            for (root, text) in drafts {
+                guard let i = roots.lastIndex(of: root) else { continue }
+                let host = NSHostingController(
+                    rootView: DraftPreview(text: text, reply: true, canResume: editingID == nil) { [weak self] in
+                        self?.onReply(root)
+                    })
+                host.sizingOptions = []
+                previews[i] = host
+                addSubview(host.view)
+            }
+            sizePreviews()
+            changed = true
+        }
         let editorWas = editorHeight
         if let editingID, let i = self.comments.firstIndex(where: { $0.id == editingID }) {
             let c = self.comments[i]
@@ -216,6 +241,10 @@ private struct HostedEditor: View {
         if now - agesAt > 10 || opening != self.opening {
             (agesAt, self.opening) = (now, opening)
             for row in shown.values { row.refreshAge() }
+        }
+        if revealDraft != self.revealDraft {
+            self.revealDraft = revealDraft
+            if revealDraft > 0 { revealReply() }
         }
         guard changed || editorHeight != editorWas else { return }
         // Comments that come after the first (the issue brings its newest 100, the pages before them land later)
@@ -296,6 +325,31 @@ private struct HostedEditor: View {
         }
     }
 
+    private func sizePreviews() {
+        guard width > Self.textInset else { return }
+        let w = width - Self.textInset
+        for host in previews.values {
+            let size = host.sizeThatFits(in: NSSize(width: w, height: .greatestFiniteMagnitude))
+            host.view.setFrameSize(NSSize(width: w, height: ceil(size.height)))
+        }
+    }
+
+    /// A pencil press can open an editor far beyond the reusable rows currently on screen.
+    private func revealReply() {
+        let opening = target
+        DispatchQueue.main.async { [weak self] in
+            guard let self, target == opening, let scroll = enclosingScrollView else { return }
+            window?.layoutIfNeeded()
+            let view = replyIndex != nil ? editorHost?.view : previews.min { $0.key < $1.key }?.value.view
+            guard let view else { return }
+            scroll.reveal(
+                { [weak view, weak scroll] in
+                    guard let view, let scroll, view.enclosingScrollView === scroll else { return nil }
+                    return scroll.contentView.convert(view.bounds, from: view)
+                }, room: PageReveal.room, animated: true)
+        }
+    }
+
     private func editorHeightChanged(_ h: CGFloat) {
         guard h > 0, abs(h - editorHeight) > 0.5 else { return }
         editorHeight = h
@@ -347,6 +401,11 @@ private struct HostedEditor: View {
             tops.append(y)
             y += rowHeight(c, estimate: est) + Self.spacing
             if i == replyIndex { y += replyHeight + Self.spacing }
+            if !previews.isEmpty, let view = previews[i]?.view {
+                let x = userInterfaceLayoutDirection == .rightToLeft ? 0 : Self.textInset
+                view.setFrameOrigin(NSPoint(x: x, y: y))
+                y += view.frame.height + Self.spacing
+            }
         }
         total = max(0, y - Self.spacing)
     }
@@ -502,6 +561,7 @@ private struct HostedEditor: View {
         super.layout()
         if bounds.width > 0, bounds.width != width {
             width = bounds.width
+            sizePreviews()
             recomputeTops()
             invalidateIntrinsicContentSize()
             scheduleIdle()

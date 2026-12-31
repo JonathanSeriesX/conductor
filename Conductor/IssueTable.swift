@@ -161,7 +161,7 @@ struct TableCell: View, Equatable {
             switch content {
             case .issue(let row):
                 // A filtered subtask's parent label can be left out of the rasterized row when the label first appears.
-                if row.pending || row.toggle != nil || row.d.parentCrumb != nil {
+                if row.pending || row.toggle != nil || row.d.parentCrumb != nil || row.draftCount > 0 {
                     row
                 } else {
                     // The selected icon's backing extends 2 pt into the leading margin.
@@ -398,12 +398,14 @@ final class IssueTableRow: NSTableRowView {
 
     private static let copyKey = NSAccessibility.Action(rawValue: "AXCopyKey")
     private static let fold = NSAccessibility.Action(rawValue: "AXFold")
+    private static let resume = NSAccessibility.Action(rawValue: "AXResumeDraft")
 
     override func accessibilityActionNames() -> [NSAccessibility.Action] {
         MainActor.assumeIsolated {
             guard let issue else { return [] }
             var actions: [NSAccessibility.Action] = [.press, .showMenu, Self.copyKey]
             if issue.toggle != nil { actions.append(Self.fold) }
+            if issue.draftCount > 0 { actions.append(Self.resume) }
             return actions
         }
     }
@@ -413,6 +415,7 @@ final class IssueTableRow: NSTableRowView {
             switch action {
             case Self.copyKey: String(localized: "Copy Key")
             case Self.fold: issue.map { String(localized: $0.foldTitle) }
+            case Self.resume: String(localized: "Resume Draft")
             default: action.description
             }
         }
@@ -424,6 +427,7 @@ final class IssueTableRow: NSTableRowView {
             switch action {
             case Self.copyKey: copyToPasteboard(issue.d.row.issue.key)
             case Self.fold: issue.toggle?()
+            case Self.resume: issue.resume?()
             default: break
             }
         }

@@ -380,7 +380,9 @@ extension Issue {
 }
 
 struct Issue: Codable, Hashable, Sendable, Identifiable {
+    struct Archive: Codable, Hashable, Sendable { let isArchived: Bool }
     struct Fields: Codable, Hashable, Sendable {
+        var softArchived: Archive?
         var summary: String
         var description: ADFNode?
         var status: Status

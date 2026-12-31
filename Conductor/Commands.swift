@@ -250,19 +250,6 @@ struct AppCommands: Commands {
             .keyboardShortcut("n")
             .disabled(!session.isSignedIn)
             item("Clone Issue…", .clone, "n", [.command, .option])
-            // New Issue windows closed with something in them, as Mail's Drafts; one picked reopens its window.
-            let drafts = Drafts.shared.createTitles
-            if drafts.isEmpty {
-                Button("Drafts") {}.disabled(true)
-            } else {
-                Menu("Drafts") {
-                    ForEach(drafts) { d in
-                        Button(d.title.isEmpty ? String(localized: "Untitled") : d.title) {
-                            openWindow(id: "create", value: d.request)
-                        }
-                    }
-                }
-            }
             Button("Save Filter…") { list?.saveFilter?() }
                 .keyboardShortcut("s")
                 .disabled(list?.saveFilter == nil)
@@ -272,6 +259,10 @@ struct AppCommands: Commands {
             Button("Reported by Me") { go(.reported) }.keyboardShortcut("2")
             // No Recently Viewed: issueHistory() is one account's, so All Accounts has no such list.
             Button("Watching") { go(.watching) }.keyboardShortcut("3")
+            Button("Drafts") {
+                session.draftsRequested = true
+                showMain(openWindow)
+            }.disabled(Drafts.shared.count == 0)
             Divider()
             Button(refresh?.title ?? "Refresh") { refresh?.run(in: session) }
                 .keyboardShortcut("r")

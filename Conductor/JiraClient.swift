@@ -286,6 +286,7 @@ struct JiraClient: Sendable {
     var detailFields: String {
         var f =
             "summary,description,status,assignee,reporter,priority,issuetype,labels,created,updated,lastViewed,comment,attachment,project,parent,subtasks,issuelinks,worklog,timetracking,watches,duedate,components,fixVersions"
+        if !server { f += ",softArchived" }
         if let sprintField { f += "," + sprintField }
         if let link = epics?.link { f += "," + link }
         for p in pointsFields { f += "," + p }

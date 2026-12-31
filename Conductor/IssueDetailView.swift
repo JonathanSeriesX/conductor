@@ -92,6 +92,9 @@ final class IssueDetailStore {
     var previewURL: URL? { didSet { if paused, previewURL != nil { previewURL = nil } } }
     /// Jira answered 404, as it does for an issue deleted or moved, a key never used, and one this account can't see.
     var gone = false
+    let fromDrafts: Bool
+    var draftJump: DraftID?
+    private(set) var draftUnavailable = false
 
     var priorities: [Priority] {
         editMeta?.fields["priority"]?.allowedValues?.compactMap { v in
@@ -154,7 +157,8 @@ final class IssueDetailStore {
     @ObservationIgnored var content = UUID()
 
     /// A store already holding the seed's page: `load` then goes straight to the network, as for an issue it shows.
-    init(seed: PageSeed? = nil) {
+    init(seed: PageSeed? = nil, fromDrafts: Bool = false) {
+        self.fromDrafts = fromDrafts
         guard let seed else { return }
         show(seed)
         LaunchProbe.once("page.seeded")
@@ -436,6 +440,8 @@ final class IssueDetailStore {
                 return (old == fresh, meta == nil || meta == oldMeta, merged)
             }.value
             guard current() else { return }
+            gone = false
+            draftUnavailable = false
             state.writes.rebase(fresh)
             stamp = (target, JiraClient.Stamp(fresh))
             if !sameIssue {
@@ -471,6 +477,10 @@ final class IssueDetailStore {
                 gone = true
                 issue = nil
                 Spotlight.remove(key, account: state.account)
+                return
+            }
+            if fromDrafts, !error.isCancelled {
+                draftUnavailable = true
                 return
             }
             // Nobody is looking at a closed window's page, and its alert would bring the window back.
@@ -533,6 +543,8 @@ final class IssueDetailStore {
             guard current() else { return }
             if (error as? JiraError)?.status == 404 {
                 await load(state, key: key, check: check)
+            } else if fromDrafts, let jira = error as? JiraError, [401, 403].contains(jira.status) {
+                draftUnavailable = true
             } else if refreshing == target, !error.isCancelled, !error.isOffline {
                 self.error = error.localizedDescription
             }
@@ -709,7 +721,8 @@ private final class PageState {
     var editMentions: [String: String] = [:]
     /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
     var replyingTo: String?
-    var sendingReplies: Set<IssueTarget> = []
+    var replyRequest = 0
+    var writingComment: IssueTarget?
     var replyDraft = ""
     var replyMentions: [String: String] = [:]
     enum Editor { case summary, description, comment, reply }
@@ -902,7 +915,9 @@ private struct IssuePage: View, @MainActor Equatable {
         Group {
             let _ = LaunchProbe.tick(store.hasIssue ? "detail.body" : "detail.body.empty")
             // While another account loads, never give the previous page's media to the new client.
-            if store.hasIssue, store.displayed?.accountID == target.accountID {
+            if store.fromDrafts, store.shown == 0 {
+                DelayedSpinner(size: .regular)
+            } else if store.hasIssue, store.displayed?.accountID == target.accountID {
                 content.id(store.content)
             } else if store.gone {
                 ContentUnavailableView(
@@ -942,8 +957,11 @@ private struct IssuePage: View, @MainActor Equatable {
             ui.summarySession += 1
             ui.summaryDraft = nil
             ui.caretPending = false
-            keepReply(on: old.target)
+            Composer.handOverTyping()
             ui.replyingTo = nil
+            ui.replyRequest = 0
+            ui.writingComment = nil
+            ui.commentRequest = 0
             for show in [
                 $ui.showAssign, $ui.showLabels, $ui.showLink, $ui.showLogWork, $ui.showDueDate, $ui.showRemind,
                 $ui.showParent,
@@ -1033,6 +1051,31 @@ private struct IssuePage: View, @MainActor Equatable {
 
     // MARK: Layout
 
+    private var requestedDraft: IssueDraft.Mark? {
+        guard store.draftJump != nil || embedded && list?.draftRequest == target,
+            let mark = Drafts.shared.marks[target]
+        else { return nil }
+        if case .message(let destination, let root) = store.draftJump, destination == target {
+            guard live, !store.fromDrafts || store.shown > 0, let issue = store.issue,
+                issue.fields.softArchived?.isArchived != true, ui.editingCommentID == nil
+            else { return nil }
+            if let root {
+                guard mark.replies.contains(root),
+                    issue.hasAllComments || issue.thread?.contains(where: { $0.id == root }) == true
+                else { return nil }
+                return .init(comment: false, replies: [root])
+            }
+            return mark.comment ? .init(comment: true, replies: []) : nil
+        }
+        guard embedded, list?.draftRequest == target, live, let issue = store.issue else { return nil }
+        // An older parent can arrive in a later page. Don't focus the wrong editor while loading.
+        if !mark.comment, !issue.hasAllComments, !(issue.thread ?? []).contains(where: { mark.replies.contains($0.id) })
+        {
+            return nil
+        }
+        return mark
+    }
+
     private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -1116,6 +1159,31 @@ private struct IssuePage: View, @MainActor Equatable {
             // From the first issue on: a preview that was empty meanwhile comes back on a new page.
             .onChange(of: store.displayed, initial: true) {
                 pageReveal.open(at: embedded ? Returning.take(store.displayed) : nil)
+            }
+            .task(id: requestedDraft) {
+                guard let request = requestedDraft else { return }
+                let thread = fold("\(key)|comments")
+                if thread.wrappedValue {
+                    thread.wrappedValue = false
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                guard !Task.isCancelled, live, requestedDraft == request else { return }
+                if store.draftJump != nil {
+                    store.draftJump = nil
+                    if request.comment, ui.replyingTo != nil { cancelReply() }
+                    if !request.comment { ui.writingComment = nil }
+                } else {
+                    list?.draftRequest = nil
+                }
+                if request.comment && request.count == 1 {
+                    perform(.comment)
+                } else if request.comment || !request.missingParents(in: shown.comment).isEmpty {
+                    reveal(.composer, .middle) {}
+                } else if request.count == 1, let root = request.replies.first, ui.editingCommentID == nil {
+                    beginReply(root)
+                } else {
+                    ui.replyRequest += 1
+                }
             }
             #if DEBUG
                 .task {
@@ -2099,13 +2167,21 @@ private struct IssuePage: View, @MainActor Equatable {
         // display's rate (see CommentThread.swift).
         let list = shown.comment?.comments ?? []
         if embedded || !list.isEmpty {
+            let mark = Drafts.shared.marks[target]
+            let roots = (mark?.replies ?? []).subtracting(mark?.missingParents(in: shown.comment) ?? [])
+            let drafts =
+                roots.isEmpty
+                ? [:]
+                : (Drafts.shared.issues[target]?.replies ?? [:])
+                    .filter { $0.key != ui.replyingTo && roots.contains($0.key) }
+                    .mapValues(\.text)
             CommentThread(
                 comments: list, newestFirst: newestFirst, attachments: shown.attachment ?? [],
                 meID: jira?.me?.accountId, editingID: ui.editingCommentID, replyingTo: ui.replyingTo,
                 editor: { c, focus in AnyView(commentEditor(c, focus: focus)) },
                 replier: { root, focus in AnyView(replyComposer(root, focus: focus)) },
                 onEdit: beginCommentEdit, onDelete: deleteComment, onReply: beginReply, onPreview: preview,
-                loadImage: loadImage, client: jira?.client, store: store)
+                loadImage: loadImage, client: jira?.client, store: store, drafts: drafts, revealDraft: ui.replyRequest)
         }
     }
 
@@ -2144,19 +2220,38 @@ private struct IssuePage: View, @MainActor Equatable {
 
     /// The reply composer under a thread, hosted in the AppKit thread as the comment editor is.
     private func replyComposer(_ root: String, focus: FocusState<Bool>.Binding) -> some View {
-        Composer(
-            text: $ui.replyDraft, mentions: $ui.replyMentions, placeholder: "Reply…  ⌘↩ to send", minHeight: 44,
-            uploadImage: uploadPasted, focus: focus,
+        let empty = ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        func keep(_ text: String) {
+            guard ui.replyingTo == root, jira?.account.cacheAccess.isRemoved == false else { return }
+            Drafts.shared.keep(target) {
+                $0.setReply(root, text.isEmpty ? nil : .init(text: text, mentions: ui.replyMentions))
+            }
+        }
+        return Composer(
+            text: Binding(
+                get: { ui.replyDraft },
+                set: { text in
+                    guard ui.replyingTo == root else { return }
+                    ui.replyDraft = text
+                    keep(text)
+                }), mentions: $ui.replyMentions, placeholder: "Reply…  ⌘↩ to send", minHeight: 44,
+            uploadImage: uploadPasted, focus: focus, focusRequest: ui.replyRequest,
             actions: AnyView(
                 HStack(spacing: 10) {
-                    Button("Cancel") { cancelReply() }.glassButton().keyboardShortcut(
-                        focus.wrappedValue ? .cancelAction : nil)
+                    if empty {
+                        Button("Cancel") { cancelReply() }.glassButton()
+                            .keyboardShortcut(focus.wrappedValue ? .cancelAction : nil)
+                    } else {
+                        DraftActions(focused: focus.wrappedValue, collapse: cancelReply) {
+                            guard ui.replyingTo == root else { return }
+                            Drafts.shared.discardMessage(target, root: root)
+                            cancelReply()
+                        }
+                    }
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                        .disabled(
-                            ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                || ui.sendingReplies.contains(target))
-                }), floatingSuggestions: false
+                        .disabled(empty || Drafts.shared.sendingReplies.contains(target))
+                }), keep: keep, floatingSuggestions: false
         )
         .focusSoon(focus, if: !ui.broughtBack.contains(.reply))
         .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.reply) } }
@@ -2191,14 +2286,35 @@ private struct IssuePage: View, @MainActor Equatable {
 
     @ViewBuilder private var commentComposer: some View {
         if let access = jira?.account.cacheAccess {
-            CommentComposer(
-                target: target, access: access, disabled: !live || ui.editingCommentID != nil,
-                focusRequest: ui.commentRequest,
-                uploadImage: uploadPasted
-            ) { doc in
-                postComment(doc)
+            let mark = Drafts.shared.marks[target]
+            VStack(alignment: .leading, spacing: 10) {
+                // A deleted parent has no row to resume under. Never silently post its reply at the top level.
+                ForEach(mark?.missingParents(in: shown.comment) ?? [], id: \.self) { root in
+                    if let message = Drafts.shared.issues[target]?.replies?[root] {
+                        DraftPreview(text: message.text, reply: true, missingParent: true) {
+                            guard live, !access.isRemoved else { return }
+                            if ui.replyingTo == root { cancelReply() }
+                            Drafts.shared.update(target) { $0.moveToComment(root) }
+                            ui.writingComment = nil
+                        }
+                    }
+                }
+                if ui.writingComment != target, mark?.comment == true,
+                    let draft = Drafts.shared.issues[target]
+                {
+                    DraftPreview(text: draft.comment) { perform(.comment) }
+                } else {
+                    CommentComposer(
+                        target: target, access: access, disabled: !live || ui.editingCommentID != nil,
+                        focusRequest: ui.commentRequest, uploadImage: uploadPasted,
+                        onStart: { ui.writingComment = target },
+                        onCollapse: { ui.writingComment = nil }
+                    ) { doc in
+                        postComment(doc)
+                    }
+                    .id(ObjectIdentifier(store))
+                }
             }
-            .id(ObjectIdentifier(store))  // reads its draft afresh: written elsewhere since, for the same issue
             .pageTarget(PageTarget.composer, in: pageReveal)
         }
     }
@@ -2448,7 +2564,11 @@ private struct IssuePage: View, @MainActor Equatable {
             thread.wrappedValue = false
             Task {
                 if opening { try? await Task.sleep(for: .milliseconds(300)) }
-                reveal(.composer, .middle) { ui.commentRequest += 1 }
+                guard live else { return }
+                reveal(.composer, .middle) {
+                    ui.writingComment = target
+                    ui.commentRequest += 1
+                }
             }
         case .attach: attachFiles()
         case .link: ui.showLink = true
@@ -2826,7 +2946,7 @@ private struct IssuePage: View, @MainActor Equatable {
         ui.editDraft = c.body.markdown(mentions: &mentions)
         ui.editOriginal = ui.editDraft
         ui.editMentions = mentions
-        keepReply(on: target)
+        Composer.handOverTyping()
         ui.replyingTo = nil
         ui.editingCommentID = c.id
     }
@@ -2836,62 +2956,44 @@ private struct IssuePage: View, @MainActor Equatable {
         returnKeyboard()
     }
 
-    /// Keep a draft with its parent when moving to another thread or issue.
-    private func keepReply(on issue: IssueTarget) {
-        guard let root = ui.replyingTo, session.state(issue.accountID) != nil else { return }
-        Composer.handOverTyping()
-        guard !ui.replyDraft.isEmpty else { return }
-        Drafts.shared.update(issue) {
-            $0.keepReply(root, text: ui.replyDraft, mentions: ui.replyMentions)
-        }
-    }
-
     private func beginReply(_ root: String) {
-        guard !PendingID.holds(root) else { return }
+        guard live, !PendingID.holds(root), ui.editingCommentID == nil else { return }
         ui.broughtBack.remove(.reply)
-        ui.editingCommentID = nil
+        ui.replyRequest += 1
         guard ui.replyingTo != root else { return }
-        keepReply(on: target)
         let draft = Drafts.shared[target].replies?[root]
-        if draft != nil { Drafts.shared.update(target) { $0.replies?[root] = nil } }
         (ui.replyDraft, ui.replyMentions) = (draft?.text ?? "", draft?.mentions ?? [:])
         ui.replyingTo = root
     }
 
+    /// Escape closes the editor. Only the trash button explicitly discards a draft.
     private func cancelReply() {
+        Composer.handOverTyping()
         ui.replyingTo = nil
         (ui.replyDraft, ui.replyMentions) = ("", [:])
         returnKeyboard()
     }
 
-    /// Closes at once, the reply in its thread; one Jira refuses comes back in the composer, above anything typed since.
     private func postReply(_ root: String) {
         Composer.handOverTyping()
         let body = ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard live, !body.isEmpty, ui.sendingReplies.insert(target).inserted else { return }
-        let (t, text, mentions) = (target, ui.replyDraft, ui.replyMentions)
-        let write = postComment(ADFNode.document(markdown: body, mentions: mentions), parent: root)
+        guard live, ui.replyingTo == root, !body.isEmpty, !Drafts.shared.sendingReplies.contains(target) else { return }
+        let t = target
+        Drafts.shared.sendReply(t, root: root, message: .init(text: ui.replyDraft, mentions: ui.replyMentions))
+        let write = postComment(ADFNode.document(markdown: body, mentions: ui.replyMentions), parent: root)
         cancelReply()
         Task {
-            defer { ui.sendingReplies.remove(t) }
-            guard !(await write.value), jira?.account.cacheAccess.isRemoved == false else { return }
-            Composer.handOverTyping()
-            if store.key == t.key, store.account == t.accountID, !store.paused, !OutgoingWrites.shared.quitting,
+            let saved = await write.value
+            guard jira?.account.cacheAccess.isRemoved == false else { return }
+            Drafts.shared.sentReply(t, ok: saved)
+            guard !saved, store.key == t.key, store.account == t.accountID, !store.paused,
+                !OutgoingWrites.shared.quitting,
                 ui.editingCommentID == nil, ui.replyingTo == nil || ui.replyingTo == root,
-                Drafts.shared[t].replies?[root] == nil
-            {
-                if ui.replyingTo == nil {
-                    (ui.replyDraft, ui.replyMentions) = (text, mentions)
-                    ui.broughtBack.insert(.reply)
-                    ui.replyingTo = root
-                } else {
-                    ui.replyDraft = Drafts.joined(text, ui.replyDraft)
-                    ui.replyMentions.merge(mentions) { new, _ in new }
-                }
-            } else {
-                // Another editor may have the keyboard. Never put this reply under a different parent.
-                Drafts.shared.update(t) { $0.keepReply(root, text: text, mentions: mentions) }
-            }
+                let message = Drafts.shared[t].replies?[root]
+            else { return }
+            if ui.replyingTo == nil { ui.broughtBack.insert(.reply) }
+            (ui.replyDraft, ui.replyMentions) = (message.text, message.mentions)
+            ui.replyingTo = root
         }
     }
 
@@ -3007,6 +3109,8 @@ struct CommentComposer: View {
     let disabled: Bool
     let focusRequest: Int
     let uploadImage: (Data, String) async throws -> URL
+    var onStart: () -> Void = {}
+    var onCollapse: () -> Void = {}
     /// Shows the comment and posts it; true once Jira has it.
     let send: (ADFNode) -> Task<Bool, Never>
     @State private var text = ""
@@ -3024,22 +3128,37 @@ struct CommentComposer: View {
             text: $text, mentions: $mentions, placeholder: "Add a comment…  ⌘↩ to send", minHeight: 44,
             uploadImage: uploadImage, focus: $focused, focusRequest: focusRequest,
             actions: AnyView(
-                Button("Comment") { post() }
-                    .glassButton(prominent: true)
-                    // Only while this box has focus: the description and comment editors share the shortcut.
-                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                    .disabled(
-                        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || disabled
-                            || Drafts.shared.sending.contains(target))),
+                HStack(spacing: 10) {
+                    let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if !empty {
+                        DraftActions(
+                            focused: focused,
+                            collapse: {
+                                Composer.handOverTyping()
+                                onCollapse()
+                            }
+                        ) {
+                            Composer.handOverTyping()
+                            (text, mentions) = ("", [:])
+                            Drafts.shared.discardMessage(target, root: nil)
+                            sent += 1
+                        }
+                    }
+                    Button("Comment") { post() }
+                        .glassButton(prominent: true)
+                        .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                        .disabled(empty || disabled || Drafts.shared.sending.contains(target))
+                }),
             keep: { draft in
                 guard !access.isRemoved else { return }
                 used()
-                Drafts.shared.keep(target) { $0.comment = draft }
+                Drafts.shared.keep(target) { ($0.comment, $0.commentMentions) = (draft, mentions) }
             }, onUse: used, sent: sent
         )
         .id(firstUse == nil || firstUse == target ? nil : target)
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
         // swaps its text by hand.
+        .focusSoon($focused, if: focusRequest > 0)
         .onAppear { load(target) }
         .onChange(of: target) { _, new in load(new) }
         .onChange(of: Drafts.shared.sending.contains(target)) { _, sending in if !sending { load(target) } }
@@ -3053,6 +3172,7 @@ struct CommentComposer: View {
     }
 
     private func used() {
+        onStart()
         if firstUse == nil { firstUse = target }
     }
 
