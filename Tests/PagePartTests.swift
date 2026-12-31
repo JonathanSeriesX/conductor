@@ -1,3 +1,4 @@
+import Quartz
 import SwiftUI
 import Synchronization
 import XCTest
@@ -20,6 +21,16 @@ private final class PartsStub: StubProtocol {
         let line = method + " " + path.replacing(/.*\/issue/, with: "issue")
         Self.writes.withLock { $0.append((line, String(decoding: sent, as: UTF8.self))) }
         answer("", status: Self.refuses.withLock { $0 } ? 400 : 204)
+    }
+}
+
+/// Files asked for, each on its way until the test lets it land.
+private final class HeldFiles: StubProtocol {
+    static let held = Mutex<[@Sendable () -> Void]>([])
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override func startLoading() {
+        nonisolated(unsafe) let me = self
+        Self.held.withLock { $0.append { me.answer("text") } }
     }
 }
 
@@ -643,6 +654,40 @@ private final class PartsStub: StubProtocol {
         let empty = try await thread(filled: false)
         XCTAssertTrue(first === empty)
         XCTAssertTrue(views(empty, CommentRowView.self).allSatisfy(\.isHidden))
+    }
+
+    /// A file still coming down as the page moved on opened over the next issue (CON-487).
+    func testAFileThatLandsAfterThePageMovedOnStaysAway() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HeldFiles.self]
+        state.client.mediaSession = URLSession(configuration: config)
+        HeldFiles.held.withLock { $0 = [] }
+        let file = Attachment(
+            id: "7", filename: "a.txt", mimeType: "text/plain", size: 4,
+            content: state.account.site.appending(path: "7"), thumbnail: nil, created: .now, author: nil)
+        let folder = DiskCache.previewFolder(state.account)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var issue: Issue = try decode(issueJSON(more: #","comment":{"comments":[],"total":0}"#))
+        issue.fields.attachment = [file]
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        let w = page(store, embedded: true)
+        defer { w.close() }
+        await waitFor("no page") {
+            w.contentView?.layoutSubtreeIfNeeded()
+            return !views(w.contentView, CommentThreadView.self).isEmpty
+        }
+        try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onPreview(file)
+        await waitFor("not asked for") { HeldFiles.held.withLock { !$0.isEmpty } }
+
+        await store.load(state, key: "QA-2")
+        XCTAssertEqual(store.displayed?.key, "QA-2")
+        for land in HeldFiles.held.withLock({ $0 }) { land() }
+        await waitFor("not here") { FileManager.default.fileExists(atPath: folder.appending(path: "7/a.txt").path) }
+        try await Task.sleep(for: .milliseconds(200))  // time for it to open
+        XCTAssertNil(store.previewURL)
+        if QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared().close() }
     }
 
     private func picture(_ w: NSWindow) throws -> Data {

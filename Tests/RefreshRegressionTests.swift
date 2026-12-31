@@ -456,6 +456,84 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertTrue(store.gone)
     }
 
+    /// I or W while a page first loads: its answer is from before the write, and dropped. The reload after the write
+    /// brought the issue alone, so the page went without its children, link types and More Fields (CON-487).
+    @MainActor func testAWriteDuringTheFirstLoadStillBringsTheWholePage() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t"))
+        let store = IssueDetailStore()
+        /// As the page once Jira has taken a write.
+        func written() async -> [String] {
+            OutsideStub.jira.withLock { $0.requests = [] }
+            state.writes.committed("QA-1", id: nil)
+            await store.load(state, key: "QA-1", full: false)
+            return OutsideStub.jira.withLock { $0.requests.sorted() }
+        }
+        let light = ["comment", "editmeta", "issue", "transitions"]
+        OutsideStub.jira.withLock { $0.children = ["QA-3"] }
+
+        let first = Task { await store.load(state, key: "QA-1") }
+        while store.asking == nil { await Task.yield() }  // on its way, and nothing of it here before the write
+        _ = await written()
+        await first.value
+        XCTAssertEqual(store.children.map(\.key), ["QA-3"])
+        XCTAssertTrue(OutsideStub.jira.withLock { $0.requests.contains("more") })
+        let second = await written()
+        XCTAssertEqual(second, light, "the page has the rest already")
+
+        // As during a load that is not the first, or after one that failed.
+        OutsideStub.jira.withLock { ($0.children, $0.refused) = (["QA-3", "QA-4"], true) }
+        await store.load(state, key: "QA-1")
+        XCTAssertEqual(store.children.map(\.key), ["QA-3"])
+        OutsideStub.jira.withLock { $0.refused = false }
+        _ = await written()
+        XCTAssertEqual(store.children.map(\.key), ["QA-3", "QA-4"])
+        let last = await written()
+        XCTAssertEqual(last, light)
+    }
+
+    /// A deleted issue came back as it was, from memory or the disk, each time its page was opened. Cloud answers a
+    /// token it rejects with the same 404: those copies stay (CON-487).
+    @MainActor func testADeletedIssueLeavesNoCopyOfItsPage() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://outside.atlassian.net")!, email: "e", token: "t"))
+        let target = IssueTarget(accountID: state.id, key: "QA-1")
+        defer { try? FileManager.default.removeItem(at: DiskCache.folder(state.account)) }
+        func copies() async -> [Bool] {
+            await DiskCache.drained()
+            return [
+                IssueDetailStore.recentSeed(target, writes: state.writes) != nil,
+                DiskCache.load(Issue.self, account: state.account, name: "issue-QA-1") != nil,
+            ]
+        }
+        let store = IssueDetailStore()
+        for signedIn in [false, true] {
+            OutsideStub.jira.withLock { j in
+                j = .init()
+                j.signedIn = signedIn
+            }
+            await store.load(state, key: "QA-1")
+            let before = await copies()
+            XCTAssertEqual(before, [true, true])
+            OutsideStub.jira.withLock { $0.gone = true }
+            await store.load(state, key: "QA-1")
+            XCTAssertTrue(store.gone)
+            await waitFor { OutsideStub.jira.withLock { $0.requests.contains("myself") } }
+            if signedIn {
+                await waitFor { IssueDetailStore.recentSeed(target, writes: state.writes) == nil }
+            } else {
+                try await Task.sleep(for: .milliseconds(200))  // time for the answer to take them too
+            }
+            let after = await copies()
+            XCTAssertEqual(after, [!signedIn, !signedIn], "signed in \(signedIn)")
+        }
+    }
+
     @MainActor func testOverlappingChecksShareOnlyTheSameIssueRefresh() async throws {
         URLProtocol.registerClass(OutsideStub.self)
         defer { URLProtocol.unregisterClass(OutsideStub.self) }
@@ -821,6 +899,7 @@ private final class OutsideStub: StubProtocol {
         var reply: Reply?
         var refused = false
         var gone = false
+        var signedIn = true
         /// Requests for the full record, for the stamp and for the children.
         var (loads, stamps, childSearches) = (0, 0, 0)
     }
@@ -855,6 +934,10 @@ private final class OutsideStub: StubProtocol {
             if url.path().contains("/issue/QA-1") {
                 let name = fields.hasPrefix("summary,") ? "issue" : "more"
                 j.requests.append(stamp ? "stamp" : url.lastPathComponent == "QA-1" ? name : url.lastPathComponent)
+            }
+            if url.path().hasSuffix("/myself") {
+                j.requests.append("myself")
+                return j.signedIn ? (200, #"{"accountId":"me","displayName":"Me"}"#) : (401, "{}")
             }
             if url.path().hasSuffix("/approximate-count") {
                 j.counts.append(oauth ? "oauth" : "token")

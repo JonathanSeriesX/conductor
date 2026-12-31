@@ -142,6 +142,8 @@ final class IssueDetailStore {
     private(set) var displayed: IssueTarget?
     /// The issue a full load is asking Jira for now: its window coming on screen need not ask again.
     @ObservationIgnored private(set) var asking: IssueTarget?
+    /// The issue the last full load brought everything of; nil from the start of one to its end.
+    @ObservationIgnored private var whole: IssueTarget?
     private(set) var refreshing: IssueTarget?
     private(set) var manualRefreshes = 0
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
@@ -342,11 +344,13 @@ final class IssueDetailStore {
             !state.account.cacheAccess.isRemoved && holds(state, key) && revision == read
                 && state.writes.version(key) == version && check?.current != false
         }
-        if full { asking = IssueTarget(accountID: state.id, key: key) }
+        let target = IssueTarget(accountID: state.id, key: key)
+        // The reload after a write drops the load under way: until a full one has finished, it brings the rest too.
+        let full = full || whole != target
+        if full { (asking, whole) = (target, nil) }
         defer { if revision == read { asking = nil } }
         let client = state.client
         var pending: Task<Issue, Error>?
-        let target = IssueTarget(accountID: state.id, key: key)
         if !holds(state, key) || displayed != target, !preview(target, writes: state.writes) {
             self.key = key
             account = state.id
@@ -470,6 +474,12 @@ final class IssueDetailStore {
                 gone = true
                 issue = nil
                 Spotlight.remove(key, account: state.account)
+                // Cloud says the same to a token it rejects: its copies go only when Jira still knows the account.
+                Task {
+                    guard (try? await client.myself()) != nil else { return }
+                    Self.recent.removeAll { $0.target == target }
+                    DiskCache.removeAsync(account: state.account, name: "issue-\(key)")
+                }
                 return
             }
             if fromDrafts, !error.isCancelled {
@@ -504,6 +514,7 @@ final class IssueDetailStore {
             if let now, current() { update(\.allLabels, now) }
             if let list = await fresh.value, current() { update(\.allLabels, list) }
         }
+        if full, current(), !Task.isCancelled { whole = target }
     }
 
     /// Jira's last answer for the page, by the fields a change made outside the app moves.
@@ -1912,7 +1923,7 @@ private struct IssuePage: View, @MainActor Equatable {
     private func attachments(_ atts: [Attachment]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], alignment: .leading, spacing: 10) {
             ForEach(atts) { a in
-                AttachmentTile(attachment: a) { url in store.previewURL = url }
+                AttachmentTile(attachment: a, onPreview: opening())
                     .contextMenu {
                         Button("Quick Look", systemImage: "eye") { preview(a) }
                         Button("Open", systemImage: "arrow.up.forward.app") {
@@ -3046,9 +3057,16 @@ private struct IssuePage: View, @MainActor Equatable {
         }
     }
 
+    /// Quick Look for a file of the issue on screen, once it is down: not over another issue the page moved on to.
+    private func opening() -> (URL) -> Void {
+        let shown = store.displayed
+        return { url in if store.displayed == shown { store.previewURL = url } }
+    }
+
     private func preview(_ a: Attachment) {
         guard let c = jira?.client else { return }
-        Task { if let url = await AttachmentOpener.download(a, client: c) { store.previewURL = url } }
+        let open = opening()
+        Task { if let url = await AttachmentOpener.download(a, client: c) { open(url) } }
     }
 
     private func saveAs(_ a: Attachment) {

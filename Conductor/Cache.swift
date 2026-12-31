@@ -151,6 +151,11 @@ enum DiskCache {
         queue.async { save(value, account: account, name: name) }
     }
 
+    /// In line with the writes, so a copy saved a moment earlier goes too.
+    static func removeAsync(account: Account, name: String) {
+        queue.async { try? FileManager.default.removeItem(at: file(account, name)) }
+    }
+
     /// The last whole list queued by one page. ListRow is immutable, so an unchanged row
     /// usually costs only a pointer comparison, even in a list of thousands.
     struct ListSnapshot: Sendable {
