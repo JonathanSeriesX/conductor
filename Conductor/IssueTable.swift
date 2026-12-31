@@ -90,6 +90,7 @@ struct IssueTable: NSViewRepresentable {
     }
 
     func updateNSView(_ sv: NSScrollView, context: Context) {
+        context.coordinator.keepPlace(whenZoomingTo: context.environment.interfaceScale)
         // The list's two paces: a fold's, and the 0.35 s glide of rows that changed places.
         let animation = context.transaction.animation
         // The chips join the safe area, so AppKit's insets and the pocket under the toolbar take them in.
@@ -741,6 +742,28 @@ extension IssueTable {
         /// The list has been whole since it was opened: a window near its end holds on to the end. Before, its end is
         /// only where the rows so far stop.
         private var settled = false
+
+        private var scale: CGFloat = 1
+
+        /// AppKit changes the inset under the toolbar when the table scales. Hold
+        /// the first visible row relative to the chips as the column reflows.
+        func keepPlace(whenZoomingTo next: CGFloat) {
+            guard next != scale else { return }
+            scale = next
+            guard !opening, let scroll = outline?.enclosingScrollView else { return }
+            let place = anchor() ?? .top
+            let inset = scroll.contentInsets.top
+            let turn = listTurn
+            DispatchQueue.main.async { [weak self, weak scroll] in
+                guard let self, let scroll, listTurn == turn, scale == next else { return }
+                scroll.window?.layoutIfNeeded()
+                if case .row(let id, let offset) = place {
+                    restore(.row(id, offset - inset + scroll.contentInsets.top))
+                } else {
+                    restore(place)
+                }
+            }
+        }
 
         /// `duration`: the change's animation, nil for none. `fold`: a parent's subtasks folding out or in.
         func update(_ p: IssueTable, duration: Double?, fold: Bool = false) {

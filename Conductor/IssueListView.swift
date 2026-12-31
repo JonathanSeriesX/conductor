@@ -107,6 +107,7 @@ struct ListKey: Hashable, Codable, Sendable {
 
 @MainActor @Observable
 final class IssueListStore {
+    var expandedSearch = false
     private static let collapsedEpics = "collapsedEpics"
     private let defaults: UserDefaults
     private var folds: Set<String>
@@ -1230,6 +1231,9 @@ struct IssueListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: IssueListStore
     var sidebarFocused: FocusState<Bool>.Binding
+    var compactSearchWidth: CGFloat?
+    @Environment(\.interfaceScale) private var scale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var suggestingFor: Set<UUID>?
     @State private var matches: [(display: String, completion: String)] = []
     @State private var savingFilter = false
@@ -1385,8 +1389,16 @@ struct IssueListView: View {
         .searchable(text: $filters.text, placement: .toolbar, prompt: "Search, JQL, or paste a Jira link")
         // A prompt wider than the field (German, or the window at its 1100 pt minimum) ends in "…" rather than being
         // cut mid-word (CON-270); see `SearchFieldTruncation`.
-        .background(SearchFieldTruncation())
+        .background(
+            SearchFieldTruncation(compactWidth: compactSearchWidth, focused: searchFocused, query: filters.text) {
+                expanded in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { store.expandedSearch = expanded }
+            }
+        )
         .searchFocused($searchFocused)
+        .onChange(of: compactSearchWidth != nil) { _, compact in
+            store.expandedSearch = compact && searchFocused
+        }
         .searchSuggestions {
             // With nothing typed the list is the recent searches, and says so. Nothing at all (not even an
             // empty section) when there is nothing to offer, or an empty panel hangs under the field.
@@ -1411,7 +1423,7 @@ struct IssueListView: View {
         }
         .modifier(
             ListToolbar(
-                store: store, title: title, boardTarget: boardTarget, canSave: canSave,
+                scale: scale, store: store, title: title, boardTarget: boardTarget, canSave: canSave,
                 titleWidth: $titleWidth, sort: $filters.sort, savingFilter: $savingFilter)
         )
         .sheet(isPresented: $savingFilter) { FilterEditor(filters: filters) }
@@ -2175,6 +2187,7 @@ struct IssueListView: View {
 
 /// Keep the toolbar items intact while the search text changes but their titles and actions do not.
 private struct ListToolbar: ViewModifier {
+    let scale: CGFloat
     let store: IssueListStore
     let title: String
     let boardTarget: BoardTarget?
@@ -2186,7 +2199,7 @@ private struct ListToolbar: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
-        content.toolbar(id: "list") {
+        content.zoomableToolbar(id: "list", scale: scale) { scale in
             ToolbarItem(id: "title") {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
@@ -2221,6 +2234,7 @@ private struct ListToolbar: ViewModifier {
                 // until the toolbar's next layout.
                 // ponytail: a title wider than 270 still resizes the item and leans on ToolbarRelayout.
                 .frame(minWidth: 270, alignment: .leading)
+                .toolbarZoom(scale)
             }
             .glassTitle()
             ToolbarItem(id: "new") {
@@ -2230,6 +2244,7 @@ private struct ListToolbar: ViewModifier {
                     Label("New Issue", systemImage: "square.and.pencil")
                 }
                 .help("New issue (⌘N)")
+                .toolbarIcon(scale)
             }
             ToolbarItem(id: "board") {
                 if let b = boardTarget {
@@ -2239,6 +2254,7 @@ private struct ListToolbar: ViewModifier {
                         Label("Board", systemImage: "rectangle.split.3x1")
                     }
                     .help("Open the project board (⇧⌘B)")
+                    .toolbarIcon(scale)
                 }
             }
             ToolbarItem(id: "saveFilter") {
@@ -2249,6 +2265,7 @@ private struct ListToolbar: ViewModifier {
                 }
                 .help("Keep these filters and search in the sidebar (⌘S)")
                 .disabled(!canSave)
+                .toolbarIcon(scale)
             }
         }
     }
@@ -2268,6 +2285,7 @@ private struct ListCount: View {
 /// The rows and what reads them. A view of its own, so a page landing redraws the table, not the list's toolbar,
 /// chips and search around it.
 private struct IssueRows: View {
+    @Environment(\.interfaceScale) private var scale
     let store: IssueListStore
     @Binding var selection: Set<IssueTarget>
     @Binding var previewFocused: Bool
@@ -2328,7 +2346,7 @@ private struct IssueRows: View {
                         self.selection = [picked]
                     }
                 }),
-            chips: chips,
+            chips: scale > 1 ? 0 : chips,
             content: { i in
                 let d = shown[i]
                 let row = d.row
@@ -2359,8 +2377,9 @@ private struct IssueRows: View {
             list: store.shownKey,
             refresh: store.requestRefresh
         )
-        // Under the toolbar, the chips and the sidebar, as the List lay: its insets keep the rows clear of them.
-        .ignoresSafeArea()
+        // At normal size AppKit insets the rows under the toolbar and filter chips. When
+        // zoomed, lay out below both so the physical toolbar inset is not magnified again.
+        .ignoresSafeArea(edges: scale > 1 ? .bottom : .all)
         // VoiceOver's frame for the list is the part clear of them, as the List's was; SwiftUI sets it, not the table.
         .contentShape(.accessibility, Rectangle())
         .background(

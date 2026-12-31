@@ -553,6 +553,7 @@ enum Swimlanes: String, CaseIterable {
 }
 
 struct BoardView: View {
+    @AppStorage(AppZoom.key) private var zoom = 100
     let target: BoardTarget
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -569,6 +570,7 @@ struct BoardView: View {
     var body: some View {
         // Laid out once a pass and shared by the columns, headers, lane titles and subtitle: each worked the lanes
         // and columns out again, and the selection once per column (CON-314).
+        let scale = AppZoom.scale(zoom)
         let laid = store.lanes(swimlanes)
         let picked = selected
         ScrollView(.horizontal) {
@@ -638,7 +640,17 @@ struct BoardView: View {
         }
         .navigationTitle(store.board?.name ?? projectKey)
         .navigationSubtitle(subtitle(laid))
-        .toolbar(id: "board") {
+        .toolbar(removing: scale > 1 ? .title : nil)
+        .zoomableToolbar(id: "board", scale: scale) { scale in
+            if scale > 1 {
+                ToolbarItem(id: "boardTitle", placement: .navigation) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(store.board?.name ?? projectKey).font(.headline)
+                        Text(subtitle(laid)).font(.subheadline).foregroundStyle(.secondary)
+                    }.lineLimit(1).frame(maxWidth: 250, alignment: .leading).toolbarZoom(scale).padding(
+                        .leading, AppZoom.titleInset(scale))
+                }.glassTitle()
+            }
             ToolbarItem(id: "boardPicker") {
                 // Setters, not onChange: only a user's pick reloads, not the store's own assignments.
                 // Menus pull down under the button; a pop-up picker centres its chosen row on the pointer and
@@ -659,7 +671,7 @@ struct BoardView: View {
                     } label: {
                         Text(store.board?.name ?? String(localized: "Board")).lineLimit(1)
                     }
-                    .frame(maxWidth: 220).fixedSize()  // its own width, up to 220; the toolbar would squeeze it to "…"
+                    .frame(maxWidth: 220).fixedSize().toolbarZoom(scale)  // its own width, up to 220; the toolbar would squeeze it to "…"
                 }
             }
             ToolbarItem(id: "sprintPicker") {
@@ -679,7 +691,7 @@ struct BoardView: View {
                     } label: {
                         Text(store.sprint.map(sprintTitle) ?? String(localized: "Sprint")).lineLimit(1)
                     }
-                    .frame(maxWidth: 260).fixedSize()
+                    .frame(maxWidth: 260).fixedSize().toolbarZoom(scale)
                 }
             }
             ToolbarItem(id: "swimlanes") {
@@ -691,6 +703,7 @@ struct BoardView: View {
                     Text(swimlanes.title)
                 }
                 .help("Group cards into swimlanes")
+                .toolbarZoom(scale)
             }
             ToolbarItem(id: "openInBrowser") {
                 Button {
@@ -701,6 +714,7 @@ struct BoardView: View {
                     Label("Open in Browser", systemImage: "safari")
                 }
                 .help("Open this board on the web")
+                .toolbarIcon(scale)
             }
             ToolbarItem(id: "refresh") {
                 Button {
@@ -709,6 +723,7 @@ struct BoardView: View {
                     Label("Refresh Board", systemImage: "arrow.clockwise")
                 }
                 .help("Refresh Board (⌘R)")
+                .toolbarIcon(scale)
             }
         }
         .onReceive(session.issueChanges) { change in
@@ -728,6 +743,7 @@ struct BoardView: View {
             }
         )
         .errorAlert($store.error)
+        .interfaceZoom()
         .frame(minWidth: 700, minHeight: 400)
     }
 

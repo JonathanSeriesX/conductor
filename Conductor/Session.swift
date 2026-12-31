@@ -1078,7 +1078,7 @@ final class Session {
         writeTicks[key, default: 0] += 1
         listTick += 1
     }
-    /// What the list window showed last, so one opened afresh (⌘0) continues there. A launch starts from the window's
+    /// What the list window showed last, so one opened afresh (⇧⌘0) continues there. A launch starts from the window's
     /// at quit, if one was open; with none the "Open at launch" setting decides.
     @ObservationIgnored var lastFilters: ListFilters?
     /// The list of the main window while it is open, known before the system hands the window's own state back.

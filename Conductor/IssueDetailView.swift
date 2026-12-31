@@ -847,6 +847,8 @@ private struct IssuePage: View, @MainActor Equatable {
     // Editing state
     /// Too near the bottom of the window for the labels editor to open below its row: see `LabelsSide`.
     @State private var labelsSide = LabelsSide()
+    @Environment(\.interfaceScale) private var scale
+    @State private var narrow = false
     @State private var isDropTargeted = false
     @FocusState private var summaryFocused: Bool
     @FocusState private var descriptionFocused: Bool
@@ -1040,36 +1042,42 @@ private struct IssuePage: View, @MainActor Equatable {
                         if embedded {
                             // The preview column is narrow: the fields go under the body, the first four above the comments.
                             cards
-                            metadata {
-                                part { $0.statusField }
-                                part { $0.assigneeField }
-                                part { $0.priorityField }
-                                part { $0.reporterField }
-                            }
-                            .pageTarget(PageTarget.fields, in: pageReveal)
+                            keyFields
                             commentsCard
                             metadata { fields }
                             part { $0.moreFields(columns: 2) }
                         } else {
-                            HStack(alignment: .top, spacing: 16) {
+                            // Keep the editors and their selections alive when the second column moves below.
+                            let stacked = scale > 1 && narrow
+                            let columns =
+                                stacked
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                                : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                            columns {
                                 VStack(alignment: .leading, spacing: 16) {
                                     cards
+                                    if stacked { keyFields }
                                     commentsCard
                                 }
                                 VStack(alignment: .leading, spacing: 16) {
-                                    GlassCard {
-                                        VStack(alignment: .leading, spacing: 14) {
-                                            part { $0.statusField }
-                                            part { $0.priorityField }
-                                            part { $0.assigneeField }
-                                            part { $0.reporterField }
-                                            fields
+                                    if stacked {
+                                        metadata { fields }
+                                        part { $0.moreFields(columns: 2) }
+                                    } else {
+                                        GlassCard {
+                                            VStack(alignment: .leading, spacing: 14) {
+                                                part { $0.statusField }
+                                                part { $0.priorityField }
+                                                part { $0.assigneeField }
+                                                part { $0.reporterField }
+                                                fields
+                                            }
+                                            .font(.callout)
                                         }
-                                        .font(.callout)
+                                        part { $0.moreFields(columns: 1) }
                                     }
-                                    part { $0.moreFields(columns: 1) }
                                 }
-                                .frame(width: 250)
+                                .frame(width: stacked ? nil : 250)
                                 // One stop of its own: VoiceOver walks a page by position, and went from the body to a
                                 // field and back at every line the two columns share.
                                 .accessibilityElement(children: .contain)
@@ -1098,6 +1106,11 @@ private struct IssuePage: View, @MainActor Equatable {
             }
             // The toolbar has no background, so blur what scrolls under it instead of letting buttons sit on text.
             .modifier(ScrolledWatch(on: embedded))
+            .onGeometryChange(for: Bool.self) {
+                $0.size.width < 660
+            } action: {
+                narrow = $0
+            }
             // When the next issue is on screen, not when it was asked for: the previous one stays until then. By
             // its id too: the same key on another site is another issue.
             // From the first issue on: a preview that was empty meanwhile comes back on a new page.
@@ -1394,6 +1407,16 @@ private struct IssuePage: View, @MainActor Equatable {
                 .buttonStyle(.plain).foregroundStyle(.tertiary).help("Activity history (⌥⌘Y)").padding(18)
             }
         }
+    }
+
+    private var keyFields: some View {
+        metadata {
+            part { $0.statusField }
+            part { $0.assigneeField }
+            part { $0.priorityField }
+            part { $0.reporterField }
+        }
+        .pageTarget(PageTarget.fields, in: pageReveal)
     }
 
     /// Two columns whatever the width: one would leave half the card empty, three would squeeze the values.
@@ -2197,6 +2220,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 .help("Back to the previous issue (⌘[)")
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(back == nil)
+                .toolbarIcon(scale)
             }
         }
         // A window's title is the crumb, with Back before it (see WindowTitle).
@@ -2210,11 +2234,13 @@ private struct IssuePage: View, @MainActor Equatable {
                         key: page.key, back: page.back, forward: page.forward, open: page.open)
                 }
                 .id(ObjectIdentifier(store))  // a window opening has its title at once, no step from the last one's
+                .toolbarZoom(scale, limit: back == nil ? AppZoom.toolbarLimit : 1.4)
+                .padding(.leading, AppZoom.titleInset(scale))
             }
             .glassTitle()
         }
         ToolbarItem {
-            part { $0.refreshButton }
+            part { $0.refreshButton }.toolbarIcon(scale)
         }
         // A window's history sits with Refresh; the preview keeps it on the Description card.
         if !embedded {
@@ -2226,6 +2252,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 }
                 .help("Activity history (⌥⌘Y)")
                 .disabled(!store.hasIssue)
+                .toolbarIcon(scale)
             }
         }
         // The Issue menu's actions, one click each, in one group; Copy Link and Open in Browser stay in the menu
@@ -2235,7 +2262,9 @@ private struct IssuePage: View, @MainActor Equatable {
         } else if embedded {
             ToolbarItem { Spacer() }
         }
-        actionItems  // the search field after it brings its own flexible space
+        if !embedded || list?.expandedSearch != true {
+            actionItems  // the search field after it brings its own flexible space
+        }
     }
 
     /// Apart from the toolbar around it, which would be made anew as a write starts and ends.
@@ -2269,6 +2298,7 @@ private struct IssuePage: View, @MainActor Equatable {
             }
             .help("Attach files (⌥⌘A). You can also drop them anywhere or paste an image.")
             .disabled(!store.hasIssue)
+            .toolbarIcon(scale)
         }
         ToolbarItem {
             Button {
@@ -2287,6 +2317,7 @@ private struct IssuePage: View, @MainActor Equatable {
                         ? "A subtask can't have subtasks in Jira" : "Create subtask (⇧⌘N)"
             )
             .disabled(!store.hasIssue || shown.issuetype.isSubtask)
+            .toolbarIcon(scale)
         }
         ToolbarItem {
             Button {
@@ -2302,6 +2333,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     addLink(type, from: outward, to: inward)
                 }
             }
+            .toolbarIcon(scale)
         }
         ToolbarItem {
             Button {
@@ -2318,6 +2350,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     logWork(.init(seconds: seconds, comment: comment, started: started))
                 }
             }
+            .toolbarIcon(scale)
         }
         ToolbarItem {
             Button {
@@ -2334,6 +2367,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     }
                 }
             }
+            .toolbarIcon(scale)
         }
     }
 

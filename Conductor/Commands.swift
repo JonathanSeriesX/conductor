@@ -201,6 +201,8 @@ enum Shortcuts {
 /// Menu bar commands that act on whatever the key window shows.
 struct AppCommands: Commands {
     let session: Session
+    @AppStorage(AppZoom.key) private var zoomPreference = 100
+    private var zoom: Int { AppZoom.percent(zoomPreference) }
     @FocusedValue(\.refreshCommand) private var focusedRefresh
     private var refresh: RefreshCommand? {
         if let page = session.keyIssue { return .issue(page.store, page.target) }
@@ -211,6 +213,20 @@ struct AppCommands: Commands {
     @FocusedValue(\.listActions) private var list
     @FocusedValue(\.selectedLinks) private var links
     @Environment(\.openWindow) private var openWindow
+
+    private func setZoom(_ value: Int) {
+        zoomPreference = AppZoom.percent(value)
+        // Reflow can move the active draft below the window even though it kept focus.
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable else { return }
+        DispatchQueue.main.async { [weak editor] in
+            guard let editor, let window = editor.window, window.firstResponder === editor else { return }
+            window.layoutIfNeeded()
+            editor.scrollRangeToVisible(editor.selectedRange())
+            if let box = editor.enclosingScrollView, box.documentView === editor {
+                box.scrollToVisible(box.bounds.insetBy(dx: 0, dy: -12))
+            }
+        }
+    }
 
     var body: some Commands {
         // Takes ⌘F away from the text-editing Find panel: in this app, Find means the issue search.
@@ -262,8 +278,8 @@ struct AppCommands: Commands {
                 .disabled(refresh == nil)
         }
         CommandGroup(before: .windowList) {
-            // Mail's "Message Viewer" ⌘0: the list window, after it was closed behind an issue window.
-            Button("Issues") { showMain(openWindow) }.keyboardShortcut("0")
+            // Reopen the list window after it was closed behind an issue window.
+            Button("Issues") { showMain(openWindow) }.keyboardShortcut("0", modifiers: [.command, .shift])
             // No Divider after it: a group placed before another shares one line with it.
             Button("Bin") { openWindow(id: "bin") }
             Divider()
@@ -272,6 +288,13 @@ struct AppCommands: Commands {
         // this one, two lines on each side. First in the View menu now, this group's leading separator is the
         // menu's first item, which AppKit hides, and it shares one line with Show Sidebar below.
         CommandGroup(before: .sidebar) {
+            Button("Zoom In") { setZoom(zoom + 10) }
+                .keyboardShortcut("+").disabled(zoom >= AppZoom.range.upperBound)
+            Button("Zoom Out") { setZoom(zoom - 10) }
+                .keyboardShortcut("-").disabled(zoom <= AppZoom.range.lowerBound)
+            Button("Actual Size") { setZoom(100) }
+                .keyboardShortcut("0").disabled(zoom == 100)
+            Divider()
             Button("Open Board") { if let b = list?.board { openWindow(id: "board", value: b) } }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
                 .disabled(list?.board == nil)

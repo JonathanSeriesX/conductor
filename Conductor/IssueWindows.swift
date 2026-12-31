@@ -467,6 +467,7 @@ private struct IssueWindowRoot: View {
 
     var body: some View {
         IssueWindow(target: Binding(get: { page.target }, set: move), store: page.store)
+            .interfaceZoom()
             .background(MenuActions(page: page)).environment(session)
             .modifier(KeptPageAppearance(store: page.store))
     }

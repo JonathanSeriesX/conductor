@@ -175,7 +175,7 @@ struct HistoryView: View {
         // in the middle, and the list's arrival pushed it out to the edges.
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .background(Backdrop())
-        .navigationTitle(Text("History of \(target.key)"))
+        .zoomTitle(Text("History of \(target.key)"))
         .onChange(of: session.accounts.contains { $0.id == target.accountID }) { _, present in
             if !present { dismiss() }
         }

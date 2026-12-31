@@ -529,7 +529,7 @@ struct SidebarView: View {
                         }
                     }
                     .onGeometryChange(for: CGRect.self) {
-                        $0.frame(in: .global)
+                        $0.frame(in: .named("sidebarAccounts"))
                     } action: {
                         dropFrames.headers[st.id] = $0
                     }
@@ -560,7 +560,7 @@ struct SidebarView: View {
                 } header: {
                     Color.clear.frame(height: 1)
                         .onGeometryChange(for: CGRect.self) {
-                            $0.frame(in: .global)
+                            $0.frame(in: .named("sidebarAccounts"))
                         } action: {
                             dropFrames.end = $0
                         }
@@ -608,7 +608,7 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         // The part in view: the title bar sits above it and the bottom bar below.
         .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .global)
+            $0.frame(in: .named("sidebarAccounts"))
         } action: {
             dropFrames.list = $0
         }
@@ -620,8 +620,9 @@ struct SidebarView: View {
                 InsertionLine().padding(.leading, 20).padding(.trailing, 11).offset(y: y - 3.5)
             }
         }
+        // DropInfo and the insertion line both use points inside the zoomed list.
+        .coordinateSpace(.named("sidebarAccounts"))
         .navigationTitle("Conductor")
-        .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         .bottomBar {
             let offline = downCount > 1 || (downCount == 0 && Connectivity.shared.isOffline)
             // Read progress only on the first download, never on every tick of a catch-up pass.

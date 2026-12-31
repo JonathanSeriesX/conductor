@@ -40,6 +40,7 @@ struct ConductorApp: App {
         if Self.hostingTests {
             UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
         } else {
+            AppZoom.setInitialZoom(in: .standard, domain: Bundle.main.bundleIdentifier!)
             UserDefaults.standard.set(true, forKey: "NSQuitAlwaysKeepsWindows")
         }
         LaunchProbe.once("defaults.set")
@@ -106,7 +107,7 @@ struct ConductorApp: App {
         // A window of its own, not a sheet: the list and other issues stay usable while an issue is written.
         WindowGroup("New Issue", id: "create", for: CreateRequest.self) { $request in
             if let request {
-                CreateIssueView(request: request, session: session).environment(session)
+                CreateIssueView(request: request, session: session).environment(session).interfaceZoom(fit: true)
             }
         }
         .windowResizability(.contentSize)
@@ -115,14 +116,14 @@ struct ConductorApp: App {
         // An issue's History tab, read-only, beside its page.
         WindowGroup("History", id: "history", for: IssueTarget.self) { $target in
             if let t = target {
-                HistoryView(target: t).environment(session)
+                HistoryView(target: t).environment(session).interfaceZoom()
             }
         }
         .defaultSize(width: 600, height: 480)
 
         // Deleted comments, attachments, links, work logs, parents, filters and status changes, with a way back.
         Window("Bin", id: "bin") {
-            BinView().environment(session)
+            BinView().environment(session).interfaceZoom()
         }
         .defaultSize(width: 560, height: 420)
         // The Window menu's "Bin" is the app's own, beside "Issues"; SwiftUI's would be a second.
@@ -130,7 +131,7 @@ struct ConductorApp: App {
 
         // Signed out: a card of its own, the size of the form, with the traffic lights and no title bar.
         Window("Conductor", id: "login") {
-            LoginView().environment(session)
+            LoginView().environment(session).interfaceZoom(fit: true)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
@@ -143,7 +144,7 @@ struct ConductorApp: App {
         // Settings › Add Account… opens a separate window so it stays in front of Settings (CON-272).
         // Add or Cancel closes it without touching the main window.
         Window("Add Account", id: "addAccount") {
-            LoginView(isSheet: true).environment(session)
+            LoginView(isSheet: true).environment(session).interfaceZoom(fit: true)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
@@ -152,7 +153,7 @@ struct ConductorApp: App {
         .commandsRemoved()
 
         Settings {
-            SettingsView().environment(session)
+            SettingsView().environment(session).interfaceZoom(fit: true)
         }
     }
 }
@@ -281,6 +282,13 @@ struct RootView: View {
     }
     /// The list toolbar's title item, measured: the list column is never narrower than its toolbar.
     @State private var listTitleWidth: CGFloat = 0
+    @AppStorage(AppZoom.key) private var zoom = 100
+    @State private var splitScale: CGFloat = 1
+    @State private var compactSearchWidth: CGFloat?
+    private var toolbarBackground: Visibility {
+        guard #available(macOS 26, *), previewed != nil, compactSearchWidth != nil else { return .automatic }
+        return .hidden
+    }
     @State private var restored = false
     /// An issue has been previewed in this window, by the user or by the restore: from then on the stored
     /// selection is only written. SceneStorage echoes a value written seconds earlier as a change of its own, and
@@ -304,21 +312,28 @@ struct RootView: View {
                     ProgressView()
                 }
             } else if !session.needsSignIn {
+                let factor = min(AppZoom.scale(zoom), splitScale)
+                let minimum = AppZoom.listWidth(title: listTitleWidth, scale: factor)
                 NavigationSplitView {
                     SidebarView(filters: $filters, focused: $sidebarFocused)
+                        .safeAreaPadding(.top, AppZoom.toolbarExtra(factor) / factor)
+                        .interfaceZoom(factor)
+                        .navigationSplitViewColumnWidth(min: 200 * factor, ideal: 240 * factor)
                 } content: {
                     IssueListView(
                         filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore,
-                        sidebarFocused: $sidebarFocused
+                        sidebarFocused: $sidebarFocused, compactSearchWidth: previewed == nil ? nil : compactSearchWidth
                     )
                     .id(ObjectIdentifier(listStore))
+                    .interfaceZoom(factor)
                     // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window
                     // on a 13" MacBook Air, after the sidebar. And never narrower than its toolbar: the
                     // title never truncates, so a long "sorted by" (German) would otherwise push the
                     // toolbar past the column and its divider off the split. Only here: the modifier is
                     // ignored deeper down.
                     // ponytail: 150 stands for the three buttons and the toolbar's insets; remeasure if they change.
-                    .navigationSplitViewColumnWidth(min: max(420, listTitleWidth + 150), ideal: 460)
+                    .background(ZoomDividers(scale: factor, minimum: minimum))
+                    .navigationSplitViewColumnWidth(min: minimum, ideal: max(minimum, 460 * factor))
                 } detail: {
                     if let sel = previewed {
                         // Nil-safe: SwiftUI reads the binding once more after Escape emptied the selection.
@@ -329,6 +344,12 @@ struct RootView: View {
                                 embedded: true
                             )
                             .environment(listStore)
+                            .interfaceZoom(factor)
+                        }
+                        .onGeometryChange(for: CGFloat?.self) { proxy in
+                            AppZoom.compactSearchWidth(preview: proxy.size.width, scale: factor)
+                        } action: {
+                            compactSearchWidth = $0
                         }
                     } else {
                         ContentUnavailableView(
@@ -336,6 +357,7 @@ struct RootView: View {
                             systemImage: "doc.text"
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(Backdrop())
+                        .interfaceZoom(factor)
                         // Said, not left to the page's going: after a launch that brought the selection back, the
                         // menu bar and the single keys kept the page's actions and wrote to an issue no longer shown.
                         .focusedSceneValue(\.issueActions, nil)
@@ -351,12 +373,24 @@ struct RootView: View {
                                     Label("Refresh List", systemImage: "arrow.clockwise")
                                 }
                                 .help("Refresh List (⌘R)")
+                                .toolbarIcon(factor)
                             }
                             ToolbarItem { EmptyView() }.glassTitle()
                         }
                     }
                 }
+                // AppKit fades the whole preview when its automatic toolbar backdrop
+                // retreats after search. The preview already draws its own ToolbarBand.
+                .toolbarBackgroundVisibility(toolbarBackground, for: .windowToolbar)
                 .focusedSceneValue(\.refreshCommand, .list(listStore, preview: previewed != nil))
+                .background { if factor > 1 { ZoomResolution(scale: factor) } }
+                // Scale all three columns together while leaving the preview at least 380 points
+                // beside the 200-point sidebar and the 420-point list.
+                .onGeometryChange(for: CGFloat.self) { [zoom, listTitleWidth] in
+                    zoom > 100 ? AppZoom.splitScale(width: $0.size.width, title: listTitleWidth) : 1
+                } action: {
+                    splitScale = $0
+                }
                 .background(
                     IssueKeyMonitor { e, issue in
                         if let t = listStore.travelling, let on = IssueListStore.keyWhileTravelling(e) {
@@ -524,16 +558,8 @@ struct RootView: View {
         if issueActions?.isEditing == true { return e }
         // A popover closes before the preview does.
         if NSApp.keyWindow !== e.window || e.window?.showsPopover == true { return e }
-        if let tv = e.window?.firstResponder as? NSTextView, let window = e.window {
-            // A field editor here is the search field's (the summary editor returned above; popover fields come
-            // with their window): it no longer clears itself on Tahoe, so clear it. A comment box just gives the
-            // keyboard back to the list.
-            if tv.isFieldEditor {
-                guard tv.delegate is NSSearchField else { return e }
-                filters.text = ""
-            }
-            window.focusList()
-            return nil
+        if let window = e.window, window.firstResponder is NSTextView {
+            return window.escapeEditor { filters.text = "" } ? nil : e
         }
         // The ladder: a search with text clears before the selection does, wherever the keyboard is.
         if !filters.text.isEmpty {
@@ -562,7 +588,7 @@ struct RootView: View {
     }
 
     /// The list a window opens on, `stored` being the system's for it: one it restored keeps its list; one opened with
-    /// ⌘0 continues the last list, as a launch does the window's at quit; else the "Open at launch" list.
+    /// ⇧⌘0 continues the last list, as a launch does the window's at quit; else the "Open at launch" list.
     static func opening(_ session: Session?, stored: String = "") -> ListFilters? {
         guard let session else { return nil }
         let kept = try? JSONDecoder().decode(ListFilters.self, from: Data(stored.utf8))

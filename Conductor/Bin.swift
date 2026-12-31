@@ -314,6 +314,7 @@ final class SnapshotWriter<Value: Encodable & Sendable>: @unchecked Sendable {
 }
 
 struct BinView: View {
+    @Environment(\.interfaceScale) private var scale
     @Environment(Session.self) private var session
     @State private var error: String?
     @State private var emptying = false
@@ -346,11 +347,12 @@ struct BinView: View {
         }
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
         .background(Backdrop())
-        .navigationTitle("Bin")
+        .zoomTitle(Text("Bin"))
         .toolbar {
             ToolbarItem {
                 Button("Empty Bin", systemImage: "trash.slash") { emptying = true }
                     .disabled(bin.shown.isEmpty)
+                    .toolbarIcon(scale)
                     // The one dialog left, as the Finder's: this is the step that cannot be taken back.
                     .confirmationDialog("Empty the Bin?", isPresented: $emptying, titleVisibility: .visible) {
                         Button("Empty Bin", role: .destructive) { bin.empty() }

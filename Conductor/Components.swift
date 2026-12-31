@@ -911,10 +911,63 @@ struct ToolbarRelayout: NSViewRepresentable {
 /// which AppKit's search field leaves at clipping, and `.truncationMode` never reaches it: the field is AppKit's, in
 /// the toolbar, outside the SwiftUI tree. Set on the window's search items as they are, and as the toolbar adds one.
 struct SearchFieldTruncation: NSViewRepresentable {
+    static let compactID = "compactSearch"
+    var compactWidth: CGFloat?
+    var focused: Bool
+    var query: String
+    var onExpansion: (Bool) -> Void
     func makeNSView(context: Context) -> Applier { Applier() }
-    func updateNSView(_ view: Applier, context: Context) { view.apply() }
+    func updateNSView(_ view: Applier, context: Context) {
+        view.onExpansion = onExpansion
+        view.compactWidth = compactWidth
+        view.focused = focused
+        view.query = query
+        view.apply()
+    }
 
     final class Applier: NSView {
+        var compactWidth: CGFloat?
+        var focused = false
+        var query = ""
+        var onExpansion: ((Bool) -> Void)?
+        private var expanded = false
+        // AppKit pins a nonempty field open. Leave the filter in SwiftUI and
+        // clear only the editor while it folds, without sending a search action.
+        @objc private func editingEnded(_ n: Notification) {
+            guard compactWidth != nil, let field = n.object as? NSSearchField,
+                field === collapsed?.firstItem, !field.stringValue.isEmpty
+            else { return }
+            field.stringValue = ""
+        }
+
+        private func restoreQuery(in field: NSSearchField) {
+            if field.stringValue.isEmpty && !query.isEmpty { field.stringValue = query }
+        }
+
+        // AppKit sets focus at the end of the opening animation. Move the
+        // actions aside on its first frame and restore them on the last.
+        @objc private func widthChanged(_ n: Notification) {
+            guard let field = n.object as? NSSearchField, field === collapsed?.firstItem, compactWidth != nil else {
+                return
+            }
+            let active = field.frame.width > AppZoom.controlSize + 1
+            if expanded != active {
+                expanded = active
+                if active { restoreQuery(in: field) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.compactWidth != nil, self.expanded == active else { return }
+                    self.onExpansion?(active)
+                }
+            }
+        }
+        @objc private func lostKeyWindow() {
+            guard compactWidth != nil, let item = searchItem, item.searchField.currentEditor() != nil else { return }
+            item.endSearchInteraction()
+        }
+
+        private var collapsed: NSLayoutConstraint?
+        private var limit: NSLayoutConstraint?
+        private var preferred: CGFloat?
         nonisolated(unsafe) private var observer: (any NSObjectProtocol)?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -923,7 +976,11 @@ struct SearchFieldTruncation: NSViewRepresentable {
             super.viewDidMoveToWindow()
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
-            guard window != nil else { return }
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            guard let window else { return }
+            center.addObserver(
+                self, selector: #selector(lostKeyWindow), name: NSWindow.didResignKeyNotification, object: window)
             apply()
             // SwiftUI fills the toolbar in after the content joins the window; the item is added a turn later.
             observer = NotificationCenter.default.addObserver(
@@ -940,7 +997,63 @@ struct SearchFieldTruncation: NSViewRepresentable {
             (window?.toolbar?.items ?? []).compactMap { ($0 as? NSSearchToolbarItem)?.searchField }
         }
 
-        func apply() { fields.forEach(SearchFieldTruncation.truncateTail) }
+        private var searchItem: NSSearchToolbarItem? {
+            window?.toolbar?.items.lazy.compactMap { $0 as? NSSearchToolbarItem }.first
+        }
+
+        func apply() {
+            guard let item = searchItem else { return }
+            let field = item.searchField
+            SearchFieldTruncation.truncateTail(field)
+            if let compactWidth {
+                if collapsed?.firstItem !== field {
+                    collapsed?.isActive = false
+                    limit?.isActive = false
+                    preferred = item.preferredWidthForSearchField
+                    if field.currentEditor() == nil && !focused && !query.isEmpty {
+                        field.stringValue = ""
+                    }
+                    // A soft constraint asks for the native magnifier. AppKit can override
+                    // it for clicks, keyboard focus and accessibility actions.
+                    let constraint = field.widthAnchor.constraint(lessThanOrEqualToConstant: AppZoom.controlSize)
+                    let center = NotificationCenter.default
+                    center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+                    center.removeObserver(self, name: NSControl.textDidEndEditingNotification, object: nil)
+                    center.addObserver(
+                        self, selector: #selector(widthChanged), name: NSView.frameDidChangeNotification, object: field)
+                    center.addObserver(
+                        self, selector: #selector(editingEnded), name: NSControl.textDidEndEditingNotification,
+                        object: field)
+                    constraint.identifier = SearchFieldTruncation.compactID
+                    constraint.priority = .defaultLow
+                    constraint.isActive = true
+                    collapsed = constraint
+                    // preferredWidth is read on focus. A resize while editing
+                    // also needs to shrink the live field clear of Refresh.
+                    let maximum = field.widthAnchor.constraint(lessThanOrEqualToConstant: compactWidth)
+                    maximum.priority = .init(rawValue: 999)
+                    maximum.isActive = true
+                    limit = maximum
+                }
+                // A query entered before the preview opened pins the native
+                // minimum at 240 pt. Release the cap as soon as focus returns.
+                let maximum =
+                    !focused && !query.isEmpty && field.currentEditor() == nil
+                    ? AppZoom.controlSize : compactWidth
+                if limit?.constant != maximum { limit?.constant = maximum }
+                if item.preferredWidthForSearchField != compactWidth {
+                    item.preferredWidthForSearchField = compactWidth
+                }
+            } else if let collapsed {
+                collapsed.isActive = false
+                limit?.isActive = false
+                limit = nil
+                if let preferred { item.preferredWidthForSearchField = preferred }
+                self.collapsed = nil
+                expanded = false
+                restoreQuery(in: field)
+            }
+        }
 
         /// Text the app itself puts in the field (a saved list's, a link's key) keeps, on Sequoia, the colour SwiftUI
         /// resolved for it then: black on dark after a change of appearance (CON-359). Put in anew, it follows.
@@ -966,6 +1079,18 @@ struct SearchFieldTruncation: NSViewRepresentable {
 }
 
 extension NSWindow {
+    /// Escape clears the search field explicitly on Tahoe. A comment box gives
+    /// the keyboard back to the list without discarding its draft.
+    func escapeEditor(clearSearch: () -> Void) -> Bool {
+        guard let editor = firstResponder as? NSTextView else { return false }
+        if editor.isFieldEditor {
+            guard editor.delegate is NSSearchField else { return false }
+            clearSearch()
+        }
+        focusList()
+        return true
+    }
+
     /// Puts the keyboard on the issue list (the window's table), or on nothing when there is none.
     func focusList() { makeFirstResponder(contentView.flatMap(firstTable)) }
 
@@ -1468,7 +1593,11 @@ final class PageKeyView: NSView {
                     sv.bounds.contains(sv.convert(e.locationInWindow, from: nil))
                 else { return e }
                 DispatchQueue.main.async {
-                    if w.firstResponder is NSTableView || w.firstResponder === w { w.makeFirstResponder(self) }
+                    if w.firstResponder is NSTableView || w.firstResponder === w
+                        || IssueListView.searchFieldEditing(w.firstResponder)
+                    {
+                        w.makeFirstResponder(self)
+                    }
                 }
                 return e
             } as Any)
