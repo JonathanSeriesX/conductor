@@ -3,7 +3,117 @@ import XCTest
 
 @testable import Conductor
 
+/// An account dragged over a window, as AppKit tells its destination of one.
+private final class AccountDrag: NSObject, NSDraggingInfo {
+    let draggingDestinationWindow: NSWindow?
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    let draggingLocation: NSPoint
+    let draggingSourceOperationMask = NSDragOperation.move
+    let draggingSource: Any? = nil
+    let draggingSequenceNumber = 1
+    let draggedImage: NSImage? = nil
+    var draggedImageLocation: NSPoint { draggingLocation }
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+
+    @MainActor init(_ id: UUID, at point: NSPoint, over window: NSWindow) {
+        (draggingLocation, draggingDestinationWindow) = (point, window)
+        super.init()
+        draggingPasteboard.clearContents()
+        draggingPasteboard.setString(id.uuidString, forType: .init("org.evgenii.conductor.account"))
+    }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+}
+
 final class ScrollTests: XCTestCase {
+    /// CON-509. The line of a dragged account sat the toolbar's height under the gap it stood for: the headers' frames
+    /// were the window's, the line's the list's. At any zoom, and with the sidebar scrolled.
+    @MainActor func testADraggedAccountsLineSitsInTheGapAboveAHeader() throws {
+        struct Sidebar: View {
+            let zoom: CGFloat
+            @FocusState var focused: Bool
+            var body: some View {
+                NavigationSplitView {
+                    SidebarView(filters: .constant(ListFilters()), focused: $focused).interfaceZoom(zoom)
+                        .navigationSplitViewColumnWidth(300)
+                } detail: {
+                    Text("issues").toolbar { Button("New") {} }
+                }
+            }
+        }
+        let session = Session(accounts: [])
+        for n in 1...3 {
+            let site = try XCTUnwrap(URL(string: "https://drag-\(n).invalid"))
+            session.attach(AccountState(account: Account(site: site, email: "e", token: "t")))
+        }
+        for (zoom, scrolled) in [(1, 0), (1, 60), (1.5, 0), (1.5, 60)] as [(CGFloat, CGFloat)] {
+            let host = NSHostingView(rootView: Sidebar(zoom: zoom).environment(session))
+            host.sceneBridgingOptions = .all
+            let window = NSWindow(
+                contentRect: NSRect(x: -30_000, y: -30_000, width: 1000, height: 500 * zoom),
+                styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFrontRegardless()
+            defer { window.close() }
+            func settle() {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+            }
+            settle()
+            let table = try XCTUnwrap(firstTable(in: host))
+            let clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + scrolled))
+            settle()
+            // All Accounts, then the accounts in order: the second one's header.
+            let headers = (0..<table.numberOfRows).filter {
+                table.rowView(atRow: $0, makeIfNecessary: false)?.isGroupRowStyle == true
+            }
+            XCTAssertGreaterThan(headers.count, 2)
+            let header = try XCTUnwrap(headers.dropFirst(2).first)
+            let top = { window.frame.height - table.convert(table.rect(ofRow: header), to: nil).maxY }
+            func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+            let sidebar = try XCTUnwrap(
+                views(host).first { "\(type(of: $0))" == "_PlatformDraggingDestinationView" })
+            let drag = AccountDrag(
+                session.states[2].id, at: NSPoint(x: 100, y: window.frame.height - top()), over: window)
+            XCTAssertEqual(sidebar.draggingEntered(drag), .move)
+            settle()
+            XCTAssertEqual(sidebar.draggingUpdated(drag), .move)
+            settle()
+            // The line: a thin band of one opaque colour from side to side.
+            let picture = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: picture)
+            let pixels = CGFloat(picture.pixelsHigh) / host.bounds.height
+            let colors = (0..<picture.pixelsHigh).map { y -> NSColor? in
+                guard let c = picture.colorAt(x: Int(60 * pixels), y: y), c.alphaComponent == 1 else { return nil }
+                return (61...270).allSatisfy { picture.colorAt(x: Int(CGFloat($0) * pixels), y: y) == c } ? c : nil
+            }
+            var bands: [Range<Int>] = []
+            for y in colors.indices where colors[y] != nil {
+                if let last = bands.last, last.upperBound == y, colors[y] == colors[y - 1] {
+                    bands[bands.count - 1] = last.lowerBound..<(y + 1)
+                } else {
+                    bands.append(y..<(y + 1))
+                }
+            }
+            let lines = bands.filter { CGFloat($0.count) <= 4 * pixels * zoom && $0.lowerBound > Int(60 * pixels) }
+            XCTAssertEqual(lines.count, 1, "zoom \(zoom), scrolled \(scrolled): \(lines)")
+            let line = try XCTUnwrap(lines.first)
+            let above = top() - CGFloat(line.lowerBound + line.upperBound) / 2 / pixels
+            XCTAssertTrue((0...(10 * zoom)).contains(above), "zoom \(zoom), scrolled \(scrolled): \(above)")
+            sidebar.draggingExited(drag)
+        }
+    }
+
     /// While ↓ is held the page still shows the issue the hold began on: a key for the page must never reach it, or I
     /// assigned that issue, not the row reached (CON-335).
     @MainActor func testKeysForThePageAreUsedUpWhileAnArrowIsHeld() throws {

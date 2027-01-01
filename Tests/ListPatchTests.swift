@@ -484,6 +484,57 @@ extension ListPatchTests {
 }
 
 extension ListPatchTests {
+    /// CON-509. The filter chips take their height a pass after a launch's first rows, and the scroll view then kept the
+    /// rows where they were under them: a list left at its end opened short of it by that much, for a frame.
+    @MainActor func testAListLeftAtItsEndStaysThereAsTheChipsComeIn() throws {
+        let session = Session(accounts: [])
+        let state = AccountState(account: Account(site: URL(string: "https://end.invalid")!, email: "e", token: "t"))
+        session.attach(state)
+        let rows = try (1...60).map { n in
+            let json = issueJSON("QA-\(n)", id: "\(n)", summary: "row")
+            let issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+            return DisplayRow(row: ListRow(issue: issue, state: state))
+        }
+        let list = ListKey(accounts: [state.id], jql: "project = END")
+        ScrollMemory.keep(.init(list: list, anchors: [.end], deep: false))
+        defer { ScrollMemory.forget(account: state.id, defaults: .conductor) }
+        func table(chips: CGFloat) -> IssueTable {
+            IssueTable(
+                rows: rows, footer: nil, selection: .constant([]), chips: chips,
+                content: { i in
+                    ListRowView(
+                        d: rows[i], site: false, sort: .init(), selected: false, emphasized: false, above: false,
+                        below: false, expanded: false, pending: false, stale: false, tips: false, toggle: nil)
+                }, session: session, menu: { _ in nil }, open: { _ in }, key: { _ in false }, lastShown: { _ in },
+                list: list)
+        }
+        let host = NSHostingView(rootView: table(chips: 0))
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 750, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func find(_ v: NSView) -> NSScrollView? {
+            if let sv = v as? NSScrollView, sv.documentView is IssueOutline { return sv }
+            return v.subviews.lazy.compactMap(find).first
+        }
+        host.layoutSubtreeIfNeeded()
+        let sv = try XCTUnwrap(find(host))
+        func short() throws -> CGFloat { try XCTUnwrap(sv.documentView).frame.height - sv.contentView.bounds.maxY }
+        XCTAssertEqual(try short(), 0, accuracy: 1)
+        for chips in [35, 83, 35] as [CGFloat] {
+            host.rootView = table(chips: chips)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(try short(), 0, accuracy: 1)
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        }
+    }
+}
+
+extension ListPatchTests {
     @MainActor func testUnchangedWholeListTouchesOnlyItsOwnLastSave() throws {
         let state = AccountState(account: Account(site: URL(string: "https://cache.invalid")!, email: "e", token: "t"))
         func row(_ n: Int, summary: String = "row") throws -> ListRow {

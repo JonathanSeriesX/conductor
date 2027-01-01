@@ -182,6 +182,18 @@ struct ListFilters: Hashable, Codable {
             return descending ? r == .orderedDescending : r == .orderedAscending
         }
 
+        /// `areInOrder` for the rows of one account, which show as Jira sends them: Jira counts an issue never viewed as
+        /// viewed before all others, and puts the newest key first among those, whichever way the dates run (CON-509).
+        func areInJirasOrder(_ a: Issue, _ b: Issue) -> Bool {
+            guard field == .viewed, a.fields.lastViewed == nil || b.fields.lastViewed == nil else {
+                return areInOrder(a, b)
+            }
+            if a.fields.lastViewed == nil, b.fields.lastViewed == nil {
+                return a.key.localizedStandardCompare(b.key) == .orderedDescending
+            }
+            return (b.fields.lastViewed == nil) == descending
+        }
+
         /// The sort field alone, as `areInOrder` reads it before the direction and the tie-break by key: two
         /// issues that tie here can come from Jira in any order, so a merge cannot put anything between them.
         func compare(_ a: Issue, _ b: Issue) -> ComparisonResult {
@@ -415,6 +427,7 @@ struct SidebarView: View {
     @Environment(\.sidebarRowSize) private var rowSize
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.interfaceScale) private var scale
     /// The list's filters. The row that lights up is the preset they came from, chips and sort aside.
     @Binding var filters: ListFilters
     var focused: FocusState<Bool>.Binding
@@ -581,7 +594,7 @@ struct SidebarView: View {
                         }
                     }
                     .onGeometryChange(for: CGRect.self) {
-                        $0.frame(in: .named("sidebarAccounts"))
+                        $0.frame(in: .global)
                     } action: {
                         dropFrames.headers[st.id] = $0
                     }
@@ -612,7 +625,7 @@ struct SidebarView: View {
                 } header: {
                     Color.clear.frame(height: 1)
                         .onGeometryChange(for: CGRect.self) {
-                            $0.frame(in: .named("sidebarAccounts"))
+                            $0.frame(in: .global)
                         } action: {
                             dropFrames.end = $0
                         }
@@ -660,20 +673,19 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         // The part in view: the title bar sits above it and the bottom bar below.
         .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .named("sidebarAccounts"))
+            $0.frame(in: .global)
         } action: {
             dropFrames.list = $0
         }
         .onDrop(
-            of: [.conductorAccount], delegate: AccountDrop(session: session, frames: dropFrames, target: $accountDrop)
+            of: [.conductorAccount],
+            delegate: AccountDrop(session: session, frames: dropFrames, scale: scale, target: $accountDrop)
         )
         .overlay(alignment: .topLeading) {
             if let y = accountDrop?.y {
                 InsertionLine().padding(.leading, 20).padding(.trailing, 11).offset(y: y - 3.5)
             }
         }
-        // DropInfo and the insertion line both use points inside the zoomed list.
-        .coordinateSpace(.named("sidebarAccounts"))
         .navigationTitle("Conductor")
         .bottomBar {
             let offline = downCount > 1 || (downCount == 0 && Connectivity.shared.isOffline)
@@ -1098,8 +1110,9 @@ extension UTType {
     withTransaction(transaction, change)
 }
 
-/// Where the account headers sit, to place a dragged account. A plain class: the frames change on every scroll, and
-/// the sidebar must not redraw for them.
+/// Where the account headers sit in the window, to place a dragged account. In the window: no coordinate space named
+/// outside the List reaches its rows, each in a hosting view of its own (CON-509). A plain class: the frames change on
+/// every scroll, and the sidebar must not redraw for them.
 private final class DropFrames {
     var list = CGRect.zero
     var headers: [UUID: CGRect] = [:]
@@ -1120,20 +1133,22 @@ private struct AccountDrop: DropDelegate {
 
     let session: Session
     let frames: DropFrames
+    /// The window's points to one of the zoomed list's, which the pointer and the line are in.
+    let scale: CGFloat
     @Binding var target: Target?
 
     func dropEntered(info: DropInfo) { frames.inside = true }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         guard frames.inside else { return nil }
-        let y = frames.list.minY + info.location.y
+        let y = info.location.y
         let gaps = (session.states.map { frames.headers[$0.id] } + [frames.end]).enumerated().compactMap { i, f in
-            f.map { (slot: i, y: $0.minY - 6) }
+            f.map { (slot: i, y: ($0.minY - frames.list.minY) / scale - 6) }
         }
         // A row out of view keeps the frame it had as it went, which lies outside the list: only those in it count.
-        let next = gaps.filter { $0.y >= frames.list.minY && $0.y <= frames.list.maxY }
+        let next = gaps.filter { $0.y >= 0 && $0.y <= frames.list.height }
             .min { abs($0.y - y) < abs($1.y - y) }
-            .map { Target(slot: $0.slot, y: $0.y - frames.list.minY) }
+            .map { Target(slot: $0.slot, y: $0.y) }
         if next != target { target = next }
         return DropProposal(operation: next == nil ? .forbidden : .move)
     }

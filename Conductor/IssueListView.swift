@@ -573,13 +573,14 @@ final class IssueListStore {
                 // the server answers, so the rows reorder once.
                 if complete {
                     if pages.count > 1 || ![.type, .status].contains(f.sort.field) {
+                        let inOrder = pages.count > 1 ? f.sort.areInOrder : f.sort.areInJirasOrder
                         // Sorting thousands of keys or due dates can take several frames. If a
                         // write lands during the sort, take its values into the new order too.
                         if rows.count >= 500 {
                             while true {
                                 let version = editVersion
                                 let sortedRows = await Task.detached(priority: .userInitiated) { [byAccount] in
-                                    byAccount.mapValues { $0.sorted { f.sort.areInOrder($0.issue, $1.issue) } }
+                                    byAccount.mapValues { $0.sorted { inOrder($0.issue, $1.issue) } }
                                 }.value
                                 guard gen == generation else { return }
                                 if version == editVersion {
@@ -589,7 +590,7 @@ final class IssueListStore {
                                 byAccount = pages.mapValues(\.rows)
                             }
                         } else {
-                            byAccount = byAccount.mapValues { $0.sorted { f.sort.areInOrder($0.issue, $1.issue) } }
+                            byAccount = byAccount.mapValues { $0.sorted { inOrder($0.issue, $1.issue) } }
                         }
                     }
                     sorted = true
@@ -798,7 +799,7 @@ final class IssueListStore {
     private func fill(
         gen: Int, started: Date, due: Set<UUID>, syncOnly: Set<UUID>, returnCount: Task<Int?, Never>?
     ) async {
-        isLoadingMore = true
+        isLoadingMore = !complete  // a list all here is only brought up to date: no spinner comes in under its rows
         defer { if gen == generation { isLoadingMore = false } }
         let tasks = due.map { id in
             Task { @MainActor in
@@ -2416,7 +2417,8 @@ private struct IssueRows: View {
         let caption = of.scope == .recent && !store.rows.isEmpty
         IssueTable(
             rows: shown,
-            footer: spinner && store.isLoading ? .spinner : caption && !store.isLoading ? .caption : nil,
+            footer: spinner && store.isLoading
+                ? .spinner : caption && (!store.isLoading || store.complete) ? .caption : nil,
             selection: Binding(
                 get: { store.travelling.map { [$0] } ?? self.selection },
                 set: { new in

@@ -227,6 +227,140 @@ final class ListSyncTests: XCTestCase {
     }
 }
 
+/// order.atlassian.net: QA-1 to QA-60, the first changed last, in the order the query asks for. QA-1 is a subtask of
+/// QA-60, so an Updated list shows QA-60 at its top; only QA-20 was ever viewed. The list's rows and keys wait while
+/// `holds`.
+private final class OrderStub: StubProtocol {
+    struct Held {
+        var holds = false
+        var replies: [Unchecked<() -> Void>] = []
+    }
+    static let held = Mutex(Held())
+    static func release() {
+        let replies = held.withLock { h in
+            defer { h = Held() }
+            return h.replies
+        }
+        for reply in replies { reply.value() }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "order.atlassian.net" }
+
+    static func issue(_ n: Int) -> String {
+        let at = String(format: "2026-10-05T09:%02d:00.000Z", 60 - n)
+        let viewed = n == 20 ? #""2026-10-06T09:00:00.000Z""# : "null"
+        let parent = n == 1 ? #","parent":{"id":"60","key":"QA-60","fields":{"summary":"s"}}"# : ""
+        return issueJSON("QA-\(n)", id: "\(n)", more: #","updated":"\#(at)","lastViewed":\#(viewed)\#(parent)"#)
+            .replacingOccurrences(
+                of: #""issuetype":{"id":"1","name":"Task"}"#,
+                with: n == 1
+                    ? #""issuetype":{"id":"2","name":"Subtask","subtask":true}"#
+                    : #""issuetype":{"id":"1","name":"Task"}"#)
+    }
+
+    static func order(_ jql: String) -> [Int] {
+        if jql.contains(">=") { return [] }  // nothing changed since
+        if jql.contains("ORDER BY statusCategory") { return Array(31...60) + Array(1...30) }
+        if jql.contains("lastViewed DESC") { return [20] + (1...60).reversed().filter { $0 != 20 } }
+        if jql.contains("lastViewed ASC") { return (1...60).reversed().filter { $0 != 20 } + [20] }
+        return Array(1...60)
+    }
+
+    override func startLoading() {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in query.first { $0.name == name }?.value }
+        let jql = value("jql") ?? ""
+        var body = #"{"count":60}"#
+        if request.url!.lastPathComponent == "jql" {
+            let all = jql.contains("issuekey") ? [] : Self.order(jql)
+            let start = value("nextPageToken").flatMap(Int.init) ?? 0
+            let end = min(start + (value("maxResults").flatMap(Int.init) ?? 50), all.count)
+            let page = all[start..<end].map { value("fields") == "key" ? #"{"key":"QA-\#($0)"}"# : Self.issue($0) }
+            let next = end < all.count ? #""nextPageToken":"\#(end)""# : #""isLast":true"#
+            body = #"{"issues":[\#(page.joined(separator: ","))],\#(next)}"#
+        }
+        let (me, text) = (Unchecked(value: self), body)
+        let waits = Self.held.withLock { h in
+            let waits = h.holds && jql.contains("project")
+            if waits { h.replies.append(Unchecked { me.value.answer(text) }) }
+            return waits
+        }
+        if !waits { answer(body) }
+    }
+}
+
+/// CON-509: a new order moves the rows once.
+final class ListOrderTests: XCTestCase {
+    private let account = Account(site: URL(string: "https://order.atlassian.net")!, email: "e", token: "t")
+    override func setUp() { URLProtocol.registerClass(OrderStub.self) }
+    override func tearDown() {
+        OrderStub.release()
+        URLProtocol.unregisterClass(OrderStub.self)
+        try? FileManager.default.removeItem(at: DiskCache.folder(account))
+    }
+
+    /// The rows before the pick, until Jira's answer, and after it.
+    @MainActor private func sorting(by sort: ListFilters.Sort) async throws -> [[String]] {
+        let state = AccountState(account: account)
+        let store = IssueListStore()
+        var f = ListFilters()
+        (f.account, f.project) = (state.id, "QA")
+        await store.load(f, accounts: [state])
+        XCTAssertEqual(store.rows.count, 60)
+        func shown() -> [String] { store.displayRows(toggled: []).map(\.row.issue.key) }
+        var seen = [shown()]
+        let list = store.shownKey
+        OrderStub.held.withLock { $0.holds = true }
+        f.sort = sort
+        let load = Task { await store.load(f, accounts: [state]) }
+        // The sync is two requests at once: its keys and what changed.
+        await waitFor { OrderStub.held.withLock { $0.replies.count } == 2 }
+        seen.append(shown())
+        // The table goes to its new list's place with the new rows, never with the old ones.
+        XCTAssertEqual(store.shownKey == list, seen[0] == seen[1])
+        OrderStub.release()
+        await load.value
+        seen.append(shown())
+        XCTAssertEqual(store.shown, f)
+        XCTAssertNotEqual(store.shownKey, list)
+        return seen
+    }
+
+    private func keys(_ numbers: [Int]) -> [String] { numbers.map { "QA-\($0)" } }
+
+    /// Issues never viewed stand where Jira puts them, so its answer moves nothing.
+    @MainActor func testSortingByLastViewedGivesJirasOrderAtOnce() async throws {
+        for descending in [true, false] {
+            let seen = try await sorting(by: .init(field: .viewed, descending: descending))
+            let never = (2...60).reversed().filter { $0 != 20 }
+            XCTAssertEqual(seen[1], keys(descending ? [20] + never : never + [20]))
+            XCTAssertEqual(seen[2], seen[1])
+        }
+    }
+
+    /// A list that is all here loads no rows: no spinner comes in under the last one and pushes the others up.
+    @MainActor func testRefreshingAWholeListShowsNoSpinner() async throws {
+        let state = AccountState(account: account)
+        let store = IssueListStore()
+        var f = ListFilters()
+        (f.account, f.project) = (state.id, "QA")
+        await store.load(f, accounts: [state])
+        // The first page, then the two requests of the sync.
+        OrderStub.held.withLock { $0.holds = true }
+        let load = Task { await store.load(f, accounts: [state]) }
+        await waitFor { OrderStub.held.withLock { $0.replies.count } == 1 }
+        OrderStub.held.withLock { h in
+            for reply in h.replies { reply.value() }
+            h.replies = []
+        }
+        await waitFor { OrderStub.held.withLock { $0.replies.count } == 2 }
+        XCTAssertTrue(store.complete && store.hasMore && store.isLoading)
+        XCTAssertFalse(store.isLoadingMore)
+        OrderStub.release()
+        await load.value
+    }
+}
+
 /// epics.atlassian.net: open epics E-1 to E-4, the newest first and one to a search page, and their children, the
 /// oldest first, all of E-1's before E-2's.
 final class EpicStub: StubProtocol {

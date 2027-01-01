@@ -1110,6 +1110,7 @@ extension IssueTable {
 
         private var lastTop: CGFloat?
         private var preparingRow = false
+        private var inset: CGFloat = 0
 
         private func clipChanged() {
             if !adjusting {
@@ -1121,6 +1122,12 @@ extension IssueTable {
             }
             // The window's first layout gives the table its width: the rows that came before it open now.
             if opening, attached, parent?.rows.isEmpty == false { open(items.map(\.id)) }
+            // The toolbar and the chips take their heights after a launch's first rows, and the scroll view keeps the
+            // rows where they are under them: a list opened on its end stood short of it by that much (CON-509).
+            if let top = outline?.enclosingScrollView?.contentInsets.top, top != inset {
+                inset = top
+                if pinnedToEnd { restore(.end) }
+            }
             measureVisible()
             keepSoon()
             // The column or the window resized: the rows off screen once it stops, not at every step of the drag.
