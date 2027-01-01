@@ -1184,10 +1184,9 @@ private struct IssuePage: View, @MainActor Equatable {
                         standalone: !embedded, reveal: pageReveal, shown: store.displayed,
                         refresh: { perform(.refresh) }))
             }
-            // In the preview SwiftUI can scroll a second time after the thread has restored the row.
-            .transaction {
-                if embedded { $0.scrollContentOffsetAdjustmentBehavior = .disabled }
-            }
+            // SwiftUI can scroll a second time after the thread has restored the row: in the preview, and in a window once
+            // the page has a lazy stack (the child issues).
+            .transaction { $0.scrollContentOffsetAdjustmentBehavior = .disabled }
             // The toolbar has no background, so blur what scrolls under it instead of letting buttons sit on text.
             .modifier(ScrolledWatch(on: embedded))
             .onGeometryChange(for: Bool.self) {
@@ -2027,13 +2026,18 @@ private struct IssuePage: View, @MainActor Equatable {
     }
 
     private func children(_ issues: [Issue]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // 6 apart, as part of each row: a lazy stack counts a `spacing` of its own once too many for rows not built yet,
+        // and the page grew by it after a jump.
+        LazyRows {
             ForEach(issues) { i in
                 relatedRow(
                     i.key, icon: i.fields.issuetype.iconUrl, summary: i.fields.summary, status: i.fields.status,
-                    assignee: i.fields.assignee)
+                    assignee: i.fields.assignee
+                )
+                .padding(.bottom, 6)
             }
         }
+        .padding(.bottom, -6)
     }
 
     private func linksList(_ links: [IssueLink]) -> some View {
@@ -3748,6 +3752,20 @@ extension Issue {
     fileprivate var heading: Heading { Heading(key: key, parent: fields.parent, icon: fields.issuetype.iconUrl) }
     /// A row from a list has the summary and status but no description or comments yet.
     fileprivate var isPartial: Bool { fields.comment == nil }
+}
+
+/// Rows built as they come into the window: an epic's thousand held the page for over a second. All at once for
+/// VoiceOver, which finds only the rows that are built.
+private struct LazyRows<Rows: View>: View {
+    @ViewBuilder let rows: Rows
+    @Environment(\.accessibilityVoiceOverEnabled) private var spoken
+    var body: some View {
+        if spoken {
+            VStack(alignment: .leading, spacing: 0) { rows }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 0) { rows }
+        }
+    }
 }
 
 /// A small spinner that shows only once a wait has lasted: the full record of an issue usually lands within a

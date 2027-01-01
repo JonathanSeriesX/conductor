@@ -66,6 +66,20 @@ extension NSApplication {
     @objc fileprivate dynamic var standInKeyWindow: NSWindow? { KeyWindow.window }
 }
 
+/// VoiceOver said to be on, and off again, as the system tells SwiftUI.
+@MainActor private enum VoiceOver {
+    static func swap() {
+        NSWorkspace.shared.willChangeValue(forKey: "voiceOverEnabled")
+        method_exchangeImplementations(
+            class_getInstanceMethod(NSWorkspace.self, #selector(getter: NSWorkspace.isVoiceOverEnabled))!,
+            class_getInstanceMethod(NSWorkspace.self, #selector(getter: NSWorkspace.standInVoiceOver))!)
+        NSWorkspace.shared.didChangeValue(forKey: "voiceOverEnabled")
+    }
+}
+extension NSWorkspace {
+    @objc fileprivate dynamic var standInVoiceOver: Bool { true }
+}
+
 /// The issue page is drawn part by part (`Part`): a part that misses a change it shows stands as it was.
 @MainActor final class PagePartTests: XCTestCase {
     private var session: Session!
@@ -988,6 +1002,41 @@ extension NSApplication {
         let empty = try await thread(filled: false)
         XCTAssertTrue(first === empty)
         XCTAssertTrue(views(empty, CommentRowView.self).allSatisfy(\.isHidden))
+    }
+
+    /// An epic's thousand children held the page for over a second. Their rows are built as they come into the window, the
+    /// page is as tall before as after, and VoiceOver, which finds only what is built, has them all at once (CON-503).
+    func testALargeEpicsRowsAreBuiltAsTheyComeIntoTheWindow() async throws {
+        let epic: Issue = try decode(issueJSON(more: #","comment":{"comments":[],"total":0}"#))
+        let children: [Issue] = try (2...150).map { try decode(issueJSON("QA-\($0)", id: "\($0)", summary: "Child")) }
+        for spoken in [false, true] {
+            if spoken { VoiceOver.swap() }
+            defer { if spoken { VoiceOver.swap() } }
+            let store = IssueDetailStore(
+                seed: PageSeed(
+                    target: target, issue: epic, children: children, related: [:], editMeta: nil, transitions: [],
+                    sprints: []))
+            store.paused = true
+            let page = SpokenWindow(
+                IssueDetailView(target: target, writes: state.writes, open: { _ in }, embedded: true, store: store)
+                    .environment(session).environment(\.jira, state).frame(width: 610, height: 900))
+            defer { page.close() }
+            let root = try XCTUnwrap(page.window.contentView)
+            let scroll = try XCTUnwrap(views(root, NSScrollView.self).max { $0.frame.height < $1.frame.height })
+            let document = try XCTUnwrap(scroll.documentView)
+            func rows(_ element: AnyObject) -> Int {
+                (element.accessibilityLabel?()?.contains(", Child, ") == true ? 1 : 0)
+                    + (element.accessibilityChildren?() ?? []).reduce(0) { $0 + rows($1 as AnyObject) }
+            }
+            await waitFor("no rows") { rows(root) > 0 }
+            guard !spoken else { return XCTAssertEqual(rows(root), children.count) }
+            XCTAssertLessThan(rows(root), 100)
+            let height = document.frame.height
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: height - scroll.contentView.bounds.height))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(document.frame.height, height)
+        }
     }
 
     /// A file still coming down as the page moved on opened over the next issue (CON-487).

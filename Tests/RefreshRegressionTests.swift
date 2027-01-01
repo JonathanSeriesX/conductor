@@ -816,7 +816,7 @@ final class RefreshRegressionTests: XCTestCase {
         try await verify("delete above") { $0.removed = $0.long }
         try await verify("remove description and add children") {
             $0.paragraphs = 0
-            $0.children = ["QA-3", "QA-4", "QA-5"]
+            $0.children = (3...302).map { "QA-\($0)" }  // more than the window holds: their rows are lazy (CON-503)
         }
         try await verify("multiline title") { $0.summary = String(repeating: "A longer title ", count: 15) }
         // Remove the partially visible comment itself. The first whole row must stay at its own offset.

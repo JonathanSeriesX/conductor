@@ -93,9 +93,9 @@ struct Status: Codable, Hashable, Sendable {
 }
 
 extension Status {
+    private static let rank = ["new": 0, "indeterminate": 1, "done": 2]
     /// To Do, then In Progress, then Done, as a board reads; by name within each.
     static func compare(_ a: Status?, _ b: Status?) -> ComparisonResult {
-        let rank = ["new": 0, "indeterminate": 1, "done": 2]
         let (ra, rb) = (rank[a?.statusCategory.key ?? ""] ?? 1, rank[b?.statusCategory.key ?? ""] ?? 1)
         return ra != rb
             ? (ra < rb ? .orderedAscending : .orderedDescending)
