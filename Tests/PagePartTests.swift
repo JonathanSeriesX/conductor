@@ -42,6 +42,22 @@ private final class HeldFiles: StubProtocol {
     }
 }
 
+/// The test host is not the active app, so no window of its is key: `window` stands in for one.
+@MainActor private enum KeyWindow {
+    static weak var window: NSWindow?
+    static func stand(in w: NSWindow?) {
+        if (window == nil) != (w == nil) {
+            method_exchangeImplementations(
+                class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.keyWindow))!,
+                class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.standInKeyWindow))!)
+        }
+        window = w
+    }
+}
+extension NSApplication {
+    @objc fileprivate dynamic var standInKeyWindow: NSWindow? { KeyWindow.window }
+}
+
 /// The issue page is drawn part by part (`Part`): a part that misses a change it shows stands as it was.
 @MainActor final class PagePartTests: XCTestCase {
     private var session: Session!
@@ -574,6 +590,92 @@ private final class HeldFiles: StubProtocol {
             w.attachedSheet.map { w.endSheet($0) }
             w.close()
             try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    /// A list beside the page, as the main window has.
+    private struct List: NSViewRepresentable {
+        final class Rows: NSObject, NSOutlineViewDataSource {
+            func outlineView(_ v: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { item == nil ? 3 : 0 }
+            func outlineView(_ v: NSOutlineView, child i: Int, ofItem item: Any?) -> Any { "\(i)" as NSString }
+            func outlineView(_ v: NSOutlineView, isItemExpandable item: Any) -> Bool { false }
+        }
+        func makeCoordinator() -> Rows { Rows() }
+        func makeNSView(context: Context) -> NSScrollView {
+            let (scroll, list) = (NSScrollView(), IssueOutline())
+            list.addTableColumn(NSTableColumn(identifier: .init("a")))
+            list.dataSource = context.coordinator
+            list.reloadData()  // without rows it refuses the keyboard
+            scroll.documentView = list
+            return scroll
+        }
+        func updateNSView(_ v: NSScrollView, context: Context) {}
+    }
+
+    /// The arrows did nothing after ⌘↩: the list had the keyboard for one turn, then the window itself (CON-508).
+    func testPostingFromThePreviewGivesTheListTheKeyboard() async throws {
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: try longIssue("QA-1"), children: [], related: [:], editMeta: nil,
+                transitions: [], sprints: []))
+        let w = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 900, height: 800), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        w.isReleasedWhenClosed = false
+        defer { w.close() }
+        w.contentView = NSHostingView(
+            rootView: HStack {
+                List().frame(width: 200)
+                IssueDetailView(target: target, writes: state.writes, open: { _ in }, embedded: true, store: store)
+                    .frame(width: 610)
+            }.environment(session).environment(\.jira, state).frame(width: 900, height: 800))
+        w.makeKeyAndOrderFront(nil)
+        KeyWindow.stand(in: w)
+        defer { KeyWindow.stand(in: nil) }
+        await waitFor("no page") { !editors(w).isEmpty }
+        let sent = try await commandReturn("A new comment", in: editors(w).first, of: w)
+        XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
+        try await Task.sleep(for: .milliseconds(200))  // time for SwiftUI to take it away
+        XCTAssertTrue(w.firstResponder is IssueOutline, "\(w.firstResponder?.className ?? "-")")
+    }
+
+    private func longIssue(_ key: String) throws -> Issue {
+        var issue = try state.client.decoder.decode(Issue.self, from: Data(issueJSON(key, id: key).utf8))
+        issue.fields.description = .document(markdown: (1...90).map { "Line \($0)" }.joined(separator: "\n\n"))
+        issue.fields.comment = CommentPage(comments: [], total: 0)
+        return issue
+    }
+
+    /// An issue window on a page too long for its comment box to be in sight.
+    private func openLong(_ key: String) async throws -> (NSWindow, IssueActions) {
+        let t = IssueTarget(accountID: state.id, key: key)
+        if IssueDetailStore.recentSeed(t, writes: state.writes) == nil {
+            let store = IssueDetailStore(
+                seed: PageSeed(
+                    target: t, issue: try longIssue(key), children: [], related: [:], editMeta: nil, transitions: [],
+                    sprints: []))
+            let away = Task { await store.load(state, key: "QA-0") }  // leaving it keeps it among the recent pages
+            await away.value
+        }
+        IssueWindows.open(t)
+        let w = try XCTUnwrap(IssueWindows.window(for: t))
+        await IssueWindows.opening?.value
+        let page = try XCTUnwrap(w.delegate as? IssueWindowController).page
+        await waitFor("no page") { !editors(w).isEmpty && page.actions?.target == t }
+        try await Task.sleep(for: .milliseconds(300))  // time for the box to take the keyboard by itself
+        return (w, try XCTUnwrap(page.actions))
+    }
+
+    /// The window kept the last issue's M: the next one's comment box took the keyboard, and W and I went into a draft
+    /// (CON-508). The same issue opened again still takes an M of its own.
+    func testAReusedWindowLeavesTheKeyboardOnThePageUntilAskedForAComment() async throws {
+        for key in ["QA-31", "QA-32", "QA-32"] {
+            let (w, actions) = try await openLong(key)
+            XCTAssertFalse(w.firstResponder is NSTextView, "\(key) opened in its comment box")
+            actions.perform(.comment)
+            await waitFor("M did nothing on \(key)") { w.firstResponder is NSTextView }
+            w.close()
+            try await Task.sleep(for: .milliseconds(100))  // its bookkeeping
         }
     }
 

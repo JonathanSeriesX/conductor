@@ -696,8 +696,10 @@ extension View {
 
     /// Puts the keyboard in `focus` as the view appears. Focus set in the same pass that creates the field is
     /// lost; one turn of the run loop later it sticks.
-    func focusSoon(_ focus: FocusState<Bool>.Binding, if wanted: Bool = true) -> some View {
-        task { if wanted { DispatchQueue.main.async { focus.wrappedValue = true } } }
+    func focusSoon(
+        _ focus: FocusState<Bool>.Binding, if wanted: @autoclosure @escaping @MainActor () -> Bool = true
+    ) -> some View {
+        task { if wanted() { DispatchQueue.main.async { focus.wrappedValue = true } } }
     }
 }
 

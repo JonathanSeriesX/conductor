@@ -2358,7 +2358,8 @@ private struct IssuePage: View, @MainActor Equatable {
                 } else {
                     CommentComposer(
                         target: target, access: access, disabled: !live || ui.editingCommentID != nil,
-                        focusRequest: ui.commentRequest, uploadImage: uploadPasted,
+                        focusRequest: ui.commentRequest, asked: { ui.commentRequest > 0 },
+                        uploadImage: uploadPasted,
                         onStart: { ui.writingComment = target },
                         onCollapse: { ui.writingComment = nil }
                     ) { doc in
@@ -3154,6 +3155,9 @@ struct CommentComposer: View {
     let access: Account.CacheAccess
     let disabled: Bool
     let focusRequest: Int
+    /// Whether the box is there for such a request, asked once it is on the page: a window's next issue is drawn before
+    /// the page forgets the last one's (CON-508).
+    var asked: @MainActor () -> Bool = { false }
     let uploadImage: (Data, String) async throws -> URL
     var onStart: () -> Void = {}
     var onCollapse: () -> Void = {}
@@ -3204,7 +3208,7 @@ struct CommentComposer: View {
         .id(firstUse == nil || firstUse == target ? nil : target)
         // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
         // swaps its text by hand.
-        .focusSoon($focused, if: focusRequest > 0)
+        .focusSoon($focused, if: asked())
         .onAppear { load(target) }
         .onChange(of: target) { _, new in load(new) }
         .onChange(of: Drafts.shared.sending.contains(target)) { _, sending in if !sending { load(target) } }
@@ -3238,10 +3242,8 @@ struct CommentComposer: View {
         let write = send(ADFNode.document(markdown: body, mentions: named))
         (text, mentions) = ("", [:])
         sent += 1
-        if focused {
-            focused = false
-            NSApp.keyWindow?.focusList()
-        }
+        // `focused` follows by itself. Set here, SwiftUI took the keyboard off the list again a moment later (CON-508).
+        if focused { NSApp.keyWindow?.focusList() }
         Task {
             let saved = await write.value
             if !access.isRemoved { Drafts.shared.sent(t, ok: saved) }
