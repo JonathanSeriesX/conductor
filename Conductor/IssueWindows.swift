@@ -168,9 +168,9 @@ import SwiftUI
 
     /// A write refused after its window closed. The page's own alert would hang from that window, which AppKit brought
     /// back for it, transparent.
-    static func report(_ message: String) {
+    static func report(_ message: String, title: String = String(localized: "Something went wrong")) {
         let alert = NSAlert()
-        alert.messageText = String(localized: "Something went wrong")
+        alert.messageText = title
         alert.informativeText = message
         if let front = NSApp.orderedWindows.first(where: {
             $0.isVisible && $0.alphaValue > 0 && $0.canBecomeMain && $0.sheetParent == nil

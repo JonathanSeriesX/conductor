@@ -59,6 +59,11 @@ extension OutboxItem.Delivery {
         }
     }
 
+    /// Why a resend posted nothing.
+    static var alreadyPosted: String {
+        String(localized: "Jira already received this, so we didn’t send it again.")
+    }
+
     var explanation: String? {
         switch self {
         case .notSent(let reason), .rejected(let reason), .checkFailed(let reason): reason
@@ -71,6 +76,7 @@ extension OutboxItem.Delivery {
                     "We sent this to Jira but didn’t get confirmation. We’ll check again when you’re back online.")
         case .unconfirmed:
             String(localized: "Jira didn’t confirm the request. We checked for 30 seconds and couldn’t find it.")
+        case .posted(_, _, existing: true): Self.alreadyPosted
         case .posted, .sending: nil
         }
     }

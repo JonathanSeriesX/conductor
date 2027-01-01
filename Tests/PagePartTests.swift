@@ -10,8 +10,16 @@ private final class PartsStub: StubProtocol {
     static let writes = Mutex<[(line: String, body: String)]>([])
     /// Jira says no to every write.
     static let refuses = Mutex(false)
+    /// The issue's comments in Jira, once a test gives it some.
+    static let thread = Mutex<String?>(nil)
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "parts.atlassian.net" }
     override func startLoading() {
+        if request.httpMethod == "GET", request.url?.path().hasSuffix("/issue/QA-1/comment") == true,
+            let thread = Self.thread.withLock({ $0 })
+        {
+            answer(thread)
+            return
+        }
         guard let method = request.httpMethod, method != "GET", let path = request.url?.path(),
             path.contains("/issue/QA-")
         else {
@@ -69,6 +77,7 @@ private final class HeldFiles: StubProtocol {
         URLProtocol.registerClass(PartsStub.self)
         PartsStub.writes.withLock { $0 = [] }
         PartsStub.refuses.withLock { $0 = false }
+        PartsStub.thread.withLock { $0 = nil }
     }
 
     override func tearDown() async throws {
@@ -225,6 +234,64 @@ private final class HeldFiles: StubProtocol {
         XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
         await waitFor { !Drafts.shared.sending.contains(target) }
         XCTAssertFalse(Outbox.shared.items.contains { $0.draftID.target == target })
+    }
+
+    /// What Jira's comment endpoint answers: one comment of this account's.
+    private func thread(_ text: String, id: String, parent: String? = nil, created: Date) -> String {
+        let date = created.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        let parent = parent.map { #","parentId":"\#($0)""# } ?? ""
+        return
+            #"{"total":1,"comments":[{"id":"\#(id)","author":{"accountId":"me","displayName":"Me"},"created":"\#(date)","updated":"\#(date)","body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"\#(text)"}]}]}\#(parent)}]}"#
+    }
+
+    /// The thread has the same words from months ago: they are another comment, not this one's receipt (CON-481).
+    func testTheSameWordsAsAnOlderCommentArePosted() async throws {
+        PartsStub.thread.withLock { $0 = thread("Hello", id: "9", created: .now.addingTimeInterval(-90 * 86400)) }
+        let w = try await open()
+        let sent = try await commandReturn("Hello", in: editors(w).first, of: w)
+        XCTAssertEqual(sent, ["POST issue/QA-1/comment"])
+        await waitFor { !Drafts.shared.sending.contains(target) }
+        XCTAssertNil(w.attachedSheet)
+    }
+
+    /// A send without an answer, taken back with Edit and sent again as it was, while Jira has it: the page shows
+    /// Jira's copy, posts nothing and says why (CON-481).
+    func testATextTakenBackFromOutboxIsNotPostedTwice() async throws {
+        let w = try await open()
+        for root in [nil, "9"] {
+            let item = OutboxItem(
+                accountID: state.id,
+                content: .message(key: "QA-1", root: root, message: .init(text: "Again", mentions: [:])),
+                date: .now.addingTimeInterval(-3600), delivery: .unconfirmed)
+            PartsStub.thread.withLock {
+                $0 = thread("Again", id: root == nil ? "20" : "21", parent: root, created: item.date)
+            }
+            Outbox.shared.add(item)
+            let draft = try XCTUnwrap(Outbox.shared.edit(item))
+            XCTAssertTrue(IssueWindows.resumeIfOpen(draft))
+            await waitFor("the text is not back in its editor") {
+                (w.firstResponder as? NSTextView)?.string == "Again"
+            }
+            try await focus(w.firstResponder as? NSTextView, in: w)
+            await send(in: w)
+            await waitFor("nothing says why") { w.attachedSheet != nil }
+            let sheet = try XCTUnwrap(w.attachedSheet)
+            let said = views(sheet.contentView, NSTextField.self).map(\.stringValue)
+            XCTAssertTrue(said.contains("Already posted"), "\(said)")
+            XCTAssertTrue(
+                said.contains("QA-1 — Jira already received this, so we didn’t send it again."), "\(said)")
+            w.endSheet(sheet)
+            await waitFor {
+                !Drafts.shared.sending.contains(target) && !Drafts.shared.sendingReplies.contains(target)
+            }
+            XCTAssertTrue(PartsStub.writes.withLock { $0.isEmpty })
+            XCTAssertFalse(Outbox.shared.items.contains { $0.draftID.target == target })
+            XCTAssertFalse(Drafts.shared.contains(draft))
+            let shown = views(w.contentView, CommentThreadView.self).first?.comments.filter {
+                $0.body.plainText == "Again"
+            }
+            XCTAssertEqual(Set(shown?.map(\.id) ?? []), root == nil ? ["20"] : ["20", "21"])
+        }
     }
 
     /// insertText bypasses the key event, so give each simulated edit its own undo group.

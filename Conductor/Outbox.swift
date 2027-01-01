@@ -42,7 +42,7 @@ struct OutboxItem: Identifiable, Codable, Equatable, Sendable {
     let accountID: UUID
     let content: Content
     var date = Date.now
-    /// Retrying changes the search window, never the row's position.
+    /// Retrying changes the search window of a new issue, never the row's position.
     var retriedAt: Date?
     var sentAt: Date { retriedAt ?? date }
     var delivery: Delivery = .checking
@@ -112,12 +112,12 @@ struct PostReceipt: Sendable {
 }
 
 extension JiraClient {
-    func findPost(_ item: OutboxItem, author: String, since: Date = .distantPast) async throws -> PostReceipt? {
+    func findPost(_ item: OutboxItem, author: String) async throws -> PostReceipt? {
         guard account.id == item.accountID else { throw CancellationError() }
         switch item.content {
         case .message(let key, let root, let message):
             let doc = message.document
-            if let match = try await matchingComment(key, author: author, root: root, body: doc, since: since) {
+            if let match = try await matchingComment(key, author: author, root: root, body: doc, firstSent: item.date) {
                 return PostReceipt(key: key, date: match.created)
             }
         case .create(let draft, _):
@@ -216,6 +216,7 @@ final class Outbox {
         case .message(let key, let root, let message):
             let target = IssueTarget(accountID: item.accountID, key: key)
             drafts.update(target) { draft in
+                draft.firstSent = (draft.firstSent ?? [:]).merging([root ?? "": item.date]) { $1 }
                 if let root {
                     draft.keepReply(root, text: message.text, mentions: message.mentions)
                 } else {
@@ -235,11 +236,11 @@ final class Outbox {
         return true
     }
 
-    private func confirmed(_ item: OutboxItem, _ receipt: PostReceipt, session: Session) {
+    /// `existing`: a resend found it in Jira and posted nothing.
+    private func confirmed(_ item: OutboxItem, _ receipt: PostReceipt, existing: Bool = false, session: Session) {
         guard items.contains(where: { $0.id == item.id }) else { return }
         var copy = item
-        copy.delivery = .posted(
-            key: receipt.key, date: receipt.date, existing: receipt.date < item.sentAt.addingTimeInterval(-5))
+        copy.delivery = .posted(key: receipt.key, date: receipt.date, existing: existing)
         posted.send(copy)
         items.removeAll { $0.id == item.id }
         session.state(item.accountID)?.writes.committed(receipt.key, id: receipt.issueID)
@@ -268,13 +269,11 @@ final class Outbox {
         let task = Task {
             defer { if !Task.isCancelled { checks[item.id] = nil } }
             let start = ContinuousClock.now
-            var since = Date.distantPast
             for second in Self.deadlines {
                 try? await Task.sleep(until: start.advanced(by: .seconds(second)), clock: .continuous)
                 guard state.accepts(client) else { return }
                 do {
-                    let result = try await client.findPost(item, author: author, since: since)
-                    since = item.sentAt.addingTimeInterval(-60)
+                    let result = try await client.findPost(item, author: author)
                     guard state.accepts(client) else { return }
                     if let result {
                         confirmed(item, result, session: session)
@@ -323,7 +322,7 @@ final class Outbox {
             // Recheck inside the same queue as ordinary posts, even for an explicit Send Again.
             do {
                 if let receipt = try await client.findPost(item, author: author) {
-                    if state.accepts(client) { self.confirmed(item, receipt, session: session) }
+                    if state.accepts(client) { self.confirmed(item, receipt, existing: true, session: session) }
                     return
                 }
             } catch {

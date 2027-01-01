@@ -16,6 +16,8 @@ struct IssueDraft: Codable, Equatable {
     var pendingComment: Message?
     var commentSentAt: Date?
     var replySentAt: Date?
+    /// When a text that Edit took back from Outbox first went out, by thread root ("" for a comment). Jira may have it.
+    var firstSent: [String: Date]?
     /// Replies stay here even while their editors are open, keyed by thread root.
     var replies: [String: Message]?
     struct PendingReply: Codable, Equatable {
@@ -72,6 +74,8 @@ struct IssueDraft: Codable, Equatable {
         if !ok {
             let message = pendingReply.message
             keepReply(pendingReply.root, text: message.text, mentions: message.mentions)
+        } else {
+            firstSent?[pendingReply.root] = nil
         }
         self.pendingReply = nil
         replySentAt = nil
@@ -82,6 +86,8 @@ struct IssueDraft: Codable, Equatable {
         if !ok {
             comment = Drafts.joined(pendingComment.text, comment)
             commentMentions.merge(pendingComment.mentions) { current, _ in current }
+        } else {
+            firstSent?[""] = nil
         }
         self.pendingComment = nil
         commentSentAt = nil
@@ -165,6 +171,7 @@ final class Drafts {
     func discardMessage(_ target: IssueTarget, root: String?) {
         update(target) {
             if let root { $0.setReply(root, nil) } else { ($0.comment, $0.commentMentions) = ("", [:]) }
+            $0.firstSent?[root ?? ""] = nil
         }
         completed.send(.message(target, root: root))
     }
@@ -264,7 +271,7 @@ final class Drafts {
     func send(_ target: IssueTarget, text: String, mentions: [String: String]) {
         guard sending.insert(target).inserted else { return }
         update(target) {
-            $0.commentSentAt = .now
+            $0.commentSentAt = $0.firstSent?[""] ?? .now
             $0.pendingComment = IssueDraft.Message(text: text, mentions: mentions)
             ($0.comment, $0.commentMentions) = ("", [:])
         }
@@ -297,7 +304,7 @@ final class Drafts {
     func sendReply(_ target: IssueTarget, root: String, message: IssueDraft.Message) {
         guard sendingReplies.insert(target).inserted else { return }
         update(target) {
-            $0.replySentAt = .now
+            $0.replySentAt = $0.firstSent?[root] ?? .now
             $0.pendingReply = .init(root: root, message: message)
             $0.setReply(root, nil)
         }

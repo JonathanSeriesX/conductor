@@ -2302,23 +2302,21 @@ private struct IssuePage: View, @MainActor Equatable {
             return Task { true }  // The text already has a home. Only Retry may repeat this write.
         }
         let author = jira?.me
+        // Only a text that Edit took back from Outbox has an earlier attempt, which may have reached Jira after all.
+        let firstSent = Drafts.shared.issues[target]?.firstSent?[parent ?? ""]
         let sent = Sent(doc, parent: parent, author: author, among: issue?.thread ?? [])
         let land = landing(sent, in: \.thread)
         return change(\.thread, sent.draft.id, saying: .comment, { sent.show(in: &$0) }) {
             do {
-                // An identical comment already visible in the thread is a candidate, not a receipt.
-                // Confirm against Jira in case it has since been deleted or edited.
-                let client = $0
-                if let author,
-                    issue?.thread?.contains(where: {
-                        $0.matches(author: author.accountId, root: parent, body: doc, server: client.account.isServer)
-                    }) == true,
-                    let existing = try await client.matchingComment(
-                        key, author: author.accountId, root: parent, body: doc, since: .distantPast)
+                if let author, let firstSent,
+                    let existing = try await $0.matchingComment(
+                        key, author: author.accountId, root: parent, body: doc, firstSent: firstSent)
                 {
                     await land(existing)
+                    await IssueWindows.report(
+                        "\(key) — \(OutboxItem.Delivery.alreadyPosted)", title: String(localized: "Already posted"))
                 } else {
-                    await land(try await client.addComment(key, body: doc, parentId: parent))
+                    await land(try await $0.addComment(key, body: doc, parentId: parent))
                 }
             } catch {
                 if !$0.account.cacheAccess.isRemoved {

@@ -25,7 +25,7 @@ final class OutboxTests: XCTestCase {
         }
     }
 
-    func testSameThreadAndContentEvenForAnOlderComment() throws {
+    func testSameThreadAndContent() throws {
         let user = try JSONDecoder().decode(JiraUser.self, from: Data(#"{"accountId":"A","displayName":"Annie"}"#.utf8))
         let doc = ADFNode.document(markdown: "@Sam [open](https://a.example)\n\n- [x] Done", mentions: ["Sam": "42"])
         func matches(
@@ -116,6 +116,37 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(Outbox.shared.edit(item), .message(target, root: "142"))
         XCTAssertEqual(drafts[target].replies?["142"], message)
         XCTAssertEqual(drafts[target].comment, "")
+    }
+
+    /// Edit, then a send that fails too: Outbox looks for the first attempt as well. A new text has only its own.
+    @MainActor func testATextTakenBackFromOutboxKeepsItsFirstAttempt() throws {
+        let drafts = Drafts.shared
+        let box = Outbox.shared
+        defer { drafts.forget(account: target.accountID) }
+        let session = Session(accounts: [])
+        for root in [nil, "9"] {
+            func failAgain() throws -> OutboxItem {
+                if let root {
+                    drafts.sendReply(target, root: root, message: message)
+                } else {
+                    drafts.send(target, text: message.text, mentions: message.mentions)
+                }
+                drafts.failedMessage(
+                    target, root: root, issue: nil, error: URLError(.networkConnectionLost), session: session)
+                if root == nil { drafts.sent(target, ok: false) } else { drafts.sentReply(target, ok: false) }
+                return try XCTUnwrap(box.message(target, root: root, body: message.document))
+            }
+            let first = OutboxItem(
+                accountID: target.accountID, content: .message(key: target.key, root: root, message: message),
+                date: .now.addingTimeInterval(-3600), delivery: .unconfirmed)
+            box.add(first)
+            box.edit(first)
+            let again = try failAgain()
+            XCTAssertEqual(again.date, first.date)
+            box.edit(again)
+            drafts.discardMessage(target, root: root)
+            XCTAssertEqual(try failAgain().date.timeIntervalSinceNow, 0, accuracy: 60)
+        }
     }
 
     @MainActor func testReceiptsBelongOnlyToTheSelectedRowAndNeverCount() {
@@ -397,7 +428,11 @@ final class OutboxTests: XCTestCase {
         XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
     }
 
+    /// Days offline, and Jira's clock half a minute behind: its own arrival is still found. Send Again says why it
+    /// posted nothing.
     @MainActor func testVerificationAndManualResendFindAnOlderPageWithoutWriting() async throws {
+        let sentAt = Date.now.addingTimeInterval(-3 * 86400)
+        OutboxStub.jira.withLock { $0.created = sentAt.addingTimeInterval(-30) }
         let (session, _) = try signedIn()
         let box = Outbox.shared
         defer { session.remove(account) }
@@ -405,7 +440,7 @@ final class OutboxTests: XCTestCase {
             key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:]))
         for delivery in [OutboxItem.Delivery.checking, .unconfirmed] {
             OutboxStub.jira.withLock { $0.asked = [] }
-            let item = OutboxItem(accountID: account.id, content: content, delivery: delivery)
+            let item = OutboxItem(accountID: account.id, content: content, date: sentAt, delivery: delivery)
             let selection = OutboxSelection()
             selection.id = item.id
             let receipt = box.posted.sink { selection.keep($0) }
@@ -420,10 +455,44 @@ final class OutboxTests: XCTestCase {
             await waitFor { selection.receipt != nil }
             XCTAssertEqual(asked, ["GET comment", "GET comment"])
             XCTAssertFalse(box.items.contains(where: { $0.id == item.id }))
-            guard case .posted("QA-14", _, true) = selection.receipt?.delivery else {
+            guard case .posted("QA-14", _, let existing) = selection.receipt?.delivery else {
                 return XCTFail("Missing receipt")
             }
+            XCTAssertEqual(existing, delivery == .unconfirmed)
+            XCTAssertEqual(
+                selection.receipt?.delivery.explanation,
+                existing ? "Jira already received this, so we didn’t send it again." : nil)
         }
+    }
+
+    /// "Any update?" a month after the same words: the old comment is not this send (CON-481).
+    @MainActor func testAnIdenticalCommentFromBeforeTheFirstAttemptIsNotThisSend() async throws {
+        OutboxStub.jira.withLock { $0.created = .now.addingTimeInterval(-30 * 86400) }
+        let (session, _) = try signedIn()
+        let box = Outbox.shared
+        defer { session.remove(account) }
+        var receipts: [OutboxItem] = []
+        let receipt = box.posted.sink { receipts.append($0) }
+        defer { receipt.cancel() }
+        let content = OutboxItem.Content.message(
+            key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:]))
+        for delivery in [OutboxItem.Delivery.notSent("No"), .unconfirmed] {
+            OutboxStub.jira.withLock { $0.asked = [] }
+            receipts = []
+            let item = OutboxItem(accountID: account.id, content: content, delivery: delivery)
+            box.add(item)
+            box.retry(item, session: session)
+            await waitFor { !receipts.isEmpty }
+            XCTAssertEqual(asked, ["GET comment", "POST comment"])
+            guard case .posted("QA-14", _, false) = receipts.first?.delivery else { return XCTFail("Not posted") }
+        }
+        OutboxStub.jira.withLock { $0.asked = [] }
+        receipts = []
+        let item = OutboxItem(accountID: account.id, content: content)
+        box.failed(item, error: URLError(.timedOut), session: session)
+        await waitFor { asked.count > 1 }  // the first look and the next
+        XCTAssertTrue(receipts.isEmpty)
+        XCTAssertEqual(box.items.first { $0.id == item.id }?.delivery, .checking)
     }
 
     @MainActor func testCannotReopenARecoveredTaskUnderAnotherAccount() {
@@ -446,6 +515,8 @@ final class OutboxTests: XCTestCase {
 private final class OutboxStub: StubProtocol {
     struct Jira {
         var has = true
+        /// When it got that comment.
+        var created = Date.now
         /// It turns down a new issue.
         var refuses = false
         /// What Outbox asked of it, and the last body posted.
@@ -467,14 +538,15 @@ private final class OutboxStub: StubProtocol {
             if method == "POST" { $0.posted = body }
             return $0
         }
-        let now = Date.now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let (now, created) = (Date.now.formatted(iso), jira.created.formatted(iso))
         switch route {
         case "GET myself": answer(#"{"name":"A","displayName":"Test"}"#)
         case "GET comment":
             let author = url.query()?.contains("startAt=1") == true ? "A" : "someone-else"
             answer(
                 jira.has
-                    ? #"{"total":2,"comments":[{"id":"20","author":{"name":"\#(author)","displayName":"Test"},"body":"Same text","created":"2025-01-01T10:20:30.000+0000","updated":"2025-01-01T10:20:30.000+0000"}]}"#
+                    ? #"{"total":2,"comments":[{"id":"20","author":{"name":"\#(author)","displayName":"Test"},"body":"Same text","created":"\#(created)","updated":"\#(created)"}]}"#
                     : #"{"total":0,"comments":[]}"#)
         case "POST comment":
             answer(

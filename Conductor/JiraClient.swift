@@ -1026,10 +1026,13 @@ struct JiraClient: Sendable {
         return copy
     }
 
-    /// Inspect Jira's thread directly, never the optimistic rows or the first 20 in a search result.
-    func matchingComment(_ key: String, author: String, root: String?, body: ADFNode, since: Date) async throws
+    /// What an earlier attempt of a send left in Jira; `firstSent` is when the first one began. Inspect Jira's thread
+    /// directly, never the optimistic rows or the first 20 in a search result.
+    func matchingComment(_ key: String, author: String, root: String?, body: ADFNode, firstSent: Date) async throws
         -> Comment?
     {
+        // The same words from before it are another comment. Jira's clock may be a minute behind, as for a new issue.
+        let since = firstSent.addingTimeInterval(-60)
         var start = 0
         repeat {
             let page: CommentPage = try await get(
@@ -1038,7 +1041,7 @@ struct JiraClient: Sendable {
                     "orderBy": "-created", "maxResults": start == 0 ? "5" : "100", "startAt": "\(start)",
                 ])
             if let match = page.comments.first(where: {
-                $0.matches(author: author, root: root, body: body, server: server)
+                $0.created >= since && $0.matches(author: author, root: root, body: body, server: server)
             }) {
                 return match
             }

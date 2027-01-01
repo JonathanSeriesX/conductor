@@ -815,12 +815,21 @@ final class LiveWriteTests: XCTestCase {
         }
 
         // Comment, then remove it so the issue is left as found.
-        try await c.addComment(key, body: .document(markdown: "Conductor self-test, safe to ignore.\nSecond line."))
+        let doc = ADFNode.document(markdown: "Conductor self-test, safe to ignore.\nSecond line.")
+        let sentAt = Date.now
+        try await c.addComment(key, body: doc)
         let withComment = try await c.issue(key)
         XCTAssertEqual(withComment.fields.comment?.total, (before.fields.comment?.total ?? 0) + 1)
         let mine = try XCTUnwrap(withComment.fields.comment?.comments.last)
         XCTAssertEqual(mine.author?.accountId, me.accountId)
         XCTAssertEqual(mine.body.content?.count, 1, "one paragraph: text, hard break, text")
+        // That send, tried again, finds it. The same words sent later do not.
+        func earlier(_ firstSent: Date) async throws -> String? {
+            try await c.matchingComment(key, author: me.accountId, root: nil, body: doc, firstSent: firstSent)?.id
+        }
+        let (again, later) = (try await earlier(sentAt), try await earlier(mine.created.addingTimeInterval(61)))
+        XCTAssertEqual(again, mine.id)
+        XCTAssertNil(later)
         if !c.account.isServer {
             // A reply names its parent.
             try await c.addComment(key, body: .document(markdown: "Conductor self-test reply."), parentId: mine.id)
