@@ -102,6 +102,18 @@ import Synchronization
 
     // MARK: Tabs
 
+    /// A main window in the front one's tabs, as the tab bar's + makes it: SwiftUI has the window there when the action
+    /// returns, and the button (AppKit's) then puts it in the tabs.
+    static func newTab(_ openWindow: OpenWindowAction) {
+        showMain(openWindow)
+        guard let host = front else { return }
+        let before = Set(NSApp.windows)
+        host.tryToPerform(#selector(NSResponder.newWindowForTab(_:)), with: nil)
+        guard let tab = NSApp.windows.first(where: { isMain($0) && !before.contains($0) }) else { return }
+        host.addTabbedWindow(tab, ordered: .above)
+        tab.makeKeyAndOrderFront(nil)
+    }
+
     /// The + of a board's, a New Issue's or a history's tab bar makes a window of nothing in particular: it goes again.
     struct Empty: View {
         @Environment(\.dismiss) private var dismiss

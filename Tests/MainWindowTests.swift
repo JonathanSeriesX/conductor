@@ -85,4 +85,29 @@ import XCTest
         a.closed()
         XCTAssertNil(try kept())
     }
+
+    /// CON-470: a shortcut two menu items share runs whichever AppKit finds first.
+    func testEveryMenuShortcutHasOneCommand() throws {
+        func items(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
+        }
+        var commands: [String: [String]] = [:]
+        for item in items(try XCTUnwrap(NSApp.mainMenu)) where !item.keyEquivalent.isEmpty && !item.isHidden {
+            // An uppercase key is the same as one with Shift.
+            let key = item.keyEquivalent
+            let shifted = key != key.lowercased()
+            let modifiers = item.keyEquivalentModifierMask.union(shifted ? .shift : [])
+            let marks = [
+                (NSEvent.ModifierFlags.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"),
+                (.function, "fn"),
+            ].filter { modifiers.contains($0.0) }.map(\.1).joined()
+            commands[marks + key.uppercased(), default: []].append(item.title)
+        }
+        XCTAssertEqual(commands.filter { $0.value.count > 1 }, [:])
+        for (key, title) in [
+            "⌘N": "New Issue…", "⌥⌘N": "New Window", "⌘T": "New Tab", "⌘D": "Clone Issue…", "⇧⌘N": "Create Subtask…",
+        ] {
+            XCTAssertEqual(commands[key], [NSLocalizedString(title, comment: "")], key)
+        }
+    }
 }

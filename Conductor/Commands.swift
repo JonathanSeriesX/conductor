@@ -245,7 +245,13 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("n")
             .disabled(!session.isSignedIn)
-            item("Clone Issue…", .clone, "n", [.command, .option])
+            Button("New Window") { openWindow(id: "main") }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(!session.isSignedIn)
+            Button("New Tab") { MainWindow.newTab(openWindow) }
+                .keyboardShortcut("t")
+                .disabled(!session.isSignedIn)
+            item("Clone Issue…", .clone, "d")
             Button("Save Filter…") { list?.saveFilter?() }
                 .keyboardShortcut("s")
                 .disabled(list?.saveFilter == nil)
