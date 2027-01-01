@@ -495,6 +495,34 @@ extension NSApplication {
         XCTAssertEqual(editors(w).last?.string, "")
     }
 
+    /// CON-524: a press on the grey rim around a box's text gives it the keyboard, on the page and in the thread.
+    func testAPressOnABoxesRimGivesItTheKeyboard() async throws {
+        Drafts.shared.update(target) { $0.description = "Draft" }
+        let w = try await open(editors: 2)
+        try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply("9")
+        _ = try await focusedInlineEditor(w, "")
+        let (boxes, page) = (editors(w), try XCTUnwrap(w.contentView?.superview))
+        XCTAssertEqual(boxes.count, 3)
+        for box in boxes {
+            let text = try XCTUnwrap(box.enclosingScrollView)
+            _ = text.scrollToVisible(text.bounds.insetBy(dx: 0, dy: -20))
+            let r = text.convert(text.bounds, to: nil)
+            for d in [1.0, 5] {
+                let rim = [
+                    NSPoint(x: r.midX, y: r.maxY + d), NSPoint(x: r.midX, y: r.minY - d),
+                    NSPoint(x: r.minX - d, y: r.midY), NSPoint(x: r.maxX + d, y: r.midY),
+                ]
+                for p in rim {
+                    w.makeFirstResponder(nil)
+                    NSApp.postEvent(try mouse(.leftMouseUp, at: p, in: w), atStart: false)
+                    // Not through the window: it is not key in a test, and drops the press.
+                    page.hitTest(p)?.mouseDown(with: try mouse(.leftMouseDown, at: p, in: w))
+                    XCTAssertTrue(w.firstResponder === box, "\(p) beside \(r)")
+                }
+            }
+        }
+    }
+
     func testCommandReturnPostsTheReply() async throws {
         let w = try await open()
         try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply("9")

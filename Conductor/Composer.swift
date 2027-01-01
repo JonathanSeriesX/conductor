@@ -110,6 +110,9 @@ struct Composer: View {
         var bottom: CGFloat = 0
     }
 
+    /// Of the box's grey around the text view.
+    private static let rim: CGFloat = 6
+
     /// An empty view as large as the box, to tell the text view SwiftUI made in it from the page's others. It hears of
     /// that one's edits (see `listen`), and of another width, at which the lines break elsewhere.
     private final class Box: NSView {
@@ -121,7 +124,50 @@ struct Composer: View {
             super.setFrameSize(size)
             if size.width != was { rewrapped() }
         }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        /// The grey rim around the text takes a press as the text view's own inset would (CON-524).
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let p = convert(point, from: superview)
+            return bounds.contains(p) && !bounds.insetBy(dx: Composer.rim, dy: Composer.rim).contains(p) ? self : nil
+        }
+
+        /// The text's pointer there. As a `pointerStyle` of SwiftUI's it stayed on beside a box in the thread.
+        override func resetCursorRects() {
+            for edge in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge] {
+                addCursorRect(bounds.divided(atDistance: Composer.rim, from: edge).slice, cursor: .iBeam)
+            }
+        }
+
+        /// The press goes to the text beside it. Let go over or under its bounds, the text view would select from there
+        /// to the text's start or end: such a press waits for its release, or for a drag into the text.
+        override func mouseDown(with event: NSEvent) {
+            func text(in v: NSView) -> NSTextView? {
+                if let tv = v as? NSTextView { return contains(tv) ? tv : nil }
+                for v in v.subviews { if let tv = text(in: v) { return tv } }
+                return nil
+            }
+            guard let window, let tv = window.contentView.flatMap(text), let scroll = tv.enclosingScrollView else {
+                return super.mouseDown(with: event)
+            }
+            let shown = scroll.documentVisibleRect
+            /// The event level with the text, if it was not.
+            func moved(_ e: NSEvent) -> NSEvent? {
+                let p = tv.convert(e.locationInWindow, from: nil)
+                let y = min(max(p.y, shown.minY), shown.maxY - 1)
+                guard y != p.y else { return nil }
+                return NSEvent.mouseEvent(
+                    with: e.type, location: tv.convert(NSPoint(x: p.x, y: y), to: nil), modifierFlags: e.modifierFlags,
+                    timestamp: e.timestamp, windowNumber: e.windowNumber, context: nil, eventNumber: e.eventNumber,
+                    clickCount: e.clickCount, pressure: e.pressure)
+            }
+            window.makeFirstResponder(tv)
+            guard let down = moved(event) else { return tv.mouseDown(with: event) }
+            while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+                if next.type == .leftMouseDragged, moved(next) != nil { continue }
+                NSApp.postEvent(moved(next) ?? next, atStart: true)
+                return tv.mouseDown(with: down)
+            }
+        }
 
         func contains(_ tv: NSTextView) -> Bool {
             guard !tv.isFieldEditor, let window, tv.window === window, let scrollView = tv.enclosingScrollView else {
@@ -545,7 +591,7 @@ struct Composer: View {
                     .focused(focus ?? $ownFocus)
                     .accessibilityLabel(Text(placeholder))
             }
-            .padding(6)
+            .padding(Self.rim)
             .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
@@ -560,7 +606,9 @@ struct Composer: View {
                         .accessibilityHidden(true)  // the editor's name
                 }
             }
-            .background(BoxView(typed: typed, edited: edited, rewrapped: rewrapped))
+            // In front: what SwiftUI draws for the box takes the clicks from a view behind it.
+            // And its own pointer: without a style, even none, SwiftUI keeps the arrow over it.
+            .overlay(BoxView(typed: typed, edited: edited, rewrapped: rewrapped).pointerStyle(nil))
             // ⌘V with files or an image on the pasteboard: upload them and link them here, instead of
             // letting the text view paste the file paths.
             .background(

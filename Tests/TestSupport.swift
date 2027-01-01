@@ -87,3 +87,11 @@ func requireQA(_ keys: [String]) throws {
     panel.close()
     await waitFor("Quick Look did not close") { !panel.isVisible }
 }
+
+/// A mouse event at a window point.
+@MainActor func mouse(_ type: NSEvent.EventType, at p: NSPoint, in w: NSWindow, clicks: Int = 1) throws -> NSEvent {
+    try XCTUnwrap(
+        NSEvent.mouseEvent(
+            with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
+}

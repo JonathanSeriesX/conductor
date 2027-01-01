@@ -1344,6 +1344,37 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
+    /// CON-524: a press on the rim does what one on a text view's own inset does. Let go over its bounds, the text view
+    /// alone would select from there to the text's start.
+    @MainActor func testAPressOnTheRimIsOneOnTheTextBesideIt() throws {
+        let (owner, screen) = (Owner("one two three\nfour five six\nseven eight nine"), Screen())
+        defer { screen.window.close() }
+        screen.show(owner.composer.padding(20))
+        let (w, tv) = (screen.window, try screen.textView())
+        /// The selection after a press at the first point, drags to the others and a release at the last.
+        func selected(_ points: [(CGFloat, CGFloat)], clicks: Int = 1) throws -> NSRange {
+            let path = points.map { tv.convert(NSPoint(x: $0.0, y: $0.1), to: nil) }
+            for p in path.dropFirst() {
+                NSApp.postEvent(try mouse(.leftMouseDragged, at: p, in: w, clicks: clicks), atStart: false)
+            }
+            NSApp.postEvent(try mouse(.leftMouseUp, at: path[path.count - 1], in: w, clicks: clicks), atStart: false)
+            let rim = try XCTUnwrap(w.contentView?.hitTest(path[0]))
+            XCTAssertFalse(rim is NSTextView)
+            rim.mouseDown(with: try mouse(.leftMouseDown, at: path[0], in: w, clicks: clicks))
+            XCTAssertTrue(w.firstResponder === tv)
+            return tv.selectedRange()
+        }
+        let under = tv.bounds.height + 3
+        XCTAssertEqual(try selected([(40, -3)]), NSRange(location: 5, length: 0))
+        XCTAssertEqual(try selected([(40, -3), (41, -2), (40, -2)]), NSRange(location: 5, length: 0), "a shaking hand")
+        XCTAssertEqual(try selected([(-3, 24)]), NSRange(location: 14, length: 0))
+        XCTAssertEqual(try selected([(tv.bounds.width + 3, 24)]), NSRange(location: 27, length: 0))
+        XCTAssertEqual(try selected([(40, under)]), NSRange(location: 44, length: 0))
+        XCTAssertEqual(try selected([(40, -3)], clicks: 2), NSRange(location: 4, length: 3))
+        XCTAssertEqual(try selected([(40, -3), (45, 10), (60, 24)]), NSRange(location: 5, length: 19))
+        XCTAssertEqual(try selected([(-3, 8), (-3, 40)]), NSRange(location: 0, length: 28))
+    }
+
     /// CON-315: SwiftUI laid the page out around the editor on every key. The first edit can arrive before
     /// SwiftUI reports focus, so the AppKit editing notification must take it too.
     @MainActor func testTypingTellsTheOwnerOnlyWhenAskedAndKeepsTheDraftOnEveryKey() throws {
