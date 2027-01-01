@@ -1409,7 +1409,9 @@ struct IssueListView: View {
         )
         .onChange(of: folder?.kind) { searchFocused = false }
         // A prompt wider than the field (German, or the window at its 1100 pt minimum) ends in "…" rather than being
-        // cut mid-word (CON-270); see `SearchFieldTruncation`.
+        // cut mid-word (CON-270); see `SearchFieldTruncation`. SwiftUI's updates of the field keep this mode, and
+        // without one put clipping back (CON-505).
+        .truncationMode(.tail)
         .background(
             SearchFieldTruncation(compactWidth: compactSearchWidth, focused: searchFocused, query: query.wrappedValue) {
                 expanded in
@@ -2173,6 +2175,14 @@ struct IssueListView: View {
         return tv.isFieldEditor && tv.delegate is NSSearchField
     }
 
+    /// The clause being typed, and the query before it: what follows the last AND or OR outside quotes.
+    nonisolated static func lastClause(_ query: String) -> (done: String, clause: String) {
+        guard let m = query.prefixMatch(of: /(?:[^"]|"[^"]*")*\s(?:and|or)\s+/.ignoresCase()) else {
+            return ("", query)
+        }
+        return (String(m.output), String(query[m.range.upperBound...]))
+    }
+
     private func updateSuggestions() async {
         // Rows only while the field has the keyboard. Fed while it had not, the strip opened under the field all
         // the same: a sidebar click that cleared the search put the recent searches there, and they stayed while
@@ -2219,7 +2229,8 @@ struct IssueListView: View {
             return
         }
         // "status = In" → values for status; "sta" → field names.
-        if let m = q.firstMatch(
+        let (done, clause) = Self.lastClause(q)
+        if let m = clause.firstMatch(
             of:
                 /(.*?)([A-Za-z_][\w\[\]. ]*?)\s*(=|!=|~|!~|>=|<=|>|<|\bin\b|\bnot in\b|\bis not\b|\bis\b)\s*("?)([^"]*)$/
                 .ignoresCase())
@@ -2230,7 +2241,7 @@ struct IssueListView: View {
             guard !Task.isCancelled, let c = state?.client else { return }
             let values = (try? await c.jqlSuggestions(field: field, value: partial)) ?? []
             guard !Task.isCancelled else { return }
-            let prefix = String(m.1) + field + " " + String(m.3) + " "
+            let prefix = done + String(m.1) + field + " " + String(m.3) + " "
             matches = values.prefix(8).map {
                 (
                     $0.displayName.replacingOccurrences(of: "<b>", with: "").replacingOccurrences(of: "</b>", with: ""),

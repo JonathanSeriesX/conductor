@@ -205,6 +205,21 @@ extension ListPatchTests {
         XCTAssertFalse(IssueListView.searchFieldEditing(editor))
     }
 
+    /// CON-505: the clause being typed completes, whatever comes before it; an "and" inside quotes is part of a value.
+    func testCompletionReadsTheLastClause() {
+        func parts(_ query: String) -> [String] {
+            let (done, clause) = IssueListView.lastClause(query)
+            return [done, clause]
+        }
+        XCTAssertEqual(parts("sta"), ["", "sta"])
+        XCTAssertEqual(parts("project = QA AND sta"), ["project = QA AND ", "sta"])
+        XCTAssertEqual(parts("a = 1 or b = 2 and  status = In P"), ["a = 1 or b = 2 and  ", "status = In P"])
+        XCTAssertEqual(
+            parts(#"project = "R and D" AND text ~ "salt and p"#),
+            [#"project = "R and D" AND "#, #"text ~ "salt and p"#])
+        XCTAssertEqual(parts("status = brand"), ["", "status = brand"])
+    }
+
     /// CON-270: the search prompt ends in "…" instead of being clipped mid-word.
     @MainActor func testSearchPromptTruncatesAtTheTail() {
         final class Field: NSSearchField, NSTextViewDelegate {}
@@ -213,6 +228,76 @@ extension ListPatchTests {
         SearchFieldTruncation.truncateTail(field)
         XCTAssertEqual(field.cell?.lineBreakMode, .byTruncatingTail)
         XCTAssertEqual(field.cell?.truncatesLastVisibleLine, true)
+    }
+
+    /// CON-505: SwiftUI's own update of the toolbar's field put clipping back.
+    @MainActor func testSearchPromptKeepsItsTailAsSwiftUIUpdatesTheField() async throws {
+        let previous = IssueWindows.session
+        defer { IssueWindows.session = previous }
+        struct List: View {
+            let filters: Binding<ListFilters>
+            @FocusState var sidebarFocused: Bool
+            let store = IssueListStore()
+            var body: some View {
+                IssueListView(
+                    filters: filters, selection: .constant([]), titleWidth: .constant(0), store: store,
+                    sidebarFocused: $sidebarFocused)
+            }
+        }
+        let session = Session(accounts: [])
+        let filters = Binding(
+            get: { session.navigationRequest ?? ListFilters() }, set: { session.navigationRequest = $0 })
+        let host = NSHostingView(rootView: List(filters: filters).environment(session))
+        host.sceneBridgingOptions = .all
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 400), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func field() -> NSSearchField? {
+            window.toolbar?.items.lazy.compactMap { ($0 as? NSSearchToolbarItem)?.searchField }.first
+        }
+        await waitFor("no search field") { field() != nil }
+        filters.wrappedValue.text = "typed"
+        await waitFor("not updated") { field()?.stringValue == "typed" }
+        XCTAssertEqual(field()?.cell?.lineBreakMode, .byTruncatingTail)
+    }
+
+    /// CON-505: the page scrolls under the toolbar, and a click there, on the search field say, is not the page's.
+    @MainActor func testAClickOnTheToolbarLeavesTheKeyboardWhereItIs() async throws {
+        // The page's monitor sees the press first; a title bar would then follow it.
+        final class Deaf: NSWindow { override func sendEvent(_ event: NSEvent) {} }
+        let window = Deaf(
+            contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let scroll = NSScrollView(frame: content.bounds)
+        let page = PageKeyView(frame: scroll.bounds)
+        scroll.documentView = NSView(frame: scroll.bounds)
+        window.contentView = content
+        content.addSubview(scroll)
+        scroll.documentView?.addSubview(page)
+        window.orderFrontRegardless()
+        func click(y: CGFloat) async throws -> NSResponder? {
+            window.makeFirstResponder(nil)
+            NSApp.sendEvent(
+                try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: NSPoint(x: 250, y: y), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            try await Task.sleep(for: .milliseconds(50))  // the page takes the keyboard a turn later
+            return window.firstResponder
+        }
+        XCTAssertLessThan(window.contentLayoutRect.maxY, 300)
+        let afterToolbar = try await click(y: 295)
+        XCTAssertTrue(afterToolbar === window)
+        let afterPage = try await click(y: 150)
+        XCTAssertTrue(afterPage === page)
     }
 }
 

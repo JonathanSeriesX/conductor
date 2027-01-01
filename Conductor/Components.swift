@@ -911,8 +911,8 @@ struct ToolbarRelayout: NSViewRepresentable {
 
 /// The toolbar search field's prompt ends in "…" when it is wider than the field (German, or the main window at its
 /// 1100 pt minimum) instead of being cut mid-word (CON-270). The cell draws the prompt with its own line break mode,
-/// which AppKit's search field leaves at clipping, and `.truncationMode` never reaches it: the field is AppKit's, in
-/// the toolbar, outside the SwiftUI tree. Set on the window's search items as they are, and as the toolbar adds one.
+/// which AppKit's search field leaves at clipping. Set on the window's search items as they are, and as the toolbar
+/// adds one; each update by SwiftUI resets it, to what `.truncationMode` outside `.searchable` says (CON-505).
 struct SearchFieldTruncation: NSViewRepresentable {
     static let compactID = "compactSearch"
     var compactWidth: CGFloat?
@@ -1592,6 +1592,8 @@ final class PageKeyView: NSView {
         monitors.append(
             NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
                 guard let self, let w = self.window, e.window === w, let sv = self.enclosingScrollView,
+                    // Not the toolbar, which the page scrolls under: the search field is there (CON-505).
+                    w.contentLayoutRect.contains(e.locationInWindow),
                     sv.bounds.contains(sv.convert(e.locationInWindow, from: nil))
                 else { return e }
                 DispatchQueue.main.async {
