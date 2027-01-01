@@ -220,6 +220,18 @@ import XCTest
                 XCTAssertGreaterThan(button.frame.minX - buttons[i - 1].frame.maxX, frames[i].minX - frames[i - 1].maxX)
             }
         }
+        // A tab bar under the toolbar drew them down by half its height (CON-526).
+        let tabs = NSTitlebarAccessoryViewController()
+        tabs.layoutAttribute = .bottom
+        tabs.view = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 36))
+        let tops = buttons.map { window.frame.height - $0.convert($0.bounds, to: nil).midY }
+        window.addTitlebarAccessoryViewController(tabs)
+        window.layoutIfNeeded()
+        probe.update()
+        for (button, top) in zip(buttons, tops) {
+            XCTAssertEqual(window.frame.height - button.convert(button.bounds, to: nil).midY, top, accuracy: 1)
+        }
+        tabs.removeFromParent()
         probe.removeFromSuperview()
         window.layoutIfNeeded()
         XCTAssertTrue(window.titlebarAccessoryViewControllers.isEmpty)

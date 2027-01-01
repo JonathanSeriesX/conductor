@@ -112,6 +112,8 @@ struct ConductorApp: App {
         WindowGroup("Board", id: "board", for: BoardTarget.self) { $target in
             if let target {
                 BoardView(target: target).environment(session)
+            } else {
+                MainWindow.Empty()
             }
         }
         .defaultSize(width: 1400, height: 820)
@@ -120,6 +122,8 @@ struct ConductorApp: App {
         WindowGroup("New Issue", id: "create", for: CreateRequest.self) { $request in
             if let request {
                 CreateIssueView(request: request, session: session).environment(session).interfaceZoom(fit: true)
+            } else {
+                MainWindow.Empty()
             }
         }
         .windowResizability(.contentSize)
@@ -129,6 +133,8 @@ struct ConductorApp: App {
         WindowGroup("History", id: "history", for: IssueTarget.self) { $target in
             if let t = target {
                 HistoryView(target: t).environment(session).interfaceZoom()
+            } else {
+                MainWindow.Empty()
             }
         }
         .defaultSize(width: 600, height: 480)
@@ -278,6 +284,7 @@ struct RootView: View {
     /// once that pass is laid out, and stood behind a frame of the default list. In the defaults, which run once a
     /// window: from an `init`, every pass of the scene made this view a new one and ran the whole window again.
     @State private var filters = opening(IssueWindows.session) ?? ListFilters()
+    @State private var main = MainWindow()
     @FocusState private var sidebarFocused: Bool
     @State private var listStore = openingStore()
     /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
@@ -347,6 +354,7 @@ struct RootView: View {
                         filters: $filters, selection: $selection, titleWidth: $listTitleWidth, store: listStore,
                         sidebarFocused: $sidebarFocused,
                         compactSearchWidth: showingFolder || previewed == nil ? nil : compactSearchWidth,
+                        main: main,
                         folder: folder.map {
                             FolderList(
                                 kind: $0, folder: $folder, draft: $draftSelection, search: $draftSearch, outbox: outbox)
@@ -471,12 +479,12 @@ struct RootView: View {
                     }
                 )
                 .onChange(of: session.draftsRequested, initial: true) { _, on in
-                    guard on else { return }
+                    guard on, main.isFront else { return }
                     session.draftsRequested = false
                     folder = Drafts.shared.count > 0 ? .drafts : nil
                 }
                 .onChange(of: session.outboxRequested, initial: true) { _, id in
-                    guard let id else { return }
+                    guard let id, main.isFront else { return }
                     session.outboxRequested = nil
                     guard Outbox.shared.items.contains(where: { $0.id == id }) else { return }
                     folder = .outbox
@@ -491,7 +499,7 @@ struct RootView: View {
                     draftSearch = ""
                 }
                 .onChange(of: session.createIssueRequested) { _, on in
-                    guard on else { return }
+                    guard on, main.isFront else { return }
                     session.createIssueRequested = false
                     openWindow(
                         id: "create",
@@ -504,10 +512,12 @@ struct RootView: View {
         // macOS 27 pins a Siri button beside the caret of every text view; hiding just the button has no effect there,
         // so Writing Tools goes off for the whole window (it reaches sheets through the environment).
         .writingToolsBehavior(.disabled)
+        .background(MainWindow.Reader(main: main))
         // Every URL lands in this window rather than opening another main window per link.
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .onAppear {
             BinUndo.openBin = { openWindow(id: "bin") }
+            main.opened()
             restoreOnce()
         }
         .onChange(of: session.states.map(\.id)) { old, current in
@@ -554,7 +564,12 @@ struct RootView: View {
             remember(new)
         }
         // A turn later, which a quit never reaches: the next launch opens on this list only with the window still up.
-        .onDisappear { DispatchQueue.main.async { Session.storedList = nil } }
+        .onDisappear {
+            DispatchQueue.main.async {
+                main.closed()
+                MainWindow.keepForLaunch()
+            }
+        }
         // The window's stored list can arrive after its first appearance, behind the launch default; the writes
         // above always match `filters`, so a value that differs is the system's and wins.
         .onChange(of: previewed) { _, new in
@@ -562,7 +577,8 @@ struct RootView: View {
             storedSelection =
                 new.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             // For the next launch, which builds this page early. Here, not on the preview's disappear: ⌘Q runs that.
-            IssueDetailStore.lastPreviewed = new
+            main.preview = new
+            MainWindow.keepForLaunch()
         }
         // The system's value can arrive late, as the list's; only until something has been previewed here.
         .onChange(of: storedSelection) { if !previewedOnce { restoreSelection() } }
@@ -574,7 +590,7 @@ struct RootView: View {
             }
         }
         .onChange(of: session.navigationRequest) { _, req in
-            if let req {
+            if let req, main.isFront {
                 folder = nil
                 filters = req
                 session.navigationRequest = nil
@@ -671,7 +687,8 @@ struct RootView: View {
     private func remember(_ f: ListFilters) {
         let data = try? JSONEncoder().encode(f)
         storedFilters = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        Session.storedList = data
+        main.list = f
+        MainWindow.keepForLaunch()
         session.lastFilters = f
     }
 
@@ -713,7 +730,7 @@ struct RootView: View {
             restoreSelection()
         }
         // Requests made before this window existed, e.g. from Spotlight or a notification after the window was closed.
-        if let req = session.navigationRequest {
+        if let req = session.navigationRequest, main.isFront {
             filters = req
             session.navigationRequest = nil
         }

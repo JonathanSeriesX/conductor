@@ -917,7 +917,7 @@ struct SidebarView: View {
             Button("New Issue in \(p.name)…", systemImage: "plus") {
                 folder = nil
                 filters = row
-                session.createIssueRequested = true
+                openWindow(id: "create", value: CreateRequest(accountID: st.id, projectKey: p.key))
             }
         }
     }

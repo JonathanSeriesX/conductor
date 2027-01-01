@@ -411,6 +411,8 @@ struct ZoomResolution: NSViewRepresentable {
             }
         }
 
+        private static let toolbarView: AnyClass? = NSClassFromString("NSToolbarView")
+
         // A real titlebar accessory reserves the height in contentLayoutRect. Move
         // the existing row to its center, keeping native controls and keyboard access.
         private func layoutTitlebar(in window: NSWindow, scale: CGFloat) {
@@ -450,13 +452,18 @@ struct ZoomResolution: NSViewRepresentable {
             let side = original + 2 * ((zoom - 1) * original / 2).rounded()
             let leading = centres[ObjectIdentifier(close)] ?? close.frame.midX
             let offset = accessory == nil || scale == 1 ? 0 : max(0, 26 - leading)
+            // The title bar holds the toolbar's row, the accessory and, in a window with tabs, the tab bar.
+            let row = bar.subviews.first { view in Self.toolbarView.map(view.isKind) == true && !view.isHidden }
             for k in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                 guard let button = window.standardWindowButton(k) else { continue }
                 let f = button.frame
                 let id = ObjectIdentifier(button)
                 let old = centres[id] ?? f.midX
                 centres[id] = old
-                let y = accessory.map { (bar.frame.height + $0.view.frame.height) / 2 } ?? f.midY
+                let y =
+                    accessory.map {
+                        bar.frame.height - (row?.frame.height ?? bar.frame.height - $0.view.frame.height) / 2
+                    } ?? f.midY
                 if #available(macOS 26, *) {
                     let x = (old + offset) * zoom
                     let rect = CGRect(x: x - side / 2, y: y - side / 2, width: side, height: side)

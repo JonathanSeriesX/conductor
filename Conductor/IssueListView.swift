@@ -1298,6 +1298,7 @@ struct IssueListView: View {
     @Bindable var store: IssueListStore
     var sidebarFocused: FocusState<Bool>.Binding
     var compactSearchWidth: CGFloat?
+    var main: MainWindow? = nil
     var folder: FolderList? = nil
     @Environment(\.interfaceScale) private var scale
     @State private var suggestingFor: Set<UUID>?
@@ -1459,7 +1460,7 @@ struct IssueListView: View {
         }
         .modifier(
             ListToolbar(
-                scale: scale, store: store, title: title, drafts: folder != nil,
+                id: main?.toolbarID ?? "list", scale: scale, store: store, title: title, drafts: folder != nil,
                 boardTarget: folder == nil ? boardTarget : nil, canSave: canSave,
                 titleWidth: $titleWidth, sort: $filters.sort, savingFilter: $savingFilter)
         )
@@ -1527,7 +1528,7 @@ struct IssueListView: View {
             }
         }
         .onChange(of: session.focusSearchRequested, initial: true) { _, on in
-            guard on else { return }
+            guard on, main?.isFront != false else { return }
             session.focusSearchRequested = false
             // Find may have just opened the window. Wait for its toolbar to attach before focusing the field.
             DispatchQueue.main.async { searchFocused = true }
@@ -1541,7 +1542,7 @@ struct IssueListView: View {
             Returning.selection = false
             guard folder == nil, !new.isEmpty, !returned else { return }
             searchFocused = false  // or SwiftUI hands the keyboard straight back to the search field
-            NSApp.keyWindow?.focusList()
+            (main?.window ?? NSApp.keyWindow)?.focusList()
         }
         // ↓ in the search field goes on to the results, as in Spotlight, unless completions are showing. A click
         // on the rows takes the keyboard from the search field before the table sees it, so a click on the row
@@ -1649,7 +1650,7 @@ struct IssueListView: View {
             open: { openWindows($0) },
             key: listKey
         )
-        .modifier(FollowsOtherWindows(store: store, selection: $selection, opened: $opened))
+        .modifier(FollowsOtherWindows(main: main, store: store, selection: $selection, opened: $opened))
         .safeAreaInset(edge: .top, spacing: 0) {
             chips(cleared: cleared).onGeometryChange(for: CGFloat.self) {
                 $0.size.height
@@ -2279,6 +2280,7 @@ struct IssueListView: View {
 
 /// Keep the toolbar items intact while the search text changes but their titles and actions do not.
 private struct ListToolbar: ViewModifier {
+    let id: String
     let scale: CGFloat
     let store: IssueListStore
     let title: String
@@ -2292,7 +2294,7 @@ private struct ListToolbar: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
-        content.zoomableToolbar(id: "list", scale: scale) { scale in
+        content.zoomableToolbar(id: id, scale: scale) { scale in
             ToolbarItem(id: "title") {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline).lineLimit(1)
@@ -2597,6 +2599,7 @@ private struct ListOverlay: View {
 
 /// What the list takes from other windows, as they happen.
 private struct FollowsOtherWindows: ViewModifier {
+    let main: MainWindow?
     let store: IssueListStore
     @Binding var selection: Set<IssueTarget>
     @Binding var opened: IssueTarget?
@@ -2605,17 +2608,16 @@ private struct FollowsOtherWindows: ViewModifier {
     func body(content: Content) -> some View {
         content
             // The previewed issue opened in a window some other way (a link, Spotlight, Open in New Window): the
-            // preview lets it go as for a double-click, and the arrows carry on from it.
+            // preview lets it go as for a double-click, and the arrows carry on from it. Other main windows keep theirs.
             .onChange(of: session.windowOpened?.count) {
-                guard let t = session.windowOpened?.target, selection == [t] else { return }
+                guard let t = session.windowOpened?.target, selection == [t], main?.isFront != false else { return }
                 opened = t
                 selection = []
                 // The preview goes, and the keyboard with it when the caret stood in one of its editors: the window was
                 // left with no first responder and the arrows did nothing (CON-351). The list takes it now, while the
                 // editor is still there (waiting for it to go was too early one time in three), and once more two
                 // turns on for any other control of the preview.
-                let main = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible }
-                guard let main, let content = main.contentView else { return }
+                guard let main = main?.window ?? MainWindow.front, let content = main.contentView else { return }
                 if let text = main.firstResponder as? NSText, text.isDescendant(of: content) { main.focusList() }
                 DispatchQueue.main.async {
                     DispatchQueue.main.async { if main.firstResponder === main { main.focusList() } }

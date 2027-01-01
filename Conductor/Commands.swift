@@ -186,11 +186,9 @@ enum Shortcuts {
     session.focusSearchRequested = true
 }
 
-/// Brings the list window to the front, making one when it was closed.
+/// Brings the list window used last to the front, making one when all were closed.
 @MainActor func showMain(_ openWindow: OpenWindowAction) {
-    if let w = NSApp.windows.first(where: {
-        $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized)
-    }) {
+    if let w = MainWindow.front {
         if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil)
     } else {
@@ -239,9 +237,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Issue…") {
                 // The list window knows which project it shows and fills it in; without one, a plain window.
-                if NSApp.windows.contains(where: {
-                    $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible
-                }) {
+                if MainWindow.front?.isVisible == true {
                     session.createIssueRequested = true
                 } else {
                     openWindow(id: "create", value: CreateRequest())
