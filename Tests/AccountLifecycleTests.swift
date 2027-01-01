@@ -109,6 +109,9 @@ private final class AccountLifecycleStub: StubProtocol {
             (status, body) = (200, #"{"issues":[],"total":0}"#)
         case "search" where route.token.hasPrefix("late-"):
             (status, body) = (200, #"{"issues":[\#(issueJSON("LATE-1"))],"total":1}"#)
+        case "search" where route.token.hasPrefix("long-"):
+            let issues = (1...40).map { issueJSON("LATE-\($0)", id: "\($0)") }.joined(separator: ",")
+            (status, body) = (200, #"{"issues":[\#(issues)],"total":40}"#)
         case "preview":
             (status, body) = (200, route.token)
         case "icon":
@@ -773,21 +776,23 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertEqual(session.reloadTick, 2)
     }
 
+    /// The main window on project LATE's list, across every account.
+    private func lateWindow(_ session: Session) -> NSWindow {
+        session.lastFilters = ListFilters(project: "LATE")
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 1100, height: 700),
+            styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: RootView().environment(session))
+        window.orderFrontRegardless()
+        return window
+    }
+
     /// CON-522: after Clear Cache the accounts sign in one by one, the window up with the first, and All Accounts went
     /// on without the others. Each change of the accounts loads the list once, a launch with the caches there too.
     func testAListAcrossAccountsLoadsOnceMoreAsAnotherSignsIn() async throws {
         let (first, late, added) = (account("late-1"), account("late-2"), account("late-3"))
-        func window(_ session: Session) -> NSWindow {
-            session.lastFilters = ListFilters(project: "LATE")
-            let window = NSWindow(
-                contentRect: NSRect(x: -30_000, y: -30_000, width: 1100, height: 700),
-                styleMask: [.titled, .resizable],
-                backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: RootView().environment(session))
-            window.orderFrontRegardless()
-            return window
-        }
         /// The list shows an issue of each of `accounts`, each asked for it once.
         func loadedOnce(_ accounts: [Account], in window: NSWindow, line: UInt = #line) async throws {
             func rows(_ view: NSView) -> Int? {
@@ -803,7 +808,7 @@ private final class AccountLifecycleStub: StubProtocol {
         let session = Session(accounts: [first, late])
         let restore = Task { await session.restore() }
         await waitFor { AccountLifecycleStub.isWaiting(route) && !session.isRestoring }
-        let cold = window(session)
+        let cold = lateWindow(session)
         defer { cold.close() }
         try await loadedOnce([first], in: cold)
         AccountLifecycleStub.release(route)
@@ -817,11 +822,73 @@ private final class AccountLifecycleStub: StubProtocol {
 
         let relaunched = Session(accounts: [first, late])
         XCTAssertFalse(relaunched.isRestoring)
-        let warm = window(relaunched)
+        let warm = lateWindow(relaunched)
         defer { warm.close() }
         await relaunched.restore()
         try await loadedOnce([first, late], in: warm)
         XCTAssertEqual(relaunched.reloadTick, 0)
+    }
+
+    /// CON-523: an account dragged to another place in the sidebar left All Accounts without its timed refresh, and the
+    /// next write or ⌘R opened the list anew, at its top.
+    func testAListAcrossAccountsRefreshesInItsPlaceAfterTheAccountsAreReordered() async throws {
+        let accounts = [account("long-1"), account("long-2")]
+        let session = Session(accounts: accounts)
+        await session.restore()
+        let window = lateWindow(session)
+        defer { window.close() }
+        func outline(_ view: NSView) -> IssueOutline? {
+            (view as? IssueOutline) ?? view.subviews.lazy.compactMap(outline).first
+        }
+        await waitFor("rows") { window.contentView.flatMap(outline)?.numberOfRows == 80 }
+        let list = try XCTUnwrap(window.contentView.flatMap(outline))
+        let clip = try XCTUnwrap(list.enclosingScrollView?.contentView)
+        try await Task.sleep(for: .milliseconds(500))
+        list.scrollRowToVisible(40)
+        try await Task.sleep(for: .milliseconds(500))  // the rows come into sight are measured
+        let (place, rows) = (clip.bounds.minY, list.coordinator?.parent?.rows.map(\.id))
+        XCTAssertGreaterThan(place, 500)
+        _ = AccountLifecycleStub.takeLists()
+        func loads() async throws -> [String] {
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(clip.bounds.minY, place, accuracy: 1)
+            XCTAssertEqual(list.coordinator?.parent?.rows.map(\.id), rows)
+            return AccountLifecycleStub.takeLists()
+        }
+
+        for _ in 0..<2 {  // there and back
+            session.moveAccounts(fromOffsets: [0], toOffset: 2)
+            let moved = try await loads()
+            XCTAssertEqual(moved, [])
+            session.recoveredInBackground.send()  // an automatic load, as the timer's
+            let timed = try await loads()
+            XCTAssertEqual(timed, accounts.map(\.token))
+            session.listTick += 1  // a write
+            let written = try await loads()
+            XCTAssertEqual(written, accounts.map(\.token))
+        }
+    }
+
+    /// CON-523: with no cache, the restored windows of the slower account said that it was no longer signed in.
+    func testWindowsOfAnAccountStillSigningInWaitForIt() async {
+        let (first, late) = (account("late-1"), account("late-2"))
+        let route = AccountLifecycleStub.Route(late, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: [first, late])
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) && !session.isRestoring }
+        let target = IssueTarget(accountID: late.id, key: "LATE-1")
+        let windows = [
+            SpokenWindow(IssueWindow(target: .constant(target)).environment(session)),
+            SpokenWindow(BoardView(target: BoardTarget(accountID: late.id, projectKey: "LATE")).environment(session)),
+        ]
+        defer { for window in windows { window.close() } }
+        try? await Task.sleep(for: .milliseconds(300))
+        for window in windows { XCTAssertNil(window.element("Close")) }
+        // Once its check has failed they say so, as before.
+        AccountLifecycleStub.fail(route)
+        await restore.value
+        for window in windows { await waitFor("Close") { window.element("Close") != nil } }
     }
 
     func testLateRestoreDoesNotOverwriteProfileAfterReaddingIdenticalCredentials() async throws {

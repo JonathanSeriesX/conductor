@@ -412,7 +412,7 @@ struct IssueWindow: View {
                 )
                 .equatable()
                 .environment(\.jira, st)
-            } else if session.isRestoring {
+            } else if session.isSigningIn(target.accountID) {
                 ZStack {
                     Backdrop()
                     ProgressView()

@@ -705,7 +705,7 @@ struct BoardView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { quickFilterBar }
         .overlay {
-            if state == nil, !session.isRestoring {
+            if state == nil, !session.isSigningIn(target.accountID) {
                 // A restored window whose account signed out, or one from a dev launch with a fresh account id.
                 ContentUnavailableView {
                     Label("\(projectKey) isn't available", systemImage: "person.crop.circle.badge.xmark")

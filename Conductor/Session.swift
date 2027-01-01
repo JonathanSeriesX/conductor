@@ -1936,6 +1936,9 @@ final class Session {
 
     private func isChecking(_ account: Account) -> Bool { state(account.id) == nil && unreachable[account.id] == nil }
 
+    /// At launch, with no cache to show meanwhile: the account's windows wait, also behind an account already in.
+    func isSigningIn(_ id: UUID) -> Bool { isRestoring || stored.contains { $0.id == id && isChecking($0) } }
+
     private func linkState(key: String, host: String?, allowFallback: Bool) -> AccountState? {
         if let host {
             let match = state(host: host)

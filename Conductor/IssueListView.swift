@@ -100,7 +100,8 @@ struct DisplayRow: Identifiable, Equatable {
 /// A list as `IssueListStore.load` tells lists apart: the accounts it spans and its JQL, the order included. A typed
 /// search is a list too, but none whose place is kept (see `ScrollMemory`).
 struct ListKey: Hashable, Codable, Sendable {
-    var accounts: [UUID]
+    /// Without the sidebar's order: the rows do not follow it, so a list stays itself as an account is dragged there.
+    var accounts: Set<UUID>
     var jql: String
     var typed = false
 }
@@ -465,7 +466,7 @@ final class IssueListStore {
         guard generation == 0 || !isLoading, shownKey == nil, query == nil, f.isBounded, f.text.isEmpty else { return }
         let states = accounts.filter { f.includes($0.id) }
         let jql = f.jql
-        let key = ListKey(accounts: states.map(\.id), jql: jql, typed: false)
+        let key = ListKey(accounts: Set(states.map(\.id)), jql: jql, typed: false)
         let place = ScrollMemory.place(key)
         guard !states.isEmpty, place?.deep != true else { return }
         let name = "list-" + DiskCache.hash(jql)
@@ -504,7 +505,7 @@ final class IssueListStore {
         if automatic != nil {
             // A load already in flight is as fresh as a new one. Do not restart it on activation at launch.
             guard !isLoading, shown == f, query != nil, !due.isEmpty,
-                shownKey?.accounts == states.map(\.id)
+                shownKey?.accounts == Set(states.map(\.id))
             else { return }
         }
         let request = request.map { AnyHashable([$0, AnyHashable(accounts.map(\.id))]) }
@@ -548,7 +549,7 @@ final class IssueListStore {
             } ?? (resorted == f ? total : nil)
         isLoading = true
         isLoadingMore = false
-        let queryKey = ListKey(accounts: states.map(\.id), jql: f.jql, typed: !cacheable)
+        let queryKey = ListKey(accounts: Set(states.map(\.id)), jql: f.jql, typed: !cacheable)
         let opening = shownKey != queryKey || ordering != nil
         ordering = nil
         let manual = wanted && !opening

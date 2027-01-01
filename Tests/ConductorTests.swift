@@ -2714,6 +2714,10 @@ final class IssueTableTests: XCTestCase {
         // A typed search over the same JQL is a list of its own.
         let id = UUID()
         XCTAssertNotEqual(ListKey(accounts: [id], jql: "j"), ListKey(accounts: [id], jql: "j", typed: true))
+        // Places kept before CON-523 have the accounts in the sidebar's order of the day.
+        let other = UUID()
+        let kept = Data(#"{"accounts":["\#(other)","\#(id)"],"jql":"j","typed":false}"#.utf8)
+        XCTAssertEqual(try! JSONDecoder().decode(ListKey.self, from: kept), ListKey(accounts: [id, other], jql: "j"))
     }
 
     /// While rows change, the window holds a row that keeps its place among the rows both orders have, not one an edit
