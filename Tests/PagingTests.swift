@@ -233,12 +233,14 @@ final class ListSyncTests: XCTestCase {
 private final class OrderStub: StubProtocol {
     struct Held {
         var holds = false
+        /// What the list's rows and keys are refused with, if at all.
+        var status = 200
         var replies: [Unchecked<() -> Void>] = []
     }
     static let held = Mutex(Held())
-    static func release() {
+    static func release(holding: Bool = false) {
         let replies = held.withLock { h in
-            defer { h = Held() }
+            defer { h = Held(holds: holding) }
             return h.replies
         }
         for reply in replies { reply.value() }
@@ -262,6 +264,7 @@ private final class OrderStub: StubProtocol {
         if jql.contains(">=") { return [] }  // nothing changed since
         if jql.contains("ORDER BY statusCategory") { return Array(31...60) + Array(1...30) }
         if jql.contains("lastViewed DESC") { return [20] + (1...60).reversed().filter { $0 != 20 } }
+        if jql.contains("ORDER BY key DESC") { return (1...60).reversed() }
         if jql.contains("lastViewed ASC") { return (1...60).reversed().filter { $0 != 20 } + [20] }
         return Array(1...60)
     }
@@ -282,14 +285,15 @@ private final class OrderStub: StubProtocol {
         let (me, text) = (Unchecked(value: self), body)
         let waits = Self.held.withLock { h in
             let waits = h.holds && jql.contains("project")
-            if waits { h.replies.append(Unchecked { me.value.answer(text) }) }
+            let status = waits ? h.status : 200
+            if waits { h.replies.append(Unchecked { me.value.answer(text, status: status) }) }
             return waits
         }
         if !waits { answer(body) }
     }
 }
 
-/// CON-509: a new order moves the rows once.
+/// CON-509, CON-514: a new order moves the rows once.
 final class ListOrderTests: XCTestCase {
     private let account = Account(site: URL(string: "https://order.atlassian.net")!, email: "e", token: "t")
     override func setUp() { URLProtocol.registerClass(OrderStub.self) }
@@ -327,6 +331,50 @@ final class ListOrderTests: XCTestCase {
     }
 
     private func keys(_ numbers: [Int]) -> [String] { numbers.map { "QA-\($0)" } }
+
+    /// Jira's own order of statuses: the rows wait for it where they are, a parent still by its branch's last change.
+    @MainActor func testSortingByStatusMovesTheRowsOnceJirasOrderIsHere() async throws {
+        let seen = try await sorting(by: .init(field: .status, descending: false))
+        XCTAssertEqual(seen[0], keys([60] + Array(2...59)))
+        XCTAssertEqual(seen[1], seen[0])
+        XCTAssertEqual(seen[2], keys(Array(31...60) + Array(2...30)))
+    }
+
+    /// Without Jira's answer the list is the new one all the same, its rows in the order they had.
+    @MainActor func testSortingByStatusEndsOnTheNewListWhenJiraRefuses() async throws {
+        OrderStub.held.withLock { $0.status = 500 }
+        let seen = try await sorting(by: .init(field: .status, descending: false))
+        XCTAssertEqual(seen[1], seen[0])
+        XCTAssertEqual(seen[2], keys(Array(2...60)))
+    }
+
+    /// A list still on its way has only some rows to sort: they too wait for the new order's first page.
+    @MainActor func testSortingAListStillLoadingMovesTheRowsOnce() async throws {
+        let state = AccountState(account: account)
+        let store = IssueListStore()
+        var f = ListFilters()
+        (f.account, f.project) = (state.id, "QA")
+        OrderStub.held.withLock { $0.holds = true }
+        let first = Task { await store.load(f, accounts: [state]) }
+        func asked(_ n: Int) async { await waitFor { OrderStub.held.withLock { $0.replies.count } == n } }
+        await asked(1)
+        OrderStub.release(holding: true)
+        await asked(1)
+        func shown() -> [String] { store.displayRows(toggled: []).map(\.row.issue.key) }
+        let (rows, list) = (shown(), store.shownKey)
+        XCTAssertEqual(rows, keys(Array(1...50)))
+        XCTAssertFalse(store.complete)
+        f.sort = .init(field: .key, descending: true)
+        let sorted = Task { await store.load(f, accounts: [state]) }
+        await asked(2)
+        XCTAssertEqual(shown(), rows)
+        XCTAssertEqual(store.shownKey, list)
+        OrderStub.release()
+        await first.value
+        await sorted.value
+        XCTAssertEqual(store.shown, f)
+        XCTAssertEqual(shown(), keys((2...60).reversed()))
+    }
 
     /// Issues never viewed stand where Jira puts them, so its answer moves nothing.
     @MainActor func testSortingByLastViewedGivesJirasOrderAtOnce() async throws {

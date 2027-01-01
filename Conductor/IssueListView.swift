@@ -304,6 +304,9 @@ final class IssueListStore {
     private(set) var shown = ListFilters() {
         didSet { if oldValue.text != shown.text { searchFolds.removeAll() } }
     }
+    /// The list on screen in an order only Jira can give, until that order lands: the rows stay the old list's until
+    /// then, in its nesting and on its place, so they move once (see `show`).
+    @ObservationIgnored private var ordering: (key: ListKey, filters: ListFilters)?
     private var sort = ListFilters.Sort()
 
     /// One page of a query for one account, remembered as peeks for the issue page. With `cache` on, the rows that
@@ -546,7 +549,8 @@ final class IssueListStore {
         isLoading = true
         isLoadingMore = false
         let queryKey = ListKey(accounts: states.map(\.id), jql: f.jql, typed: !cacheable)
-        let opening = shownKey != queryKey
+        let opening = shownKey != queryKey || ordering != nil
+        ordering = nil
         let manual = wanted && !opening
         let before = manual ? rows : nil
         // Each account's rows stay put (from cache on a new query, else what is shown) until its own fresh
@@ -564,7 +568,8 @@ final class IssueListStore {
             var kept: [UUID: Page]?
             var byAccount = pages.mapValues(\.rows)
             let since = pages.mapValues(\.since)
-            if resorted == f, !rows.isEmpty {
+            var waits = resorted == f && !rows.isEmpty
+            if waits {
                 // Only the order changed. A list that is all here changes places at once, and its sync confirms it
                 // with no first page over it, which would reorder its top a second time. Jira orders types and
                 // statuses by the site's own sequence, so one account keeps its order until Jira's lands. A longer
@@ -573,6 +578,7 @@ final class IssueListStore {
                 // the server answers, so the rows reorder once.
                 if complete {
                     if pages.count > 1 || ![.type, .status].contains(f.sort.field) {
+                        waits = false
                         let inOrder = pages.count > 1 ? f.sort.areInOrder : f.sort.areInJirasOrder
                         // Sorting thousands of keys or due dates can take several frames. If a
                         // write lands during the sort, take its values into the new order too.
@@ -597,7 +603,7 @@ final class IssueListStore {
                 } else if cacheable {
                     let cached = await Self.cachedRows(queries)
                     guard gen == generation else { return }
-                    if !cached.isEmpty { byAccount = cached }
+                    if !cached.isEmpty { (byAccount, waits) = (cached, false) }
                 }
             } else if let back = left.last(where: { $0.key == queryKey })?.pages {
                 kept = back
@@ -634,13 +640,17 @@ final class IssueListStore {
                 await restoreWhole(queries, gen: gen, shows: false)
                 guard gen == generation else { return }
             }
-            // Another query: a row it lacks was never in it. Another order of the same list: a selected row the new
-            // order's first rows lack stays, greyed, until a page brings it, or the sort dropped the preview's row.
-            show(merged(), keep: resorted == f)
-            // Only now: a load superseded before its rows reached the screen must not let the next one skip them.
-            shownKey = queryKey
+            if waits, !unshown {
+                ordering = (queryKey, f)
+            } else {
+                // Another query: a row it lacks was never in it. Another order of the same list: a selected row the new
+                // order's first rows lack stays, greyed, until a page brings it, or the sort dropped the preview's row.
+                show(merged(), keep: resorted == f)
+                // Only now: a load superseded before its rows reached the screen must not let the next one skip them.
+                shownKey = queryKey
+            }
         }
-        shown = f
+        if ordering == nil { shown = f }
         // Not `opening` alone: a load superseded before the whole list was read (a second one right behind the first, at
         // every launch) left the next one without it, and the list was downloaded whole, five thousand rows, though
         // the disk had them.
@@ -688,6 +698,7 @@ final class IssueListStore {
         let returning = automatic?.returning == true && !manual && states.count == 1
         await fill(gen: gen, started: started, due: due, syncOnly: syncOnly, returnCount: returning ? count : nil)
         guard gen == generation else { return }
+        if ordering != nil { show(merged()) }  // Jira gave no order: the list is the new one all the same
         if let before, !Self.same(before, rows) { Speech.refreshed(rows.count) }
         isLoading = false
         endPending = false  // a site that failed on the way: the spinner goes, the list stays where it is
@@ -1031,6 +1042,11 @@ final class IssueListStore {
     /// instead of every row jumping at once.
     private func show(_ new: [ListRow], animated: Bool = false, keep: Bool = true) {
         unshown = false
+        var animated = animated
+        if let list = ordering {
+            // A list that opens, opens on its place: animated, it glided there from the old one's.
+            (shownKey, shown, ordering, animated) = (list.key, list.filters, nil, false)
+        }
         let (new, stale) = Self.keeping(keep ? kept : [], of: rows, in: new)
         let gone = stale.subtracting(self.stale)
         if stale != self.stale { self.stale = stale }  // unchanged, nothing reading it redraws
@@ -1233,7 +1249,7 @@ final class IssueListStore {
             (pages[id]!.part, pages[id]!.token) = (page.part, page.token)
             pages[id]!.more = more
         }
-        if shows, !unshown, let after = pages[id], after.more == now.more, after.full == now.full,
+        if shows, !unshown, ordering == nil, let after = pages[id], after.more == now.more, after.full == now.full,
             Self.same(after.rows, now.rows)
         {
             // A reload that brings this account's rows back as they were (the app come forward, the timer, an edit
