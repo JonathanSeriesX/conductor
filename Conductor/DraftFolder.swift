@@ -328,7 +328,14 @@ private struct DraftMessage: View {
     var body: some View {
         let state = session.state(target.accountID)
         let id = DraftID.message(target, root: root)
-        if let problem = DraftProblem.check(store, root: root, signedIn: state != nil) {
+        if state == nil, session.isSigningIn(target.accountID) {
+            ZStack {
+                Backdrop()
+                ProgressView()
+            }
+            .focusedSceneValue(\.issueActions, nil)
+            .toolbar { ToolbarItem { EmptyView() }.glassTitle() }
+        } else if let problem = DraftProblem.check(store, root: root, signedIn: state != nil) {
             DraftRecovery(
                 target: target, root: root, problem: problem,
                 move: {

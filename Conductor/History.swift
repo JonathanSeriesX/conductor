@@ -179,7 +179,8 @@ struct HistoryView: View {
         .onChange(of: session.accounts.contains { $0.id == target.accountID }) { _, present in
             if !present { dismiss() }
         }
-        .task {
+        // Again once its account is in: a launch with no cache restores the window before that.
+        .task(id: session.state(target.accountID)?.id) {
             guard let st = session.state(target.accountID) else { return }
             let (client, key) = (st.client, target.key)
             // The last copy draws at once; Jira's answer replaces it behind.

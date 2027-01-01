@@ -869,7 +869,8 @@ private final class AccountLifecycleStub: StubProtocol {
         }
     }
 
-    /// CON-523: with no cache, the restored windows of the slower account said that it was no longer signed in.
+    /// CON-523: with no cache, the restored windows of the slower account said that it was no longer signed in, and a
+    /// draft of it that its issue was unavailable.
     func testWindowsOfAnAccountStillSigningInWaitForIt() async {
         let (first, late) = (account("late-1"), account("late-2"))
         let route = AccountLifecycleStub.Route(late, "myself")
@@ -878,17 +879,62 @@ private final class AccountLifecycleStub: StubProtocol {
         let restore = Task { await session.restore() }
         await waitFor { AccountLifecycleStub.isWaiting(route) && !session.isRestoring }
         let target = IssueTarget(accountID: late.id, key: "LATE-1")
+        Drafts.shared.update(target) { $0.comment = "Keep this" }
+        defer { Drafts.shared.update(target) { $0 = IssueDraft() } }
         let windows = [
-            SpokenWindow(IssueWindow(target: .constant(target)).environment(session)),
-            SpokenWindow(BoardView(target: BoardTarget(accountID: late.id, projectKey: "LATE")).environment(session)),
+            (SpokenWindow(IssueWindow(target: .constant(target)).environment(session)), "Close"),
+            (
+                SpokenWindow(
+                    BoardView(target: BoardTarget(accountID: late.id, projectKey: "LATE")).environment(session)),
+                "Close"
+            ),
+            (
+                SpokenWindow(
+                    DraftDetail(selection: .constant(.message(target, root: nil))).environment(session)
+                        .frame(width: 610, height: 700)), "Retry"
+            ),
         ]
-        defer { for window in windows { window.close() } }
+        defer { for (window, _) in windows { window.close() } }
         try? await Task.sleep(for: .milliseconds(300))
-        for window in windows { XCTAssertNil(window.element("Close")) }
+        for (window, button) in windows { XCTAssertNil(window.element(button)) }
         // Once its check has failed they say so, as before.
         AccountLifecycleStub.fail(route)
         await restore.value
-        for window in windows { await waitFor("Close") { window.element("Close") != nil } }
+        for (window, button) in windows { await waitFor(button) { window.element(button) != nil } }
+    }
+
+    /// CON-523: a History window restored with no cache asked for its issue's changes before the account was in, and
+    /// then never again.
+    func testAHistoryWindowAsksOnceItsAccountIsIn() async {
+        let late = account("late-1")
+        let route = AccountLifecycleStub.Route(late, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: [late])
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        let target = IssueTarget(accountID: late.id, key: "LATE-1")
+        func window() -> NSWindow {
+            let window = NSWindow(
+                contentViewController: NSHostingController(
+                    rootView: HistoryView(target: target).environment(session)))
+            window.isReleasedWhenClosed = false
+            window.orderFrontRegardless()
+            return window
+        }
+        func spins(_ view: NSView?) -> Bool {
+            view is NSProgressIndicator || view?.subviews.contains(where: spins) == true
+        }
+        let restored = window()
+        defer { restored.close() }
+        await waitFor("no spinner") { spins(restored.contentView) }
+        try? await Task.sleep(for: .milliseconds(300))
+        AccountLifecycleStub.release(route)
+        await restore.value
+        // One opened now gets its answer (the stub's refusal); so does the one that was there.
+        let opened = window()
+        defer { opened.close() }
+        await waitFor("opened") { !spins(opened.contentView) }
+        await waitFor("restored") { !spins(restored.contentView) }
     }
 
     func testLateRestoreDoesNotOverwriteProfileAfterReaddingIdenticalCredentials() async throws {
