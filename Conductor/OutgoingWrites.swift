@@ -1,4 +1,5 @@
 import AppKit
+import CoreSpotlight
 import UserNotifications
 
 extension Account {
@@ -196,6 +197,20 @@ final class QuitDelegate: NSObject, NSApplicationDelegate {
         } else {
             NSApp.delegate?.application?(NSApp, open: [url])
         }
+    }
+
+    /// A Spotlight result. SwiftUI hands an activity without a `targetContentIdentifier` to no window, and Spotlight's has
+    /// none: `onContinueUserActivity` never ran, and the app came to the front without the issue (CON-525).
+    @MainActor func application(
+        _ application: NSApplication, continue activity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        guard activity.activityType == CSSearchableItemActionType,
+            let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+            let session = IssueWindows.session
+        else { return false }
+        session.open(spotlightID: id)
+        return true
     }
 
     /// ⌘Q, the Dock's Quit, a logout and a restart all ask here first.

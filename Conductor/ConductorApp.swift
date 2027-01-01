@@ -1,4 +1,3 @@
-import CoreSpotlight
 import SwiftUI
 import Synchronization
 
@@ -571,11 +570,6 @@ struct RootView: View {
             dismissWindow(id: "main")
         }
         .onOpenURL { session.open(url: $0) }
-        .onContinueUserActivity(CSSearchableItemActionType) { activity in
-            if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
-                session.open(spotlightID: id)
-            }
-        }
         #if DEBUG
             .task {
                 // CONDUCTOR_OPEN=KEY opens that issue in the first account; CONDUCTOR_SHOW=create|board:KEY opens a sheet or window.

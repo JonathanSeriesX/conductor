@@ -1,4 +1,5 @@
 import AppKit
+import CoreSpotlight
 import Synchronization
 import UserNotifications
 import XCTest
@@ -142,6 +143,22 @@ private final class IssueLinkStub: StubProtocol {
         await IssueWindows.opening?.value
         XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: new)).isVisible)
         XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: old)).isVisible)
+    }
+
+    /// As macOS hands over a result, which names no target: SwiftUI gave it to no window, and the app came to the front
+    /// without the issue (CON-525). The result that launched the app comes before its windows are back.
+    func testASpotlightResultOpensItsIssue() async throws {
+        let account = account("spotlight")
+        let session = Session(accounts: [account])
+        attach(account, to: session)
+        let target = IssueTarget(accountID: account.id, key: "QA-26")
+        let activity = NSUserActivity(activityType: CSSearchableItemActionType)
+        activity.userInfo = [CSSearchableItemActivityIdentifier: Spotlight.identifier(target.key, account: account)]
+        XCTAssertEqual(NSApp.delegate?.application?(NSApp, continue: activity) { _ in }, true)
+        XCTAssertNil(IssueWindows.window(for: target))
+        restoredWindows()
+        await IssueWindows.opening?.value
+        XCTAssertTrue(try XCTUnwrap(IssueWindows.window(for: target)).isVisible)
     }
 
     func testSpotlightWaitsForItsHostEvenWhenAnotherSiteHasTheSameKey() async throws {
