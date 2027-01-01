@@ -1039,6 +1039,56 @@ extension NSWorkspace {
         }
     }
 
+    /// The card above the comments folded, or the window grew, and the comments' card came into view empty until the
+    /// next scroll: the thread set its rows on a scroll and on a change of its own size only (CON-528).
+    func testCommentsThatComeIntoViewWithoutAScrollHaveTheirRows() async throws {
+        var issue: Issue = try decode(issueJSON(more: #","comment":{"comments":[],"total":0}"#))
+        issue.thread = (1...12).map {
+            Comment(
+                id: "\($0)", author: nil, body: .document(markdown: "Comment \($0)"), created: .now, updated: .now,
+                parentId: nil)
+        }
+        let children: [Issue] = try (2...101).map { try decode(issueJSON("QA-\($0)", id: "\($0)", summary: "Child")) }
+        defer { UserDefaults.conductor.removeObject(forKey: Folds.key(state.id)) }
+        func button(_ name: String, in element: AnyObject) -> AnyObject? {
+            if element.accessibilityLabel?() == name { return element }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { button(name, in: $0 as AnyObject) }.first
+        }
+        for (embedded, grows) in [(true, false), (false, false), (true, true), (false, true)] {
+            Folds.save([], for: state.id)
+            let store = IssueDetailStore(
+                seed: PageSeed(
+                    target: target, issue: issue, children: grows ? [] : children, related: [:], editMeta: nil,
+                    transitions: [], sprints: []))
+            store.paused = true
+            let page = SpokenWindow(
+                IssueDetailView(target: target, writes: state.writes, open: { _ in }, embedded: embedded, store: store)
+                    .environment(session).environment(\.jira, state))
+            defer { page.close() }
+            let w = page.window
+            w.setContentSize(NSSize(width: embedded ? 610 : 980, height: grows ? 250 : 800))
+            w.orderFrontRegardless()
+            await waitFor("no page") { views(w.contentView, CommentThreadView.self).first?.unmeasured == 0 }
+            try await Task.sleep(for: .milliseconds(300))
+            let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
+            let clip = try XCTUnwrap(thread.enclosingScrollView?.contentView)
+            func inView() -> CGRect { thread.convert(clip.bounds, from: clip).intersection(thread.bounds) }
+            func rows() -> [CommentRowView] { views(thread, CommentRowView.self).filter { !$0.isHidden } }
+            XCTAssertTrue(inView().isEmpty)
+            let start = clip.bounds.minY
+            if grows {
+                w.setContentSize(NSSize(width: w.frame.width, height: 800))
+            } else {
+                let root = try XCTUnwrap(w.contentView)
+                XCTAssertEqual(button("Collapse", in: root)?.accessibilityPerformPress?(), true)
+            }
+            await waitFor("not in view") { inView().height > 100 }
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertGreaterThanOrEqual(rows().map(\.frame.maxY).max() ?? 0, inView().maxY - CommentThreadView.spacing)
+            XCTAssertEqual(clip.bounds.minY, start)
+        }
+    }
+
     /// A file still coming down as the page moved on opened over the next issue (CON-487).
     func testAFileThatLandsAfterThePageMovedOnStaysAway() async throws {
         let config = URLSessionConfiguration.ephemeral

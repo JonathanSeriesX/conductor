@@ -582,7 +582,11 @@ private struct HostedEditor: View {
             return
         }
         if let clip = enclosingScrollView?.contentView {
-            observers = observePosition(in: clip) { [weak self] in self?.keepPosition() }
+            observers = observePosition(in: clip) { [weak self] in
+                self?.keepPosition()
+                // At the page's top there is no position to keep and nothing scrolls, yet other rows came into view.
+                self?.needsLayout = true
+            }
             keepPosition()
             clip.postsBoundsChangedNotifications = true
             observers.append(
@@ -1292,19 +1296,19 @@ class CommentTextView: NSTextView {
 
 extension NSView {
     /// SwiftUI can move any ancestor when a section above changes. Follow the actual AppKit frames
-    /// so the text and the viewport move in the same pass.
+    /// so the text and the viewport move in the same pass. The clip's too: a taller window shows more.
     fileprivate func observePosition(in clip: NSClipView, _ moved: @escaping @MainActor () -> Void)
         -> [NSObjectProtocol]
     {
         var observers: [NSObjectProtocol] = []
         var ancestor: NSView? = self
-        while let view = ancestor, view !== clip {
+        while let view = ancestor {
             view.postsFrameChangedNotifications = true
             observers.append(
                 NotificationCenter.default.addObserver(
                     forName: NSView.frameDidChangeNotification, object: view, queue: nil
                 ) { _ in MainActor.assumeIsolated { moved() } })
-            ancestor = view.superview
+            ancestor = view === clip ? nil : view.superview
         }
         return observers
     }
