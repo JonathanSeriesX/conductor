@@ -722,6 +722,44 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertEqual(session.states.map(\.id), [slow.id, fast.id])
     }
 
+    /// CON-493: the reload for an account back from an outage covers every list and page, and came twice.
+    func testAnAccountBackFromAnOutageReloadsOnce() async {
+        // Sites that other tests left offline would hold this one's recovery.
+        for host in Connectivity.shared.offlineHosts { Connectivity.shared.reportSuccess(host: host) }
+        let (lost, shown) = (account("lost"), account("shown"))
+        let session = Session(accounts: [lost, shown])
+        let route = AccountLifecycleStub.Route(lost, "myself")
+        /// The site of `lost` does not answer `work`.
+        func outage(_ work: @escaping @MainActor () async -> Void) async {
+            AccountLifecycleStub.hold(route)
+            let task = Task { await work() }
+            await waitFor { AccountLifecycleStub.isWaiting(route) }
+            AccountLifecycleStub.fail(route)
+            await task.value
+        }
+        await outage { await session.restore() }
+        XCTAssertNotNil(session.unreachable[lost.id])
+        await outage { await session.reconnect() }
+        XCTAssertEqual(session.reloadTick, 0, "nothing came back")
+
+        // With one that was on screen all along.
+        session.state(shown.id)?.error = URLError(.badServerResponse)
+        Connectivity.shared.report(URLError(.notConnectedToInternet), host: lost.site.host()!)
+        XCTAssertTrue(Connectivity.shared.isOffline)
+        await session.reconnect()
+        XCTAssertFalse(Connectivity.shared.isOffline)
+        XCTAssertEqual(session.states.map(\.id), [lost.id, shown.id])
+        XCTAssertTrue(session.states.allSatisfy { $0.error == nil })
+        XCTAssertEqual(session.reloadTick, 1)
+
+        // That one alone, then none.
+        session.state(shown.id)?.error = URLError(.badServerResponse)
+        await session.reconnect()
+        XCTAssertEqual(session.reloadTick, 2)
+        await session.reconnect()
+        XCTAssertEqual(session.reloadTick, 2)
+    }
+
     func testLateRestoreDoesNotOverwriteProfileAfterReaddingIdenticalCredentials() async throws {
         let account = account("valid")
         let route = AccountLifecycleStub.Route(account, "myself")

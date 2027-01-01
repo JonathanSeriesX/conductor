@@ -1661,11 +1661,14 @@ final class Session {
             }
         }
         for t in tasks { await t.value }
+        var reloaded = false
         for account in accounts where unreachable[account.id] != nil && eligible(account) {
             await retry(account, automatic: automatic)
+            if state(account.id) != nil { reloaded = true }
         }
-        // Only once something came back: a site that keeps failing must not reload every page every 20 s.
-        if !Connectivity.shared.isOffline,
+        // Only once something came back: a site that keeps failing must not reload every page every 20 s. An account
+        // back just now has reloaded them all.
+        if !reloaded, !Connectivity.shared.isOffline,
             offline || states.contains(where: { failed.contains($0.id) && $0.error == nil })
         {
             recovered(automatic: automatic)
