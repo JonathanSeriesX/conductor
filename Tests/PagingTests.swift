@@ -237,6 +237,8 @@ final class EpicStub: StubProtocol {
         var (childPages, details, linkTypeReads) = ([Int](), [String](), 0)
         /// The rows each children search asked for.
         var childSizes: [Int] = []
+        /// The issues each of them named to reconcile.
+        var childrenNamed: [[String]] = []
         /// How many issues each request for details named.
         var batches: [Int] = []
         /// The last page of the epics waits here for the test.
@@ -271,6 +273,7 @@ final class EpicStub: StubProtocol {
                 j.childPages.append(start)
                 let size = value("maxResults").flatMap(Int.init) ?? 50
                 j.childSizes.append(size)
+                j.childrenNamed.append(query.filter { $0.name == "reconcileIssues" }.compactMap(\.value))
                 let all = keys.flatMap { key in
                     (0..<(j.children[key] ?? 0)).map {
                         issueJSON(
@@ -336,6 +339,28 @@ final class WarmPassTests: XCTestCase {
         await store.check(state, key: "E-1", children: true)
         XCTAssertEqual(store.children.count, 80)
         XCTAssertEqual(EpicStub.jira.withLock { $0.childPages }, [0])
+    }
+
+    /// CON-503: Cloud's index has a child created seconds ago only once the search names it: the page's load, its
+    /// check when the app comes back and the pass behind a launch.
+    @MainActor func testAChildJustCreatedIsNamedInEverySearchForChildren() async {
+        EpicStub.jira.withLock { $0.children = ["E-1": 120] }
+        let state = AccountState(account: account)
+        state.writes.committed("C1-119", id: "119")
+        func named() -> [[String]] {
+            EpicStub.jira.withLock { j in
+                defer { j.childrenNamed = [] }
+                return j.childrenNamed
+            }
+        }
+        let store = IssueDetailStore()
+        await store.load(state, key: "E-1")
+        XCTAssertEqual(store.children.count, 120)
+        XCTAssertEqual(named(), [["119"], ["119"]], "both pages")
+        await store.check(state, key: "E-1", children: true)
+        XCTAssertEqual(named(), [["119"], ["119"]])
+        await state.warm()
+        XCTAssertEqual(named(), [["119"]])
     }
 
     /// CON-485: the pass reads one page of every epic's children, and saved no children for those not on it. It still

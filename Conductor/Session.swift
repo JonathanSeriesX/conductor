@@ -437,7 +437,8 @@ final class AccountState: Identifiable {
         // answer: with more to come, any epic may lack some or all of its children, and what the disk has stays.
         let epics = issues.filter { ($0.fields.issuetype.hierarchyLevel ?? 0) >= 1 }.map(\.key)
         if !epics.isEmpty,
-            let kids = try? await client.search(jql: client.childrenJQL(epics) + " ORDER BY created ASC"),
+            let kids = try? await client.search(
+                jql: client.childrenJQL(epics) + " ORDER BY created ASC", written: writes.recent),
             kids.isLast == true || kids.nextPageToken == nil
         {
             guard isCurrent(version) else { return }
@@ -716,7 +717,7 @@ final class AccountState: Identifiable {
         lazy var issue = Task { try await client.issue(key) }
         lazy var transitions = Task { try await client.transitions(key) }
         lazy var editMeta = Task { try await client.editMeta(key) }
-        lazy var children = Task { try await client.children([key]) }
+        lazy var children = Task { try await client.children([key], written: state.writes.recent) }
         lazy var linkTypes = Task { await state.linkTypes() }
         lazy var moreFields = Task { try await client.moreFields(key) }
 

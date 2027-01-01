@@ -32,7 +32,9 @@ struct OutboxItem: Identifiable, Codable, Equatable, Sendable {
                 return .notSent(error.localizedDescription)
             }
             // The sign-in could not be renewed, so Jira never took the write.
-            if error is OAuth.Failure { return .notSent(error.localizedDescription) }
+            if error is OAuth.Failure || (error as? URLError)?.failingURL?.host() == OAuth.service.host() {
+                return .notSent(error.localizedDescription)
+            }
             // A timeout, a dropped connection or a gateway error can follow a successful write.
             return .checking
         }
@@ -90,6 +92,7 @@ extension ADFNode {
         if node.attrs?.isEmpty == true { node.attrs = nil }
         if node.marks?.isEmpty == true { node.marks = nil }
         node.content = content?.map(\.comparable)
+        if node.content?.isEmpty == true { node.content = nil }  // Cloud returns an empty block without it
         return node
     }
 
@@ -313,9 +316,9 @@ final class Outbox {
         set(item.id, .sending)
         _ = state.writes.enqueue([key]) {
             defer {
-                // A credential change can interrupt the preflight or the write itself.
-                if self.items.contains(where: { $0.id == item.id && $0.delivery == .sending }) {
-                    self.set(item.id, .waiting)
+                // A credential change can interrupt the preflight or the write itself: look with the new sign-in.
+                if let item = self.items.first(where: { $0.id == item.id && $0.delivery == .sending }) {
+                    self.check(item, session: session)
                 }
             }
             guard state.accepts(client) else { return }

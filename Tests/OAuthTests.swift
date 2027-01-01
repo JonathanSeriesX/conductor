@@ -10,6 +10,8 @@ private final class OAuthStub: StubProtocol {
     struct State {
         var requests: [URLRequest] = []
         var refreshStatus = 200
+        /// The endpoint that never answers.
+        var timesOut: String?
         var user = "tester"
         var deny = false
         var pagedProjects = false
@@ -29,6 +31,12 @@ private final class OAuthStub: StubProtocol {
             return state
         }
         let url = request.url!
+        if fixture.timesOut == url.lastPathComponent {
+            // As URLSession's own failures do, it names the request.
+            let error = URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: url])
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         let auth = request.value(forHTTPHeaderField: "Authorization")
         let status: Int
         let body: String
@@ -230,6 +238,24 @@ private final class OAuthStub: StubProtocol {
                 XCTAssertEqual(OutboxItem.Delivery.failure(error), .notSent(error.localizedDescription))
             }
             XCTAssertEqual(requests.map(\.url?.path), ["/oauth/refresh"])
+        }
+    }
+
+    /// CON-503: nor did one whose refresh timed out. One that timed out itself may be in Jira.
+    func testOnlyACommentThatTimedOutItselfIsChecked() async throws {
+        for (endpoint, expires) in [("refresh", Date.distantPast), ("comment", .distantFuture)] {
+            OAuthStub.state.withLock { ($0.requests, $0.timesOut) = ([], endpoint) }
+            do {
+                _ = try await JiraClient(account: account(expires: expires))
+                    .addComment("QA-14", body: .document(markdown: "Text"))
+                XCTFail("Sent without an answer")
+            } catch {
+                XCTAssertTrue(error.isOffline)
+                XCTAssertEqual(
+                    OutboxItem.Delivery.failure(error),
+                    endpoint == "refresh" ? .notSent(error.localizedDescription) : .checking)
+            }
+            XCTAssertEqual(requests.map(\.url?.lastPathComponent), [endpoint])
         }
     }
 

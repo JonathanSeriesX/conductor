@@ -49,6 +49,29 @@ final class OutboxTests: XCTestCase {
         XCTAssertTrue(ADFNode.document(wiki: wiki.wiki).sameSubmission(as: wiki, server: true))
     }
 
+    /// CON-503: Cloud leaves `content` out of an empty block, which goes out with an empty one. Comments on QA-910 as
+    /// Jira returned them.
+    func testAnEmptyBlockIsTheSameWithoutItsContent() throws {
+        for (markdown, returned) in [
+            (
+                "[QA] code\n\n```swift\n```",
+                #"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"[QA] code"}]},{"type":"codeBlock","attrs":{"language":"swift"}}]}"#
+            ),
+            (
+                "| [QA] a | b |\n| --- | --- |\n| 1 |  |",
+                #"{"type":"doc","version":1,"content":[{"type":"table","attrs":{"isNumberColumnEnabled":false,"layout":"default"},"content":[{"type":"tableRow","content":[{"type":"tableHeader","attrs":{},"content":[{"type":"paragraph","content":[{"type":"text","text":"[QA] a"}]}]},{"type":"tableHeader","attrs":{},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]},{"type":"tableRow","content":[{"type":"tableCell","attrs":{},"content":[{"type":"paragraph","content":[{"type":"text","text":"1"}]}]},{"type":"tableCell","attrs":{},"content":[{"type":"paragraph"}]}]}]}]}"#
+            ),
+            (
+                "[QA] quote\n\n>",
+                #"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"[QA] quote"}]},{"type":"blockquote","content":[{"type":"paragraph"}]}]}"#
+            ),
+        ] {
+            let post = try JSONDecoder().decode(ADFNode.self, from: Data(returned.utf8))
+            XCTAssertTrue(post.sameSubmission(as: .document(markdown: markdown), server: false), markdown)
+            XCTAssertFalse(post.sameSubmission(as: .document(markdown: markdown + "\n\nMore"), server: false))
+        }
+    }
+
     func testTaskTitleAloneCannotConfirmCreation() throws {
         let request = CreateRequest(accountID: target.accountID, projectKey: "QA")
         let type = IssueType(id: "2", name: "Task", iconUrl: nil, subtask: false)
@@ -428,6 +451,32 @@ final class OutboxTests: XCTestCase {
         XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
     }
 
+    /// CON-503: the lookup before a Retry belongs to the old sign-in too, and nothing looked again with the new one.
+    @MainActor func testSigningInAgainDuringARetrysLookupChecksWithTheNewSignIn() async throws {
+        let (session, _) = try signedIn()
+        let box = Outbox.shared
+        var receipts: [OutboxItem] = []
+        let receipt = box.posted.sink { receipts.append($0) }
+        defer { receipt.cancel() }
+        let item = OutboxItem(
+            accountID: account.id,
+            content: .message(key: "QA-14", root: nil, message: .init(text: "Same text", mentions: [:])),
+            delivery: .unconfirmed)
+        box.add(item)
+        OutboxStub.jira.withLock { $0.holds = true }
+        box.retry(item, session: session)
+        await waitFor { OutboxStub.jira.withLock { $0.reply != nil } }
+        var fresh = account
+        fresh.token = "fresh"
+        _ = try await session.add(fresh)
+        defer { session.remove(fresh) }
+        OutboxStub.jira.withLock { $0.reply }?.value()
+        await waitFor("still waiting") { !receipts.isEmpty }
+        XCTAssertEqual(receipts.map(\.id), [item.id])
+        XCTAssertFalse(box.items.contains { $0.id == item.id })
+        XCTAssertFalse(asked.contains { $0.hasPrefix("POST") })
+    }
+
     /// Days offline, and Jira's clock half a minute behind: its own arrival is still found. Send Again says why it
     /// posted nothing.
     @MainActor func testVerificationAndManualResendFindAnOlderPageWithoutWriting() async throws {
@@ -522,6 +571,9 @@ private final class OutboxStub: StubProtocol {
         /// What Outbox asked of it, and the last body posted.
         var asked: [String] = []
         var posted = ""
+        /// The next request for comments waits in `reply` for the test.
+        var holds = false
+        var reply: Unchecked<() -> Void>?
     }
     static let jira = Mutex(Jira())
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "outbox.invalid" }
@@ -541,6 +593,11 @@ private final class OutboxStub: StubProtocol {
         let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
         let (now, created) = (Date.now.formatted(iso), jira.created.formatted(iso))
         switch route {
+        case "GET comment" where jira.holds:
+            let me = Unchecked(value: self)
+            Self.jira.withLock {
+                ($0.holds, $0.reply) = (false, Unchecked { me.value.answer(#"{"total":0,"comments":[]}"#) })
+            }
         case "GET myself": answer(#"{"name":"A","displayName":"Test"}"#)
         case "GET comment":
             let author = url.query()?.contains("startAt=1") == true ? "A" : "someone-else"

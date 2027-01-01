@@ -100,7 +100,7 @@ final class GoneStub: StubProtocol {
 
 /// Project QA of newissue.atlassian.net: Task (2), Bug (3) and Story (4), whose create screen fails; `offers`: the type
 /// whose screen has a priority. The issue to clone, of the type `source`, is of priority High. Until it is `cloned` no
-/// create screen comes, as on a slow site.
+/// create screen comes, as on a slow site. Project CON's types fail to load.
 private final class NewIssueStub: StubProtocol {
     static let state = Mutex((source: "2", offers: "3", cloned: false, held: [Unchecked<NewIssueStub>]()))
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "newissue.atlassian.net" }
@@ -108,6 +108,7 @@ private final class NewIssueStub: StubProtocol {
     override func startLoading() {
         let me = Unchecked(value: self)
         switch request.url!.lastPathComponent {
+        case "issuetypes" where request.url!.pathComponents.contains("CON"): answer("{}", status: 500)
         case "issuetypes":
             answer(#"{"issueTypes":[{"id":"2","name":"Task"},{"id":"3","name":"Bug"},{"id":"4","name":"Story"}]}"#)
         case "2", "3", "4":
@@ -169,9 +170,9 @@ private final class NewIssueStub: StubProtocol {
         return st
     }
 
-    /// The person and the parent belong to one site: they stay for its other projects, also past a project that is
-    /// gone, and never go to another account's.
-    func testAnotherAccountTakesNeitherThePersonNorTheParent() throws {
+    /// The people and the parent belong to one site: they stay for its other projects, also past a project that is
+    /// gone, and never go to another account's. The description keeps a person mentioned as text (CON-503).
+    func testAnotherAccountTakesNeitherThePeopleNorTheParent() throws {
         let ours = state(account, projects: "QA", "CON")
         let other = state(
             Account(site: URL(string: "https://other.invalid")!, email: "e", token: "t"), projects: "QA")
@@ -182,6 +183,7 @@ private final class NewIssueStub: StubProtocol {
         func choice(_ st: AccountState, _ n: Int = 0) -> ProjectChoice {
             ProjectChoice(project: st.projects[n], accountID: st.id)
         }
+        func kept(_ m: CreateIssueModel) -> [String?] { [m.assignee?.accountId, m.parentKey, m.mentions["Ann"]] }
         let request = CreateRequest(accountID: ours.id, projectKey: "QA")
         defer { Drafts.shared.removeCreate(request.id) }
         // A new window; a draft reopened; a draft whose project is gone, which opens with none.
@@ -190,26 +192,64 @@ private final class NewIssueStub: StubProtocol {
                 if let saved {
                     Drafts.shared.set(
                         CreateDraft(
-                            request: request, accountID: ours.id, projectKey: saved, summary: "s", assignee: ann,
-                            parentKey: "QA-3"))
+                            request: request, accountID: ours.id, projectKey: saved, summary: "s", text: "@Ann",
+                            mentions: ["Ann": "a"], assignee: ann, parentKey: "QA-3"))
                 }
                 let m = CreateIssueModel(request: request, session: session)
                 XCTAssertEqual(m.choice, saved == "GONE" ? nil : choice(ours))
-                if saved == nil { (m.assignee, m.parentKey) = (ann, "QA-3") }
+                if saved == nil {
+                    (m.assignee, m.parentKey, m.text, m.mentions) = (ann, "QA-3", "@Ann", ["Ann": "a"])
+                }
                 if gone { m.choice = nil }
-                XCTAssertEqual([m.assignee?.accountId, m.parentKey], ["a", "QA-3"])
+                XCTAssertEqual(kept(m), ["a", "QA-3", "a"])
                 m.choice = choice(ours, 1)
-                XCTAssertEqual([m.assignee?.accountId, m.parentKey], ["a", "QA-3"], "another project of the account")
+                XCTAssertEqual(kept(m), ["a", "QA-3", "a"], "another project of the account")
                 if gone { m.choice = nil }
                 m.choice = choice(other)
-                XCTAssertEqual([m.assignee?.accountId, m.parentKey], [nil, ""], "\(saved ?? "new"), \(gone)")
+                XCTAssertEqual(kept(m), [nil, "", nil], "\(saved ?? "new"), \(gone)")
+                XCTAssertEqual(m.text, "@Ann")
             }
         }
         // Straight from a project that is gone to another account.
         let m = CreateIssueModel(request: request, session: session)
         XCTAssertNil(m.choice)
         m.choice = choice(other)
-        XCTAssertEqual([m.assignee?.accountId, m.parentKey], [nil, ""])
+        XCTAssertEqual(kept(m), [nil, "", nil])
+    }
+
+    /// CON-503: a project whose types fail to load says so, rather than offer the last one's. A draft of such a project
+    /// keeps its own.
+    func testAProjectWhoseTypesFailToLoadDropsTheLastOnes() async {
+        let st = state(account, projects: "QA", "CON")
+        let session = Session(accounts: [])
+        session.attach(st)
+        let m = CreateIssueModel(request: CreateRequest(accountID: st.id, projectKey: "QA"), session: session)
+        m.summary = "s"
+        await m.loadTypes(st)
+        await m.loadFields(st)
+        XCTAssertEqual(m.type?.name, "Task")
+        XCTAssertTrue(m.canSubmit)
+        m.choice = ProjectChoice(project: st.projects[1], accountID: st.id)
+        await m.loadTypes(st)
+        XCTAssertEqual(m.types, [])
+        XCTAssertNil(m.type)
+        XCTAssertEqual(m.fields, [])
+        XCTAssertEqual(m.error, "Couldn't load CON")
+        XCTAssertFalse(m.isLoadingMeta)
+        XCTAssertFalse(m.canSubmit)
+        m.choice = ProjectChoice(project: st.projects[0], accountID: st.id)
+        await m.loadTypes(st)
+        XCTAssertEqual(m.type?.name, "Task")
+
+        let request = CreateRequest(accountID: st.id, projectKey: "CON")
+        defer { Drafts.shared.removeCreate(request.id) }
+        let story = IssueType(id: "4", name: "Story", iconUrl: nil, subtask: false)
+        Drafts.shared.set(
+            CreateDraft(request: request, accountID: st.id, projectKey: "CON", type: story, summary: "s"))
+        let reopened = CreateIssueModel(request: request, session: session)
+        await reopened.loadTypes(st)
+        XCTAssertEqual(reopened.type, story)
+        XCTAssertEqual(reopened.error, "Couldn't load CON")
     }
 
     /// A type whose create screen fails to load says so, rather than stand under the last one's fields.

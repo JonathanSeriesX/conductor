@@ -415,7 +415,11 @@ final class IssueDetailStore {
             async let t = if let check { try await check.transitions.value } else { try await client.transitions(key) }
             async let m = if let check { try await check.editMeta.value } else { try await client.editMeta(key) }
             async let kids: [Issue]? =
-                if let check { try await check.children.value } else { full ? try await client.children([key]) : nil }
+                if let check {
+                    try await check.children.value
+                } else {
+                    full ? try await client.children([key], written: state.writes.recent) : nil
+                }
             async let types: [LinkType]? =
                 if let check { await check.linkTypes.value } else { full ? await state.linkTypes() : nil }
             let fresh = try await i.value

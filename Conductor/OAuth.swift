@@ -6,7 +6,7 @@ import Synchronization
 enum OAuth {
     static let scheme = "org.evgenii.conductor.oauth"
     static let api = URL(string: "https://api.atlassian.com")!
-    private static let service = URL(string: "https://conductor-auth.netlify.app/oauth")!
+    static let service = URL(string: "https://conductor-auth.netlify.app/oauth")!
 
     enum Failure: LocalizedError {
         case signIn, site, identity, save

@@ -30,12 +30,12 @@ final class CreateIssueModel {
     var choice: ProjectChoice? {
         didSet {
             guard let id = choice?.accountID else { return }
-            if let owner, owner != id { (assignee, parentKey, clonedPriority) = (nil, "", nil) }
+            if let owner, owner != id { (assignee, parentKey, clonedPriority, mentions) = (nil, "", nil, [:]) }
             owner = id
         }
     }
-    /// The account whose people and issues `assignee` and `parentKey` name, also while no project is picked: another
-    /// one's site knows neither.
+    /// The account whose people and issues `assignee`, `mentions` and `parentKey` name, also while no project is
+    /// picked: another one's site knows none of them.
     @ObservationIgnored private var owner: UUID?
     var state: AccountState?
     var project: Project? { choice?.project }
@@ -162,7 +162,11 @@ final class CreateIssueModel {
         guard tgen == typesGeneration else { return }  // another project or account was picked during the disk read
         if gen == metaGeneration { isLoadingMeta = now == nil }
         if let now { await setTypes(now, st) }
-        if let list = await fresh.value {
+        let list = await fresh.value
+        if list == nil, now == nil, tgen == typesGeneration, !types.isEmpty {
+            (types, type, fields) = ([], nil, [])  // those of the project picked before
+        }
+        if let list {
             if tgen == typesGeneration { await setTypes(list, st) }
         } else if tgen == typesGeneration, !Connectivity.shared.offlineHosts.contains(st.host) {
             // Jira answers 404 for a project deleted since the sidebar listed it. The catalog says whether it is
@@ -513,6 +517,7 @@ struct CreateIssueView: View {
                         Text("Create").frame(width: 60)
                     }
                 }
+                .accessibilityLabel("Create")  // while busy it shows only the spinner
                 .glassButton(prominent: true)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!m.canSubmit)
