@@ -509,6 +509,8 @@ final class RefreshRegressionTests: XCTestCase {
             return [
                 IssueDetailStore.recentSeed(target, writes: state.writes) != nil,
                 DiskCache.load(Issue.self, account: state.account, name: "issue-QA-1") != nil,
+                state.peek["QA-1"] != nil,
+                DiskCache.load([Issue].self, account: state.account, name: "children-QA-1") != nil,
             ]
         }
         let store = IssueDetailStore()
@@ -518,8 +520,10 @@ final class RefreshRegressionTests: XCTestCase {
                 j.signedIn = signedIn
             }
             await store.load(state, key: "QA-1")
+            state.rememberRow(try XCTUnwrap(store.issue))
+            DiskCache.saveAsync([Issue](), account: state.account, name: "children-QA-1")
             let before = await copies()
-            XCTAssertEqual(before, [true, true])
+            XCTAssertEqual(before, [true, true, true, true])
             OutsideStub.jira.withLock { $0.gone = true }
             await store.load(state, key: "QA-1")
             XCTAssertTrue(store.gone)
@@ -530,7 +534,7 @@ final class RefreshRegressionTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(200))  // time for the answer to take them too
             }
             let after = await copies()
-            XCTAssertEqual(after, [!signedIn, !signedIn], "signed in \(signedIn)")
+            XCTAssertEqual(after, Array(repeating: !signedIn, count: 4), "signed in \(signedIn)")
         }
     }
 

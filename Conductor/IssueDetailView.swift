@@ -478,7 +478,10 @@ final class IssueDetailStore {
                 Task {
                     guard (try? await client.myself()) != nil else { return }
                     Self.recent.removeAll { $0.target == target }
-                    DiskCache.removeAsync(account: state.account, name: "issue-\(key)")
+                    state.peek[key] = nil  // a reopen and the search suggestions read the row from here
+                    for name in ["issue-\(key)", "children-\(key)"] {
+                        DiskCache.removeAsync(account: state.account, name: name)
+                    }
                 }
                 return
             }
