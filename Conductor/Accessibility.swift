@@ -44,3 +44,17 @@ extension Issue {
             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 }
+
+/// Reduce Motion: with the system's setting on, nothing travels. What slid, glided or folded is in its new place at
+/// once, or fades there. With it off every site runs the animation it names.
+@MainActor enum Motion {
+    #if DEBUG
+        /// CONDUCTOR_REDUCE_MOTION=1 turns it on for one launch; tests set it.
+        static var forced = ProcessInfo.processInfo.environment["CONDUCTOR_REDUCE_MOTION"] != nil
+    #else
+        private static let forced = false
+    #endif
+    static var reduced: Bool { forced || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    static func animation(_ animation: Animation) -> Animation? { reduced ? nil : animation }
+}

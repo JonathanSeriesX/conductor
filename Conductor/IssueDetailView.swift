@@ -924,7 +924,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 guard jira?.id == target.accountID, jira?.account.cacheAccess.isRemoved == false else { return }
                 var now = Folds.load(target.accountID)
                 if on { now.insert(id) } else { now.remove(id) }
-                withAnimation(.smooth(duration: 0.25)) { ui.folded = now }
+                withAnimation(Motion.animation(.smooth(duration: 0.25))) { ui.folded = now }
                 Folds.save(now, for: target.accountID)
             })
     }
@@ -3397,8 +3397,10 @@ private struct CrumbStep: ViewModifier {
 }
 
 extension AnyTransition {
-    fileprivate static func crumb(_ dx: CGFloat) -> AnyTransition {
-        .modifier(active: CrumbStep(dx: dx, away: true), identity: CrumbStep(dx: dx, away: false))
+    @MainActor fileprivate static func crumb(_ dx: CGFloat) -> AnyTransition {
+        Motion.reduced
+            ? .opacity
+            : .modifier(active: CrumbStep(dx: dx, away: true), identity: CrumbStep(dx: dx, away: false))
     }
 }
 

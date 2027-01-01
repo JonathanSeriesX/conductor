@@ -1049,7 +1049,7 @@ final class IssueListStore {
         if !gone.isEmpty { Task { await refetch(gone) } }
         guard !Self.same(new, rows) else { return }
         if animated, !rows.isEmpty {
-            withAnimation(.smooth(duration: 0.35)) { rows = new }
+            withAnimation(Motion.animation(.smooth(duration: 0.35))) { rows = new }
         } else {
             rows = new
         }
@@ -1168,7 +1168,7 @@ final class IssueListStore {
         DispatchQueue.main.async { [self] in
             let gone = Set(rows.filter { stale.contains($0.id) && !kept.contains($0.target) }.map(\.id))
             guard !gone.isEmpty else { return }
-            withAnimation(.smooth(duration: 0.35)) {
+            withAnimation(Motion.animation(.smooth(duration: 0.35))) {
                 stale.subtract(gone)
                 rows.removeAll { gone.contains($0.id) }
             }
@@ -1300,7 +1300,6 @@ struct IssueListView: View {
     var compactSearchWidth: CGFloat?
     var folder: FolderList? = nil
     @Environment(\.interfaceScale) private var scale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var suggestingFor: Set<UUID>?
     @State private var matches: [(display: String, completion: String)] = []
     @State private var savingFilter = false
@@ -1428,7 +1427,7 @@ struct IssueListView: View {
         .background(
             SearchFieldTruncation(compactWidth: compactSearchWidth, focused: searchFocused, query: query.wrappedValue) {
                 expanded in
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { store.expandedSearch = expanded }
+                withAnimation(Motion.animation(.easeInOut(duration: 0.18))) { store.expandedSearch = expanded }
             }
         )
         .searchFocused($searchFocused)
@@ -2405,7 +2404,11 @@ private struct IssueRows: View {
             // Never leave hidden descendants selected for a subsequent keyboard or bulk action.
             let visible = store.displayRows(toggled: next)
             let remaining = Set(visible.lazy.map(\.row.target).filter { selection.contains($0) })
-            if remaining != selection { selection = remaining.isEmpty ? [d.row.target] : remaining }
+            if remaining != selection {
+                withAnimation(Motion.animation(.snappy(duration: 0.25))) {
+                    selection = remaining.isEmpty ? [d.row.target] : remaining
+                }
+            }
         }
     }
 

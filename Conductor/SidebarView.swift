@@ -790,9 +790,9 @@ struct SidebarView: View {
         DisclosureGroup(
             isExpanded: Binding(
                 get: { projectsExpanded(st.id) },
-                set: {
-                    expandedAllProjects[st.id] = $0
-                    UserDefaults.conductor.set($0, forKey: "allProjectsExpanded.\(st.id)")
+                set: { open in
+                    folding { expandedAllProjects[st.id] = open }
+                    UserDefaults.conductor.set(open, forKey: "allProjectsExpanded.\(st.id)")
                 }
             )
         ) {
@@ -866,8 +866,11 @@ struct SidebarView: View {
     private func expandedBinding(_ st: AccountState) -> Binding<Bool> {
         Binding(
             get: { !collapsed.contains(st.id) && lifted != st.id },
-            set: { if $0 { collapsed.remove(st.id) } else { collapsed.insert(st.id) } })
+            set: { open in folding { if open { collapsed.remove(st.id) } else { collapsed.insert(st.id) } } })
     }
+
+    /// The List's own chevrons animate its rows through the binding they set: not with Reduce Motion.
+    private func folding(_ change: () -> Void) { Motion.reduced ? withoutAccountAnimation(change) : change() }
 
     private func projectRow(_ p: Project, _ st: AccountState) -> some View {
         var row = ListFilters()

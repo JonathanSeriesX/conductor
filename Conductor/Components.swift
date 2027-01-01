@@ -567,7 +567,9 @@ struct Foldable<Header: View, Content: View>: View {
         let onScreen = { max(0, min(m.content, m.visibleBottom - m.header)) }
         var still = Transaction()
         still.disablesAnimations = true
-        if collapsed.wrappedValue {
+        if Motion.reduced {
+            withTransaction(still) { collapsed.wrappedValue.toggle() }
+        } else if collapsed.wrappedValue {
             withTransaction(still) { clip = 0 }
             collapsed.wrappedValue = false
             // A turn later the content is laid out, so its height is known.
@@ -1723,7 +1725,7 @@ final class PageKeyView: NSView {
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y - (far > 0 ? clip.bounds.height : -clip.bounds.height)))
         }
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.3
+            ctx.duration = Motion.reduced ? 0 : 0.3
             ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             ctx.allowsImplicitAnimation = true
             clip.animator().setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
@@ -1784,6 +1786,7 @@ extension NSScrollView {
     /// is. `then` runs where it lands.
     func glide(to y: CGFloat, animated: Bool = true, then: (@MainActor () -> Void)? = nil) {
         guard let doc = documentView else { return }
+        let animated = animated && !Motion.reduced
         let clip = contentView
         let top = -contentInsets.top
         // SwiftUI's scroll views and tables are flipped: y grows downwards.

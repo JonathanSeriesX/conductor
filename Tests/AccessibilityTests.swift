@@ -198,4 +198,34 @@ private final class PickerStub: StubProtocol {
         await waitFor("no button to clear the filters") { list.element("Clear filters") != nil }
         XCTAssertEqual(list.element("Clear filters")?.accessibilityRole?(), .button)
     }
+
+    /// CON-445. Off, a site's own animation goes through untouched and a scroll glides; on, both are there at once.
+    func testReduceMotionTakesTheTravelOutAndOffChangesNothing() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "this Mac has Reduce Motion on")
+        let was = Motion.forced
+        defer { Motion.forced = was }
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 200, height: 400), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func landsAtOnce() -> Bool {
+            let sv = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 400))
+            sv.documentView = NSHostingView(rootView: Color.clear.frame(width: 200, height: 2000))
+            sv.documentView?.frame = NSRect(x: 0, y: 0, width: 200, height: 2000)
+            window.contentView = sv
+            window.orderFrontRegardless()
+            sv.glide(to: 300)
+            return sv.contentView.bounds.minY == 300
+        }
+        for animation in [.default, .smooth(duration: 0.35), .snappy(duration: 0.25)] as [Animation] {
+            Motion.forced = false
+            XCTAssertEqual(Motion.animation(animation), animation)
+            Motion.forced = true
+            XCTAssertNil(Motion.animation(animation))
+        }
+        XCTAssertTrue(landsAtOnce())
+        Motion.forced = false
+        XCTAssertFalse(landsAtOnce())
+    }
 }

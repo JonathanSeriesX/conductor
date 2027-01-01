@@ -96,7 +96,9 @@ struct IssueTable: NSViewRepresentable {
         // The chips join the safe area, so AppKit's insets and the pocket under the toolbar take them in.
         if sv.additionalSafeAreaInsets.top != chips { sv.additionalSafeAreaInsets.top = chips }
         let fold = animation == .snappy(duration: 0.25)
-        context.coordinator.update(self, duration: animation == nil ? nil : fold ? 0.25 : 0.35, fold: fold)
+        // With Reduce Motion a fold is still known by its pace, but its rows are in place at once.
+        let still = animation == nil || Motion.reduced
+        context.coordinator.update(self, duration: still ? nil : fold ? 0.25 : 0.35, fold: fold)
     }
 
     /// Whatever it is given, as the List took. Asked, SwiftUI measured the scroll view through Auto Layout on every

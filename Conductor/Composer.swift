@@ -339,7 +339,7 @@ struct Composer: View {
             let found = (try? await c.users(matching: query)) ?? []
             guard !Task.isCancelled else { return }
             highlighted = 0
-            withAnimation(.easeOut(duration: 0.15)) {
+            withAnimation(Motion.animation(.easeOut(duration: 0.15))) {
                 candidates = Array(found.filter { $0.active != false }.prefix(5))
             }
         }
