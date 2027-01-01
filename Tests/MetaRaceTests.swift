@@ -1255,6 +1255,16 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
+    /// Direct insertions share XCTest's event, and with it one step of undo.
+    @MainActor private func asItsOwnEvent(_ undo: UndoManager, _ edit: () -> Void) {
+        let automatic = undo.groupsByEvent
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        edit()
+        undo.endUndoGrouping()
+        undo.groupsByEvent = automatic
+    }
+
     /// The comment box as the issue page holds it.
     private struct CommentBox: View {
         let target: IssueTarget
@@ -1412,7 +1422,9 @@ final class ComposerLongTextTests: XCTestCase {
             let elsewhere = try XCTUnwrap(editor(other.text))
             window.makeFirstResponder(box)
             box.setSelectedRange(NSRange(location: 14, length: 0))
-            box.insertText("!", replacementRange: box.selectedRange())
+            asItsOwnEvent(try XCTUnwrap(box.undoManager)) {
+                box.insertText("!", replacementRange: box.selectedRange())
+            }
             box.setSelectedRange(NSRange(location: 5, length: 4))
             await waitFor("no box takes ⌘V") {
                 pastePicture(in: views(window.contentView, WindowEventMonitor.MonitorView.self), of: window)
@@ -1437,6 +1449,12 @@ final class ComposerLongTextTests: XCTestCase {
             XCTAssertTrue(
                 owner.text.hasSuffix("](https://uploads.invalid/1)" + (stays ? "text here!" : "")), owner.text)
             XCTAssertEqual(elsewhere.string, "Other")
+            guard stays else { continue }
+            // ⌘Z takes the link back, then the "!" typed before it: that took out a letter of the link (CON-503).
+            box.undoManager?.undo()
+            XCTAssertEqual(box.string, "Some text here!")
+            box.undoManager?.undo()
+            XCTAssertEqual(box.string, "Some text here")
         }
     }
 
@@ -1565,6 +1583,29 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertEqual(box.frame.height, 44)
         Composer.handOverTyping()
         XCTAssertEqual(owner.text, "short")
+    }
+
+    /// Marks put in behind the text view left the undo of what was typed before them at its old place, where it took out
+    /// another character (CON-503).
+    @MainActor func testUndoAfterAFormatShortcutTakesBackItsMarksAndThenTheTyping() async throws {
+        for (key, code, marked) in [("b", 11, "**Some** words!"), ("k", 40, "[Some](https://) words!")] {
+            let (owner, screen) = (Owner("Some words"), Screen())
+            defer { screen.window.close() }
+            screen.show(owner.composer)
+            let tv = try screen.editor()
+            let undo = try XCTUnwrap(tv.undoManager)
+            asItsOwnEvent(undo) { tv.insertText("!", replacementRange: tv.selectedRange()) }
+            tv.setSelectedRange(NSRange(location: 0, length: 4))
+            await waitFor("no editor takes ⌘\(key)") { press(key, UInt16(code), .command, in: screen.window) }
+            XCTAssertEqual(tv.string, marked)
+            XCTAssertEqual((tv.string as NSString).substring(with: tv.selectedRange()), "Some")
+            XCTAssertEqual(owner.text, marked)
+            undo.undo()
+            XCTAssertEqual(tv.string, "Some words!")
+            undo.undo()
+            XCTAssertEqual(tv.string, "Some words")
+            XCTAssertEqual(owner.kept, "Some words")
+        }
     }
 
     @MainActor func testUndoRestoresTheDraftsExactUnicode() throws {

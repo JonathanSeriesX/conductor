@@ -181,6 +181,32 @@ private func commentPage(_ comments: [String], total: Int? = nil) -> String {
         XCTAssertEqual(first.map(\.body), ["Back on"])
     }
 
+    /// The same with the switch of System Settings, which the app only hears of as it asks (CON-503).
+    func testTurningNotificationsBackOnInSystemSettingsSkipsWhatHappenedWhileTheyWereOff() async {
+        let a = account()
+        let now = Int(Date.now.timeIntervalSince(started))
+        NotificationStub.handler.withLock {
+            $0 = { request in
+                if request.path.hasSuffix("/myself") { return .init(body: #"{"name":"me","displayName":"Me"}"#) }
+                guard request.wantsComments else { return .search() }
+                let author = #"{"name":"other","displayName":"Alex"}"#
+                let missed = comment(1, by: author, at: now - 3600, body: #""While off""#)
+                return .search([request.issue("QA-14", comments: commentPage([missed]))])
+            }
+        }
+        let session = Session(accounts: [a])
+        session.attach(AccountState(account: a))
+        for (answer, news) in [(UNError.notificationsNotAllowed, [String]()), (.attachmentInvalidURL, ["While off"])] {
+            notifier.reset(a.id)
+            _ = await poll(a, at: now - 7200)
+            notifier.authorize = { throw UNError(answer) }
+            notifier.start(session)
+            await notifier.poll()
+            let first = await poll(a, at: now + 60)
+            XCTAssertEqual(first.map(\.body), news, "only an answer that they are off skips")
+        }
+    }
+
     func testSameIssueAndCommentIDsOnDifferentSitesAndTwoAccountsOnOneSite() async {
         let a = account()
         let b = account(user: "second")

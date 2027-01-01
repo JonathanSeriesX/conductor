@@ -433,26 +433,38 @@ struct Composer: View {
         }
     }
 
+    /// Puts `new` over `r` and selects what `selected` counts out in it. Typed through the text view, so ⌘Z takes it back
+    /// like any other keystroke: put in behind it, the earlier keystrokes' undo took out the wrong characters.
+    private func replace(_ r: Range<String.Index>, with new: String, selecting selected: Range<Int>) {
+        var whole = current
+        let old = NSRange(r, in: whole)
+        let start = whole.distance(from: whole.startIndex, to: r.lowerBound)
+        whole.replaceSubrange(r, with: new)
+        let from = whole.index(whole.startIndex, offsetBy: start + selected.lowerBound)
+        let selection = from..<whole.index(from, offsetBy: selected.count)
+        guard let tv = textView else {
+            handOver(typed)
+            text = whole
+            return select(selection, in: whole)
+        }
+        tv.breakUndoCoalescing()
+        tv.insertText(new, replacementRange: old)
+        tv.setSelectedRange(NSRange(selection, in: whole))
+        handOver(typed)
+    }
+
     /// Wraps the selection in `left`/`right`, or inserts both with the caret between them.
     private func wrap(_ left: String, _ right: String) {
-        handOver(typed)
-        let r = range
-        let start = text.distance(from: text.startIndex, to: r.lowerBound)
-        let inner = String(text[r])
-        text.replaceSubrange(r, with: left + inner + right)
-        let from = text.index(text.startIndex, offsetBy: start + left.count)
-        select(from..<text.index(from, offsetBy: inner.count), in: text)
+        let inner = String(current[range])
+        replace(range, with: left + inner + right, selecting: left.count..<(left + inner).count)
     }
 
     /// Puts `marker` at the start of the line holding the caret.
     private func prefixLine(_ marker: String) {
-        handOver(typed)
-        let r = range
-        let caret = text.distance(from: text.startIndex, to: r.lowerBound)
-        let lineStart = text[..<r.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
-        text.insert(contentsOf: marker, at: lineStart)
-        let at = text.index(text.startIndex, offsetBy: caret + marker.count)
-        select(at..<at, in: text)
+        let (text, caret) = (current, range.lowerBound)
+        let lineStart = text[..<caret].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+        let at = marker.count + text.distance(from: lineStart, to: caret)
+        replace(lineStart..<lineStart, with: marker, selecting: at..<at)
     }
 
     private func focusEditor() {
@@ -649,19 +661,16 @@ struct Composer: View {
     }
 
     private func accept(_ user: JiraUser) {
-        handOver(typed)
+        let text = current
         guard let r = text.range(of: "@" + typed.query, options: .backwards, range: text.startIndex..<range.lowerBound)
         else { return }
         mentions[user.displayName] = user.accountId  // before the text change, so onChange knows the name is complete
         // Mid-text, a space already after the caret ends the name.
         let inserted = "@\(user.displayName)" + (text[r.upperBound...].first == " " ? "" : " ")
-        let start = text.distance(from: text.startIndex, to: r.lowerBound)
-        text.replaceSubrange(r, with: inserted)
         candidates = []
         typed.query = ""
         // The caret goes past the name.
-        let at = text.index(text.startIndex, offsetBy: start + inserted.count)
-        select(at..<at, in: text)
+        replace(r, with: inserted, selecting: inserted.count..<inserted.count)
     }
 }
 

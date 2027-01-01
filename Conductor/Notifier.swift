@@ -60,6 +60,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Whether macOS shows the app's notifications; the first time, it asks the user.
+    var authorize: () async throws -> Bool = {
+        try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
     private var enabled: Bool { UserDefaults.conductor.object(forKey: "notificationsEnabled") as? Bool ?? true }
 
     #if APP_STORE
@@ -85,26 +90,29 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func poll(returning: Bool = false) async {
-        guard enabled else {
-            // What happens while they are off is no news once they are back on.
-            for id in windows.keys { reset(id, signedInAt: Date()) }
-            return
-        }
+        guard enabled else { return skip() }
         guard let session, session.isSignedIn else { return }
         let setting = UserDefaults.conductor.integer(forKey: "pollMinutes")
         func due(_ account: Account) -> Bool {
             self.due(account, at: Date(), setting: setting, background: !NSApp.isActive, returning: returning)
         }
         guard session.accounts.contains(where: due) else { return }
-        let granted =
-            (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]))
-            ?? false
-        guard granted else { return }
+        do {
+            guard try await authorize() else { return skip() }
+        } catch {
+            // Off in System Settings comes as an error of its own; any other says nothing.
+            return (error as? UNError)?.code == .notificationsNotAllowed ? skip() : ()
+        }
         // While one site was answering, another may have signed out or changed credentials.
         for id in session.accounts.map(\.id) {
             guard let account = session.accounts.first(where: { $0.id == id }), due(account) else { continue }
             await poll(account, at: Date(), deliver: notify)
         }
+    }
+
+    /// What happens while notifications are off, here or in System Settings, is no news once they are back on.
+    private func skip() {
+        for id in windows.keys { reset(id, signedInAt: Date()) }
     }
 
     /// The same ID can sign back in or move to another server. Drop the old user and any replies still in flight.
