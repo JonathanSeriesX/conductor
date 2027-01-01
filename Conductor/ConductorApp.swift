@@ -353,9 +353,9 @@ struct RootView: View {
                     .interfaceZoom(factor)
                     // No narrower than 420: below that keys wrap and pills clip. Half a 1100-wide window
                     // on a 13" MacBook Air, after the sidebar. And never narrower than its toolbar: the
-                    // title never truncates, so a long "sorted by" (German) would otherwise push the
-                    // toolbar past the column and its divider off the split. Only here: the modifier is
-                    // ignored deeper down.
+                    // title truncates only past `AppZoom.titleLimit`, so a long "sorted by" (German) would
+                    // otherwise push the toolbar past the column and its divider off the split. Only here:
+                    // the modifier is ignored deeper down.
                     // ponytail: 150 stands for the three buttons and the toolbar's insets; remeasure if they change.
                     .background(ZoomDividers(scale: factor, minimum: minimum))
                     .navigationSplitViewColumnWidth(min: minimum, ideal: max(minimum, 460 * factor))

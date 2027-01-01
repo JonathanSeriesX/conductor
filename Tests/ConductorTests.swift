@@ -1096,15 +1096,46 @@ final class FilterAndDurationTests: XCTestCase {
         XCTAssertEqual(Session.preset(matching: resorted, in: all)?.id, "a")
     }
 
+    /// Return pressed Save with the name as it was when the button was first enabled: a new filter was called by its
+    /// first letter, and a renamed one kept its name (CON-506).
+    @MainActor func testReturnSavesTheFilterNameAsTyped() async throws {
+        let suite = "FilterEditor.\(UUID())"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let session = Session(accounts: [], defaults: UserDefaults(suiteName: suite)!)
+        for typed in ["Quarterly", "Renamed"] {
+            let editing = session.presets(account: nil).first(where: \.custom)
+            let window = NSWindow(
+                contentViewController: NSHostingController(
+                    rootView: FilterEditor(filters: ListFilters(), editing: editing).environment(session)))
+            window.isReleasedWhenClosed = false
+            window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            await waitFor("The name takes the keyboard") { window.firstResponder is NSTextView }
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            for letter in typed {
+                editor.insertText(String(letter), replacementRange: editor.selectedRange())
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertFalse(press("\r", 36, [], in: window), "a filter needs a name")
+            editor.insertText(typed, replacementRange: editor.selectedRange())
+            await waitFor("Return saves") { press("\r", 36, [], in: window) }
+            XCTAssertEqual(session.customPresets.map(\.name), [typed])
+        }
+    }
+
     func testChipsExtendTheQuery() {
         var f = Smart.recent.filters(account: nil)
         f.status = .inProgress
         f.assignee = .me
         f.type = "Bug"
-        f.updated = .week
         XCTAssertEqual(
             f.jql,
-            "issuekey IN issueHistory() AND statusCategory = \"In Progress\" AND assignee = currentUser() AND issuetype = \"Bug\" AND updated >= startOfWeek() ORDER BY lastViewed DESC"
+            "issuekey IN issueHistory() AND statusCategory = \"In Progress\" AND assignee = currentUser() AND issuetype = \"Bug\" ORDER BY lastViewed DESC"
         )
         f.text = "status = Done"
         XCTAssertEqual(f.jql, "status = Done", "raw JQL ignores chips")
@@ -1125,6 +1156,25 @@ final class FilterAndDurationTests: XCTestCase {
         everything.text = ""
         everything.project = "ES"
         XCTAssertTrue(everything.isBounded)
+    }
+
+    /// Today, This week and This month start at midnight on this Mac, as the rows' "Today" does, whatever time zone the
+    /// Jira profile is in (CON-506).
+    @MainActor func testUpdatedStartsAtTheMacsMidnight() throws {
+        for (updated, unit) in [
+            (ListFilters.Updated.today, Calendar.Component.day), (.week, .weekOfYear), (.month, .month),
+        ] {
+            var f = ListFilters(status: .any)
+            f.updated = updated
+            let found = try XCTUnwrap(f.jql.firstMatch(of: /^updated >= (\d+) ORDER BY updated DESC$/), f.jql)
+            let start = Date(timeIntervalSince1970: try XCTUnwrap(Double(found.1)) / 1000)
+            XCTAssertEqual(start, Calendar.current.startOfDay(for: start))
+            XCTAssertTrue(Calendar.current.isDate(start, equalTo: .now, toGranularity: unit))
+            XCTAssertFalse(
+                Calendar.current.isDate(start.addingTimeInterval(-1), equalTo: .now, toGranularity: unit),
+                "the first moment of it")
+            if updated == .today { XCTAssertEqual(relativeDay(start), "Today") }
+        }
     }
 
     func testBoardURL() {

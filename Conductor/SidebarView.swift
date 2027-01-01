@@ -329,11 +329,17 @@ struct ListFilters: Hashable, Codable {
         if let assignedTo { c.append("assignee = \"\(assignedTo.id)\"") }
         if reporter == .me { c.append("reporter = currentUser()") }
         if let type { c.append("issuetype = \"\(type)\"") }
-        switch updated {
-        case .any: break
-        case .today: c.append("updated >= startOfDay()")
-        case .week: c.append("updated >= startOfWeek()")
-        case .month: c.append("updated >= startOfMonth()")
+        let period: Calendar.Component? =
+            switch updated {
+            case .any: nil
+            case .today: .day
+            case .week: .weekOfYear
+            case .month: .month
+            }
+        // From midnight on this Mac, as the rows name their days, in milliseconds: `startOfDay()` is midnight where the
+        // Jira profile says the user is, and "Today" left out rows that read "Today" (CON-506).
+        if let period, let start = Calendar.current.dateInterval(of: period, for: .now)?.start {
+            c.append("updated >= \(Int(start.timeIntervalSince1970 * 1000))")
         }
         if !q.isEmpty {
             // Jira's index holds no "+", and Server takes one for an operator: "foo +" would be an error there.
@@ -444,6 +450,9 @@ struct SidebarView: View {
     // When a refresh reorders projects and moves rows across All Projects at once, AppKit can reenter
     // its height calculation in endUpdates. Apply the stars in the next sidebar update (CON-469).
     @State private var displayedStars: [UUID: Set<String>] = [:]
+    /// Every row's list starts on this default (see `ListFilters.status`), so the rows are made again when it changes:
+    /// the next one picked still had the old default (CON-506).
+    @AppStorage("hideDone", store: .conductor) private var hideDone = true
 
     private func stars(_ state: AccountState) -> Set<String> { displayedStars[state.id] ?? state.starred }
 
@@ -505,6 +514,7 @@ struct SidebarView: View {
                 if case .folder(let next) = row { folder = next } else { folder = nil }
             })
         let _ = LaunchProbe.tick("sidebar.body")
+        let _ = hideDone
         return List(selection: selection) {
             // An unsaved query gets a temporary row. Moving focus alone never replaces the query.
             if current == nil && folder == nil {

@@ -16,7 +16,7 @@ import XCTest
         XCTAssertEqual(AppZoom.listWidth(title: 320, scale: 1.5), 705)
         XCTAssertEqual(AppZoom.splitScale(width: 1870, title: 270), 1.87)
         for width: CGFloat in [1100, 1300, 1520, 1650, 1870, 2300] {
-            for title: CGFloat in [220, 270, 320, 365] {
+            for title: CGFloat in [220, 270, 320, AppZoom.titleLimit] {
                 let fit = AppZoom.splitScale(width: width, title: title)
                 let list = AppZoom.listWidth(title: title, scale: fit)
                 XCTAssertGreaterThanOrEqual(fit, 1)

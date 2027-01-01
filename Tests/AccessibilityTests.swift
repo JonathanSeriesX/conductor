@@ -182,4 +182,20 @@ private final class PickerStub: StubProtocol {
         await waitFor { PickerStub.signingIn.withLock { $0 } }
         await waitFor("the busy button has no name") { card.element("Update")?.isAccessibilityEnabled?() == false }
     }
+
+    /// The ⓧ after the filter chips read as its symbol's own name, "Close" (CON-506).
+    func testTheButtonThatClearsTheFiltersSaysSo() async {
+        struct Filtered: View {
+            @FocusState var sidebar: Bool
+            var body: some View {
+                IssueListView(
+                    filters: .constant(ListFilters(reporter: .me, updated: .today)), selection: .constant([]),
+                    titleWidth: .constant(0), store: IssueListStore(), sidebarFocused: $sidebar)
+            }
+        }
+        let list = SpokenWindow(Filtered().frame(width: 700, height: 400).environment(Session(accounts: [])))
+        defer { list.close() }
+        await waitFor("no button to clear the filters") { list.element("Clear filters") != nil }
+        XCTAssertEqual(list.element("Clear filters")?.accessibilityRole?(), .button)
+    }
 }

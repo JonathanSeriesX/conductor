@@ -18,6 +18,10 @@ enum AppZoom {
     static func toolbarExtra(_ scale: CGFloat) -> CGFloat { (26 * (toolbarScale(scale) - 1)).rounded() * 2 }
     static func titleInset(_ scale: CGFloat) -> CGFloat { 92 * (toolbarScale(scale) - 1) }
 
+    /// The widest list title that leaves the smallest window, 1100 points, room for its sidebar and preview. A longer
+    /// one, a saved filter's or a project's, is cut short with "…" (CON-506).
+    static let titleLimit: CGFloat = 370
+
     // The title is measured before zoom. Reserve the same 150 points for its
     // buttons and insets at the toolbar's scale, even for long translated titles.
     static func listWidth(title: CGFloat, scale: CGFloat) -> CGFloat {

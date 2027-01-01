@@ -2074,7 +2074,7 @@ struct IssueListView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain).help("Clear filters")
+                            .buttonStyle(.plain).help("Clear filters").accessibilityLabel("Clear filters")
                         }
                     }
                     .disabled(muted)
@@ -2275,7 +2275,8 @@ private struct ListToolbar: ViewModifier {
         content.zoomableToolbar(id: "list", scale: scale) { scale in
             ToolbarItem(id: "title") {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
+                    Text(title).font(.headline).lineLimit(1)
+                        .frame(maxWidth: AppZoom.titleLimit - 14, alignment: .leading)
                     if !drafts {
                         HStack(spacing: 4) {
                             ListCount(store: store)

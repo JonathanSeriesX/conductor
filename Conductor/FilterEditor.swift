@@ -46,6 +46,8 @@ struct FilterEditor: View {
     @State private var hovered: String?
     @FocusState private var naming: Bool
     private let columns = 8
+    /// Read as Save runs: Return can press the button as an earlier pass made it, with the name of that pass (CON-506).
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init(filters: ListFilters, editing: Preset? = nil) {
         self.filters = filters
@@ -57,7 +59,6 @@ struct FilterEditor: View {
     var body: some View {
         let account = filters.account.flatMap(session.state)
         let tint = account?.color ?? .accentColor
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(editing == nil ? "Save Filter" : "Edit Filter").font(.headline)

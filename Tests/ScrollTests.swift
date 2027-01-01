@@ -199,6 +199,17 @@ final class ScrollTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === sidebar)
         try arrow(126, NSUpArrowFunctionKey)
         XCTAssertEqual(session.navigationRequest, filters)
+        // The next row picked starts on the Hide Done default just set; the list on screen stays as it is (CON-506).
+        defer { UserDefaults.conductor.removeObject(forKey: "hideDone") }
+        UserDefaults.conductor.set(false, forKey: "hideDone")
+        settle()
+        XCTAssertEqual(session.navigationRequest, filters)
+        try arrow(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest?.status, .any)
+        UserDefaults.conductor.set(true, forKey: "hideDone")
+        settle()
+        try arrow(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, filters)
         try arrow(124, NSRightArrowFunctionKey)
         XCTAssertTrue(window.firstResponder === list)
         XCTAssertEqual(sidebar.selectedRow, current)
