@@ -295,7 +295,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static func remind(_ account: Account, key: String, summary: String, at date: Date) async throws {
         guard !account.cacheAccess.isRemoved else { throw CancellationError() }
         let center = UNUserNotificationCenter.current()
-        guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+        let allowed: Bool
+        do {
+            allowed = try await center.requestAuthorization(options: [.alert, .sound])
+        } catch UNError.notificationsNotAllowed { allowed = false }  // turned off, macOS throws (CON-515)
+        guard allowed else {
             throw CocoaError(
                 .userCancelled,
                 userInfo: [

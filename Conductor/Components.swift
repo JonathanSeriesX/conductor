@@ -358,6 +358,12 @@ private struct InactiveDim: ViewModifier {
         ? relativeDayFormatter.localizedString(for: date, relativeTo: now) : relativeDay(date, now: now)
 }
 
+/// `relativeTime` of `date`, which moves on with the clock for as long as it is on screen (CON-515).
+struct RelativeTime: View {
+    let date: Date
+    var body: some View { TimelineView(.everyMinute) { _ in Text(verbatim: relativeTime(date)) } }
+}
+
 /// The time ages count to. Only a test sets it.
 @MainActor var ageClock: () -> Date = { .now }
 
@@ -1081,6 +1087,11 @@ struct SearchFieldTruncation: NSViewRepresentable {
         cell.lineBreakMode = .byTruncatingTail
         cell.truncatesLastVisibleLine = true
     }
+}
+
+extension NSApplication {
+    /// The second click of a double-click on a button that opens a new window: the first one has opened it (CON-515).
+    var isSecondClick: Bool { currentEvent.map { $0.type == .leftMouseUp && $0.clickCount > 1 } ?? false }
 }
 
 extension NSWindow {

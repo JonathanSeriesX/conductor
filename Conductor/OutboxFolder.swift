@@ -256,7 +256,7 @@ private struct PostDetail: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
                     Text(verbatim: name).font(.callout.weight(.semibold))
-                    Text(verbatim: relativeTime(date)).font(.subheadline).foregroundStyle(.secondary)
+                    RelativeTime(date: date).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text(verbatim: text).fixedSize(horizontal: false, vertical: true).lineSpacing(2).textSelection(.enabled)
             }

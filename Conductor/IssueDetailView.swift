@@ -2471,7 +2471,7 @@ private struct IssuePage: View, @MainActor Equatable {
         }
         ToolbarItem {
             Button {
-                perform(.subtask)
+                if !NSApp.isSecondClick { perform(.subtask) }
             } label: {
                 if store.hasIssue && shown[\.isEpic] {
                     Label("Create Child Issue…", systemImage: "plus.square.on.square")
@@ -2618,10 +2618,10 @@ private struct IssuePage: View, @MainActor Equatable {
             Task {
                 if opening { try? await Task.sleep(for: .milliseconds(300)) }
                 guard live else { return }
-                reveal(.composer, .middle) {
-                    ui.writingComment = target
-                    ui.commentRequest += 1
-                }
+                // The keyboard first: what is typed while the page glides there is the comment's (CON-515).
+                ui.writingComment = target
+                ui.commentRequest += 1
+                reveal(.composer, .middle) {}
             }
         case .attach: attachFiles()
         case .link: ui.showLink = true
@@ -3305,6 +3305,14 @@ private struct PageLoader: View {
 
     var body: some View {
         Color.clear
+            // The ages on a page in sight move on with the clock (CON-515). One from Drafts counts Jira's first answer.
+            .background {
+                TimelineView(.everyMinute) { now in
+                    Color.clear.onChange(of: now.date) {
+                        if !store.paused, !store.fromDrafts || store.shown > 0 { store.shown += 1 }
+                    }
+                }
+            }
             .onChange(of: list?.previewRefreshesAsked) {
                 if let jira { Task { await store.refreshIssue(jira, key: target.key) } }
             }

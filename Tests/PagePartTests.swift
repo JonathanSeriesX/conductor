@@ -679,6 +679,20 @@ extension NSApplication {
         }
     }
 
+    /// The box took the keyboard only where the page's glide to it ended, half a second after M: what was typed
+    /// meanwhile was lost, or ran as the page's single keys (CON-515).
+    func testTheCommentBoxHasTheKeyboardBeforeThePageGetsThere() async throws {
+        let (w, actions) = try await openLong("QA-33")
+        let clip = try XCTUnwrap(views(w.contentView, PageKeyView.self).first?.enclosingScrollView).contentView
+        let top = clip.bounds.minY
+        actions.perform(.comment)
+        await waitFor("no keyboard") { w.firstResponder is NSTextView }
+        let then = clip.bounds.minY
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertGreaterThan(clip.bounds.minY, top + 100, "the box was in sight already")
+        XCTAssertLessThan(then, clip.bounds.minY - 1, "the keyboard came with the end of the glide")
+    }
+
     // MARK: Every field
 
     private func page(_ store: IssueDetailStore, embedded: Bool = false, list: IssueListStore? = nil) -> NSWindow {

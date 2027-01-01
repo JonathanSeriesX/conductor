@@ -194,7 +194,7 @@ struct DraftRow: View {
                 HStack(spacing: 5) {
                     Text(verbatim: entry.context).lineLimit(1)
                     Spacer()
-                    if let date = entry.date { Text(verbatim: relativeTime(date)).fixedSize() }
+                    if let date = entry.date { RelativeTime(date: date).fixedSize() }
                 }.font(.subheadline).foregroundStyle(.secondary).opacity(posted ? 0.65 : 1)
             }
         }

@@ -349,7 +349,7 @@ struct BinView: View {
                             Text(item.detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                         }
                         Spacer()
-                        Text(relativeTime(item.date)).font(.caption)
+                        RelativeTime(date: item.date).font(.caption)
                             .foregroundStyle(.tertiary).help(item.date.formatted())
                         Button("Restore") { restore(item) }.glassButton()
                     }

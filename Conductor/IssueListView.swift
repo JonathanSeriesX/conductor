@@ -2326,7 +2326,7 @@ private struct ListToolbar: ViewModifier {
             .glassTitle()
             ToolbarItem(id: "new") {
                 Button {
-                    session.createIssueRequested = true
+                    if !NSApp.isSecondClick { session.createIssueRequested = true }
                 } label: {
                     Label("New Issue", systemImage: "square.and.pencil")
                 }
