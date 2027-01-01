@@ -101,17 +101,25 @@ export function LiquidGlass() {
       { filter: SVGFilterElement; image: Element; map: Element }
     >();
 
-    const refresh = (el: HTMLElement) => {
+    const stale = new Set<HTMLElement>();
+    let settle = 0;
+
+    const refresh = (el: HTMLElement, resizing = false) => {
       const { filter, image, map } = filters.get(el)!;
       const w = el.offsetWidth;
       const h = el.offsetHeight;
       if (!w || !h) return;
+      // the filter and its image follow the box at once, stretching the old map
+      for (const node of [filter, image]) {
+        node.setAttribute("width", String(w));
+        node.setAttribute("height", String(h));
+      }
+      if (resizing && image.hasAttribute("href")) {
+        stale.add(el);
+        return;
+      }
       const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
       const { href, scale } = buildMap(w, h, radius);
-      filter.setAttribute("width", String(w));
-      filter.setAttribute("height", String(h));
-      image.setAttribute("width", String(w));
-      image.setAttribute("height", String(h));
       image.setAttribute("href", href);
       map.setAttribute("scale", scale.toFixed(2));
       const value = `url(#${filter.id}) ${CHAIN}`;
@@ -119,8 +127,14 @@ export function LiquidGlass() {
       el.style.setProperty("-webkit-backdrop-filter", value);
     };
 
+    // rebuilding every map costs more than a frame, so it waits for the size to settle
     const ro = new ResizeObserver((entries) => {
-      for (const { target } of entries) refresh(target as HTMLElement);
+      for (const { target } of entries) refresh(target as HTMLElement, true);
+      clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        for (const el of stale) refresh(el);
+        stale.clear();
+      }, 100);
     });
 
     for (const el of document.querySelectorAll<HTMLElement>(GLASS)) {
@@ -146,6 +160,7 @@ export function LiquidGlass() {
 
     return () => {
       ro.disconnect();
+      clearTimeout(settle);
       for (const el of filters.keys()) {
         (el as HTMLElement).style.removeProperty("backdrop-filter");
         (el as HTMLElement).style.removeProperty("-webkit-backdrop-filter");

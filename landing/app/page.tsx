@@ -7,13 +7,23 @@ import { LiquidGlass } from "./liquid-glass";
 import { LiquidPointer } from "./liquid-pointer";
 import { Screenshot, Showcase, Swimlanes } from "./showcase";
 
-function Marquee({ items, reverse }: { items: string[]; reverse?: boolean }) {
+function Marquee({
+  items,
+  reverse,
+}: {
+  items: typeof languages;
+  reverse?: boolean;
+}) {
   return (
     <div className="marquee" data-reverse={reverse || undefined}>
       <div>
-        {[...items, ...items].map((item, i) => (
-          <span key={i} aria-hidden={i >= items.length || undefined}>
-            {item}
+        {[...items, ...items].map(({ lang, name }, i) => (
+          <span
+            key={i}
+            lang={lang}
+            aria-hidden={i >= items.length || undefined}
+          >
+            {name}
           </span>
         ))}
       </div>
