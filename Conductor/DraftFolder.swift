@@ -333,7 +333,7 @@ private struct DraftMessage: View {
                 target: target, root: root, problem: problem,
                 move: {
                     guard state?.account.cacheAccess.isRemoved == false, let root else { return }
-                    Drafts.shared.update(target) { $0.moveToComment(root) }
+                    Drafts.shared.moveToComment(target, root: root)
                     selection = .message(target, root: nil)
                 },
                 retry: {

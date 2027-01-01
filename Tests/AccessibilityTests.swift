@@ -24,7 +24,7 @@ private final class PickerStub: StubProtocol {
 }
 
 /// A view in a window of its own, off the screen, as VoiceOver finds it.
-@MainActor private final class SpokenWindow {
+@MainActor final class SpokenWindow {
     private let window: NSWindow
 
     init(_ view: some View) {

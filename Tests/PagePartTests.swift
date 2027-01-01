@@ -12,12 +12,20 @@ private final class PartsStub: StubProtocol {
     static let refuses = Mutex(false)
     /// The issue's comments in Jira, once a test gives it some.
     static let thread = Mutex<String?>(nil)
+    /// The issue itself, likewise.
+    static let issue = Mutex<String?>(nil)
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "parts.atlassian.net" }
     override func startLoading() {
         if request.httpMethod == "GET", request.url?.path().hasSuffix("/issue/QA-1/comment") == true,
             let thread = Self.thread.withLock({ $0 })
         {
             answer(thread)
+            return
+        }
+        if request.httpMethod == "GET", request.url?.path().hasSuffix("/issue/QA-1") == true,
+            let issue = Self.issue.withLock({ $0 })
+        {
+            answer(issue)
             return
         }
         guard let method = request.httpMethod, method != "GET", let path = request.url?.path(),
@@ -94,6 +102,7 @@ extension NSApplication {
         PartsStub.writes.withLock { $0 = [] }
         PartsStub.refuses.withLock { $0 = false }
         PartsStub.thread.withLock { $0 = nil }
+        PartsStub.issue.withLock { $0 = nil }
     }
 
     override func tearDown() async throws {
@@ -346,6 +355,53 @@ extension NSApplication {
             undo.undo()
             await waitFor("\(root ?? "comment"): Undo took more than the key") { saved()?.text == all }
             XCTAssertFalse(undo.canUndo)
+            w.close()
+            try await Task.sleep(for: .milliseconds(200))
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+    }
+
+    /// Move to Comment, in Drafts or on the page in another window, with the comment box in use: as after Edit in Outbox,
+    /// the box went on without the reply, and the next key saved the draft without it (CON-521).
+    func testAReplyMovedToTheCommentIsInTheBoxAlreadyOpen() async throws {
+        PartsStub.issue.withLock { $0 = issueJSON(more: #","comment":{"comments":[],"total":0}"#) }
+        for (folder, next) in [(true, ""), (true, "Next"), (false, ""), (false, "Next")] {
+            let w = try await open()
+            let box = try XCTUnwrap(editors(w).first)
+            try await focus(box, in: w)
+            if !next.isEmpty { try type(next, into: box) }
+            Drafts.shared.update(target) { $0.setReply("99", .init(text: "@Sam Held", mentions: ["Sam": "42"])) }
+            let other =
+                folder
+                ? SpokenWindow(
+                    DraftDetail(selection: .constant(.message(target, root: "99"))).environment(session)
+                        .frame(width: 610, height: 900))
+                : SpokenWindow(
+                    IssueDetailView(
+                        target: target, writes: state.writes, open: { _ in }, embedded: true,
+                        store: IssueDetailStore()
+                    )
+                    .environment(session).environment(\.jira, state).frame(width: 610, height: 900))
+            let button = folder ? "Move to Comment" : "Draft reply, Move to Comment, @Sam Held"
+            await waitFor("no Move to Comment, folder: \(folder)") {
+                other.element(button)?.accessibilityPerformPress?() == true
+            }
+            let all = Drafts.joined(next, "@Sam Held")
+            await waitFor("folder: \(folder), \(next): not in the box") { box.string == all }
+            func saved() -> IssueDraft.Message {
+                let draft = Drafts.shared[target]
+                return .init(text: draft.comment, mentions: draft.commentMentions)
+            }
+            box.setSelectedRange(NSRange(location: box.string.utf16.count, length: 0))
+            try type("!", into: box)
+            XCTAssertEqual(saved(), .init(text: all + "!", mentions: ["Sam": "42"]))
+            let undo = try XCTUnwrap(box.undoManager)
+            undo.undo()
+            await waitFor("folder: \(folder), \(next): Undo took more than the key") { saved().text == all }
+            XCTAssertFalse(undo.canUndo)
+            // The page it was pressed on shows the comment as a preview, as before.
+            if !folder { XCTAssertNotNil(other.element("Draft comment, Resume, \(all)")) }
+            other.close()
             w.close()
             try await Task.sleep(for: .milliseconds(200))
             Drafts.shared.update(target) { $0 = IssueDraft() }

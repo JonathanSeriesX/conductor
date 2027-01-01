@@ -2354,7 +2354,7 @@ private struct IssuePage: View, @MainActor Equatable {
                         DraftPreview(text: message.text, reply: true, missingParent: true) {
                             guard live, !access.isRemoved else { return }
                             if ui.replyingTo == root { cancelReply() }
-                            Drafts.shared.update(target) { $0.moveToComment(root) }
+                            Drafts.shared.moveToComment(target, root: root)
                             ui.writingComment = nil
                         }
                     }

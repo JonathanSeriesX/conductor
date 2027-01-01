@@ -167,7 +167,8 @@ final class Drafts {
     // Emptying an editor to rewrite the text must not close it. Only an explicit discard or send ends editing.
     let completed = PassthroughSubject<DraftID, Never>()
     let movedToOutbox = PassthroughSubject<OutboxItem, Never>()
-    /// Edit in Outbox added to a draft. Its editor, if one is open, reads it, or the next key writes over what came back.
+    /// Edit in Outbox, or Move to Comment, added to a draft. Its editor, if one is open, reads it, or the next key writes
+    /// over what came back.
     let takenBack = PassthroughSubject<DraftID, Never>()
 
     func discardMessage(_ target: IssueTarget, root: String?) {
@@ -176,6 +177,12 @@ final class Drafts {
             $0.firstSent?[root ?? ""] = nil
         }
         completed.send(.message(target, root: root))
+    }
+
+    /// A reply whose parent is gone goes on as the issue's comment.
+    func moveToComment(_ target: IssueTarget, root: String) {
+        update(target) { $0.moveToComment(root) }
+        takenBack.send(.message(target, root: nil))
     }
 
     private(set) var createIDs: Set<UUID> = []
