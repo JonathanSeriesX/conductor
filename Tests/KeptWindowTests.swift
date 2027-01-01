@@ -231,7 +231,8 @@ private struct Switched: View {
         let sheet = try XCTUnwrap(front.attachedSheet)
         XCTAssertTrue(front.isVisible && front.alphaValue == 1)
         XCTAssertTrue(
-            texts(sheet.contentView).contains { $0.hasPrefix("QA-1 — ") }, "\(texts(sheet.contentView))")
+            texts(sheet.contentView).contains { $0.hasPrefix("\u{2068}QA-1\u{2069} — ") }, "\(texts(sheet.contentView))"
+        )
         front.endSheet(sheet)
     }
 

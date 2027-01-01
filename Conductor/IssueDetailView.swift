@@ -656,7 +656,9 @@ final class IssueDetailStore {
     func refused(_ target: IssueTarget, _ error: any Error, owner: Account.WriteOwner) {
         guard !owner.access.isRemoved else { return }
         OutgoingWrites.shared.refused([target.key], error, owner: owner)
-        let named = "\(target.key) — \(error.localizedDescription)"
+        // Isolated, as Foundation isolates an argument in an Arabic string: a line that began with the key's Latin letters
+        // ran left to right, the words of its Arabic reason out of order (CON-511).
+        let named = "\u{2068}\(target.key)\u{2069} — \(error.localizedDescription)"
         if paused {
             IssueWindows.report(named)
         } else {
@@ -2330,7 +2332,8 @@ private struct IssuePage: View, @MainActor Equatable {
                 {
                     await land(existing)
                     await IssueWindows.report(
-                        "\(key) — \(OutboxItem.Delivery.alreadyPosted)", title: String(localized: "Already posted"))
+                        "\u{2068}\(key)\u{2069} — \(OutboxItem.Delivery.alreadyPosted)",  // as in `refused`
+                        title: String(localized: "Already posted"))
                 } else {
                     await land(try await $0.addComment(key, body: doc, parentId: parent))
                 }

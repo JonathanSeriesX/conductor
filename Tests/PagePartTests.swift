@@ -304,7 +304,8 @@ extension NSApplication {
             let said = views(sheet.contentView, NSTextField.self).map(\.stringValue)
             XCTAssertTrue(said.contains("Already posted"), "\(said)")
             XCTAssertTrue(
-                said.contains("QA-1 — Jira already received this, so we didn’t send it again."), "\(said)")
+                said.contains("\u{2068}QA-1\u{2069} — Jira already received this, so we didn’t send it again."),
+                "\(said)")
             w.endSheet(sheet)
             await waitFor {
                 !Drafts.shared.sending.contains(target) && !Drafts.shared.sendingReplies.contains(target)
@@ -316,6 +317,30 @@ extension NSApplication {
                 $0.body.plainText == "Again"
             }
             XCTAssertEqual(Set(shown?.map(\.id) ?? []), root == nil ? ["20"] : ["20", "21"])
+        }
+    }
+
+    /// The key's Latin letters came first, so an Arabic alert ran left to right, its words out of order (CON-511).
+    func testARefusalNamedByItsIssueRunsTheWayItsReasonDoes() throws {
+        struct Refusal: LocalizedError { let errorDescription: String? }
+        let store = IssueDetailStore()
+        func line(_ text: String) -> CTLine {
+            CTLineCreateWithAttributedString(
+                NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+        }
+        for (reason, rightToLeft) in [("تعذر الاتصال بـ Jira الآن.", true), ("Jira can't be reached now.", false)] {
+            store.refused(target, Refusal(errorDescription: reason), owner: state.account.writeOwner)
+            let said = try XCTUnwrap(store.error)
+            let laid = line(said)
+            let key = CTLineGetOffsetForStringIndex(laid, (said as NSString).range(of: "QA-1").location, nil)
+            let word = CTLineGetOffsetForStringIndex(laid, (said as NSString).range(of: "Jira").location, nil)
+            let stop = CTLineGetOffsetForStringIndex(laid, said.utf16.count - 1, nil)
+            XCTAssertEqual(key > word, rightToLeft, said)
+            XCTAssertEqual(word > stop, rightToLeft, said)
+            // The marks around the key take no room.
+            XCTAssertEqual(
+                CTLineGetTypographicBounds(laid, nil, nil, nil),
+                CTLineGetTypographicBounds(line("QA-1 — \(reason)"), nil, nil, nil), accuracy: 0.01)
         }
     }
 
