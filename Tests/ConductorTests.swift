@@ -690,6 +690,8 @@ final class LiveReadTests: XCTestCase {
         XCTAssertGreaterThan(page.total, 20)
         XCTAssertEqual(page.worklogs.count, page.total)
         XCTAssertEqual(Set(page.worklogs.map(\.id)).count, page.total)
+        // The Data Center fixture's seeded logs do not add up to its own total (CON-512).
+        guard !c.account.isServer else { return }
         XCTAssertEqual(
             page.worklogs.reduce(0) { $0 + $1.timeSpentSeconds }, issue.fields.timetracking?.timeSpentSeconds)
     }
