@@ -163,6 +163,18 @@ final class QuitDelegate: NSObject, NSApplicationDelegate {
     /// Apple wants this set before the launch ends: a click on a notification may be what launched the app.
     func applicationWillFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = Notifier.shared
+        if #unavailable(macOS 26) {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(layOutForLink), name: NSApplication.didFinishRestoringWindowsNotification,
+                object: nil)
+        }
+    }
+
+    /// macOS 15 hands SwiftUI the link that launched the app as soon as the saved windows are back, before their first
+    /// layout: it did not know yet that the main window takes links, and made a second one (CON-520).
+    @MainActor @objc private func layOutForLink() {
+        guard NSAppleEventManager.shared().currentAppleEvent?.eventID == AEEventID(kAEGetURL) else { return }
+        for w in NSApp.windows where w.identifier?.rawValue.hasPrefix("main") == true { w.layoutIfNeeded() }
     }
 
     /// Not before: the link that launched the app is SwiftUI's, which brings the windows up with it.
