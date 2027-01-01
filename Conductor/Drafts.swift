@@ -167,6 +167,8 @@ final class Drafts {
     // Emptying an editor to rewrite the text must not close it. Only an explicit discard or send ends editing.
     let completed = PassthroughSubject<DraftID, Never>()
     let movedToOutbox = PassthroughSubject<OutboxItem, Never>()
+    /// Edit in Outbox added to a draft. Its editor, if one is open, reads it, or the next key writes over what came back.
+    let takenBack = PassthroughSubject<DraftID, Never>()
 
     func discardMessage(_ target: IssueTarget, root: String?) {
         update(target) {

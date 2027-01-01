@@ -310,6 +310,48 @@ extension NSApplication {
         }
     }
 
+    /// Edit in Outbox with the issue's window open and the editor in use, empty or with the next text in it. The editor
+    /// went on without the text taken back, and the next key saved the draft without it (CON-519).
+    func testATextTakenBackFromOutboxIsInTheEditorAlreadyOpen() async throws {
+        for (root, next) in [(nil, ""), (nil, "Next"), ("9", ""), ("9", "Next")] as [(String?, String)] {
+            let w = try await open()
+            var box = try XCTUnwrap(editors(w).first)
+            if root != nil {
+                try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply("9")
+                box = try await focusedInlineEditor(w, "")
+            }
+            try await focus(box, in: w)
+            if !next.isEmpty { try type(next, into: box) }
+            let item = OutboxItem(
+                accountID: state.id,
+                content: .message(key: "QA-1", root: root, message: .init(text: "@Sam Held", mentions: ["Sam": "42"])),
+                delivery: .notSent("Offline"))
+            Outbox.shared.add(item)
+            let draft = try XCTUnwrap(Outbox.shared.edit(item))
+            XCTAssertTrue(IssueWindows.resumeIfOpen(draft))
+            let all = Drafts.joined("@Sam Held", next)
+            await waitFor("\(root ?? "comment"): not in the editor") {
+                (w.firstResponder as? NSTextView)?.string == all
+            }
+            func saved() -> IssueDraft.Message? {
+                let draft = Drafts.shared[target]
+                return root == nil
+                    ? .init(text: draft.comment, mentions: draft.commentMentions) : draft.replies?["9"]
+            }
+            let editor = try XCTUnwrap(w.firstResponder as? NSTextView)
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            try type("!", into: editor)
+            XCTAssertEqual(saved(), .init(text: all + "!", mentions: ["Sam": "42"]))
+            let undo = try XCTUnwrap(editor.undoManager)
+            undo.undo()
+            await waitFor("\(root ?? "comment"): Undo took more than the key") { saved()?.text == all }
+            XCTAssertFalse(undo.canUndo)
+            w.close()
+            try await Task.sleep(for: .milliseconds(200))
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+    }
+
     /// insertText bypasses the key event, so give each simulated edit its own undo group.
     private func type(_ text: String, into editor: NSTextView) throws {
         let undo = try XCTUnwrap(editor.undoManager)

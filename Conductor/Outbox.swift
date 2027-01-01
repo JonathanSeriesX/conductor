@@ -227,6 +227,7 @@ final class Outbox {
                     draft.commentMentions.merge(message.mentions) { current, _ in current }
                 }
             }
+            drafts.takenBack.send(item.draftID)
         }
         remove(item.id)
         return item.draftID

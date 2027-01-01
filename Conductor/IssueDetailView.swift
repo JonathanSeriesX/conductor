@@ -749,6 +749,7 @@ private final class PageState {
     /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
     var replyingTo: String?
     var replyRequest = 0
+    var repliesTakenBack = 0
     var writingComment: IssueTarget?
     var replyDraft = ""
     var replyMentions: [String: String] = [:]
@@ -1001,6 +1002,13 @@ private struct IssuePage: View, @MainActor Equatable {
         // The open editors and their text are the issue's, kept on disk: back from another issue, or after a
         // relaunch, they are as they were. Every change goes straight to the store; the switch only reads it.
         .onAppear(perform: { unstash() })
+        .onReceive(Drafts.shared.takenBack) { id in
+            guard let root = ui.replyingTo, id == .message(target, root: root),
+                let message = Drafts.shared[target].replies?[root]
+            else { return }
+            (ui.replyDraft, ui.replyMentions) = (message.text, message.mentions)
+            ui.repliesTakenBack += 1
+        }
         .background(
             part { page in
                 Color.clear
@@ -2277,7 +2285,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     Button("Reply") { postReply(root) }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(empty || Drafts.shared.sendingReplies.contains(target))
-                }), keep: keep, floatingSuggestions: false
+                }), keep: keep, floatingSuggestions: false, sent: ui.repliesTakenBack
         )
         .focusSoon(focus, if: !ui.broughtBack.contains(.reply))
         .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.reply) } }
@@ -3212,6 +3220,11 @@ struct CommentComposer: View {
         .onAppear { load(target) }
         .onChange(of: target) { _, new in load(new) }
         .onChange(of: Drafts.shared.sending.contains(target)) { _, sending in if !sending { load(target) } }
+        .onReceive(Drafts.shared.takenBack) { id in
+            guard id == .message(target, root: nil) else { return }
+            load(target)
+            sent += 1  // ⌘Z would take its steps in the text from before
+        }
         .onChange(of: text) {
             guard !access.isRemoved else { return }
             Drafts.shared.update(target) {

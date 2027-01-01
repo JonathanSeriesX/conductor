@@ -24,7 +24,7 @@ struct Composer: View {
     var floatingSuggestions = true
     /// Once the box has state of its own, a preview must leave it with its issue.
     var onUse: (() -> Void)?
-    /// A comment sent from this editor ends the previous draft's undo history.
+    /// A comment sent from this editor, or one Edit in Outbox put back into it, ends the previous draft's undo history.
     var sent = 0
     @FocusState private var ownFocus: Bool
     @Environment(\.jira) private var jira
