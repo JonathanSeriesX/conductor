@@ -128,7 +128,11 @@ struct HistoryView: View {
 
     var body: some View {
         Group {
-            if let groups, groups.isEmpty {
+            if session.state(target.accountID) == nil,
+                let account = session.accounts.first(where: { $0.id == target.accountID })
+            {
+                AccountConnection(account: account)
+            } else if let groups, groups.isEmpty {
                 ContentUnavailableView("No changes yet", systemImage: "clock.arrow.circlepath")
             } else if let groups {
                 // Saves that changed only Jira's bookkeeping (a work log's id) are left out.

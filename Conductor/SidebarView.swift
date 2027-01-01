@@ -637,7 +637,7 @@ struct SidebarView: View {
                 Section {
                 } header: {
                     HStack(spacing: 4) {
-                        Text(account.site.host() ?? String(localized: "Account"))
+                        Text(verbatim: session.accountName(account))
                         if error?.isRejectedSignIn == true {
                             Button {
                                 updatingToken = account

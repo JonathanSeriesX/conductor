@@ -444,6 +444,7 @@ final class IssueDetailStore {
             gone = false
             draftUnavailable = false
             state.writes.rebase(fresh)
+            if state.peek[fresh.key] == nil { state.rememberRow(fresh.rowSized) }
             stamp = (target, JiraClient.Stamp(fresh))
             if !sameIssue {
                 var next = merged
@@ -482,7 +483,7 @@ final class IssueDetailStore {
                 Task {
                     guard (try? await client.myself()) != nil else { return }
                     Self.recent.removeAll { $0.target == target }
-                    state.peek[key] = nil  // a reopen and the search suggestions read the row from here
+                    state.forgetRow(key)
                     for name in ["issue-\(key)", "children-\(key)"] {
                         DiskCache.removeAsync(account: state.account, name: name)
                     }
@@ -2288,7 +2289,11 @@ private struct IssuePage: View, @MainActor Equatable {
                             cancelReply()
                         }
                     }
-                    Button("Reply") { postReply(root) }.glassButton(prominent: true)
+                    Button {
+                        postReply(root)
+                    } label: {
+                        PostLabel(action: "Reply", account: session.postingAccount(for: target))
+                    }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(empty || Drafts.shared.sendingReplies.contains(target))
                 }), keep: keep, floatingSuggestions: false, sent: ui.repliesTakenBack
@@ -2372,7 +2377,8 @@ private struct IssuePage: View, @MainActor Equatable {
                     DraftPreview(text: draft.comment) { perform(.comment) }
                 } else {
                     CommentComposer(
-                        target: target, access: access, disabled: !live || ui.editingCommentID != nil,
+                        target: target, destination: session.postingAccount(for: target),
+                        access: access, disabled: !live || ui.editingCommentID != nil,
                         focusRequest: ui.commentRequest, asked: { ui.commentRequest > 0 },
                         uploadImage: uploadPasted,
                         onStart: { ui.writingComment = target },
@@ -3164,9 +3170,23 @@ private struct IssuePage: View, @MainActor Equatable {
 
 // MARK: - Pieces
 
+private struct PostLabel: View {
+    let action: LocalizedStringKey
+    let account: String?
+
+    var body: some View {
+        if let account {
+            (Text(action) + Text(verbatim: " · \(account)")).lineLimit(1).help(Text(verbatim: account))
+        } else {
+            Text(action)
+        }
+    }
+}
+
 /// Owns the comment draft, so each keystroke re-evaluates this small view and not the whole issue page.
 struct CommentComposer: View {
     let target: IssueTarget
+    var destination: String?
     let access: Account.CacheAccess
     let disabled: Bool
     let focusRequest: Int
@@ -3209,7 +3229,7 @@ struct CommentComposer: View {
                             sent += 1
                         }
                     }
-                    Button("Comment") { post() }
+                    Button(action: post) { PostLabel(action: "Comment", account: destination) }
                         .glassButton(prominent: true)
                         .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(empty || disabled || Drafts.shared.sending.contains(target))
@@ -3445,6 +3465,8 @@ extension IssueDetailView: @MainActor Equatable {
 /// Built from one issue's `Heading` as a whole: the key, its parent and its icon change together. Read off a store that had
 /// moved on, the new key showed beside the old issue's parent for as long as the new issue took to load.
 private struct Crumb: View {
+    @Environment(Session.self) private var session
+    @Environment(\.jira) private var jira
     let issue: Issue.Heading?
     /// Shown while there is no issue yet.
     let key: String
@@ -3489,13 +3511,16 @@ private struct Crumb: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Copy \(key)")
             .help("Click to copy \(key)")
-            // The tick hangs off the end so the key, and the toolbar around it, never shift.
-            .overlay(alignment: .trailing) {
-                if copied {
-                    Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.green)
-                        .offset(x: 18).transition(.opacity)
-                        .accessibilityLabel("Copied")
-                }
+            if let jira, session.accounts.count > 1 {
+                SiteBadge(name: jira.title, color: jira.color).frame(maxWidth: 140).fixedSize().padding(.leading, 4)
+            }
+        }
+        // The tick hangs off the end of the ticket, keeping the key and toolbar still.
+        .overlay(alignment: .trailing) {
+            if copied {
+                Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.green)
+                    .offset(x: 18).transition(.opacity)
+                    .accessibilityLabel("Copied")
             }
         }
         .font(.callout).foregroundStyle(.secondary)

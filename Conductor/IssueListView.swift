@@ -1330,8 +1330,8 @@ struct IssueListView: View {
 
     /// The account the chips describe; the first one stands in for unified lists (search assist, issue types).
     private var state: AccountState? {
-        filters.account.flatMap(session.state) ?? session.states.first { filters.includes($0.id) }
-            ?? session.states.first
+        if let id = filters.account { return session.state(id) }
+        return session.states.first { filters.includes($0.id) } ?? session.states.first
     }
     private var waitingForSearch: Bool { !filters.text.isEmpty && filters.text != debouncedText }
 
@@ -2455,7 +2455,7 @@ private struct IssueRows: View {
                 let row = d.row
                 let selected = selection.contains(row.target)
                 return ListRowView(
-                    d: d, site: of.account == nil && session.states.count > 1, sort: of.sort,
+                    d: d, site: session.accounts.count > 1, sort: of.sort,
                     selected: selected, emphasized: selected && active && !previewFocused && !sidebarFocused,
                     above: i > 0 && selection.contains(shown[i - 1].row.target),
                     below: i + 1 < shown.count && selection.contains(shown[i + 1].row.target),
@@ -2526,7 +2526,9 @@ private struct ListOverlay: View {
         let accounts = session.accounts.filter { filters.includes($0.id) }
         let errors = accounts.compactMap(failure)
         let rejected = accounts.first { failure($0)?.isRejectedSignIn == true }
-        if store.unbounded {
+        if let id = filters.account, let account = accounts.first, session.state(id) == nil {
+            AccountConnection(account: account)
+        } else if store.unbounded {
             ContentUnavailableView(
                 "Pick a filter", systemImage: "line.3.horizontal.decrease.circle",
                 description: Text(
@@ -2628,26 +2630,11 @@ private struct FollowsOtherWindows: ViewModifier {
     }
 }
 
-/// Read prominence here, like StatusPill, so the badge follows the focused selection.
-struct SiteBadge: View {
-    let name: String
-    let color: Color
-    @Environment(\.backgroundProminence) private var prominence
-
-    var body: some View {
-        let tint: Color = prominence == .increased ? .selectionText : color
-        Text(name).font(.caption2.weight(.semibold)).foregroundStyle(tint).fixedSize()
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(tint.opacity(prominence == .increased ? 0.28 : 0.16), in: .rect(cornerRadius: 4))
-            .inactiveDim()
-    }
-}
-
 /// A list row and what the list knows about it. A view of its own, compared as a value, so an update leaves the rows
 /// it did not change be.
 struct ListRowView: View, Equatable {
     let d: DisplayRow
-    /// The account tag shows: a list of several accounts.
+    /// Keep the account beside each key even in a filtered list with its sidebar hidden.
     let site: Bool
     let sort: ListFilters.Sort
     // The open issue stays in the accent colour while the window is active, as in Notes and Mail; behind another
@@ -2805,7 +2792,9 @@ struct IssueRow: View {
                 HStack(spacing: 8) {
                     // Key and status never wrap or truncate; the count is the first to give, down to "1/3".
                     Text(issue.key).font(.caption.monospaced()).foregroundStyle(dim).fixedSize()
-                    if let site { SiteBadge(name: site.name, color: site.color) }
+                    if let site {
+                        SiteBadge(name: site.name, color: site.color, tips: tips).frame(maxWidth: 120).fixedSize()
+                    }
                     StatusPill(status: issue.fields.status).fixedSize()
                     if pending { ProgressView().controlSize(.mini).fixedSize() }
                     if let p = issue.subtaskProgress {

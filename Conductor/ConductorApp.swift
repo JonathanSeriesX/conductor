@@ -328,7 +328,11 @@ struct RootView: View {
             if session.isRestoring {
                 ZStack {
                     Backdrop()
-                    ProgressView()
+                    if let id = filters.account, let account = session.accounts.first(where: { $0.id == id }) {
+                        AccountConnection(account: account)
+                    } else {
+                        ProgressView()
+                    }
                 }
             } else if !session.needsSignIn {
                 let factor = min(AppZoom.scale(zoom), splitScale)
@@ -374,6 +378,20 @@ struct RootView: View {
                         SettledMinimum {
                             DraftDetail(selection: $draftSelection).interfaceZoom(factor)
                         }
+                    } else if let sel = previewed, filters.account == sel.accountID,
+                        session.state(sel.accountID) == nil, session.keepsAccount(sel.accountID)
+                    {
+                        // The list already offers Retry for this account. Keep the saved selection visible beside it.
+                        ContentUnavailableView {
+                            Label {
+                                Text(verbatim: sel.key)
+                            } icon: {
+                                Image(systemName: "doc.text")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Backdrop())
+                        .interfaceZoom(factor)
+                        .focusedSceneValue(\.issueActions, nil)
                     } else if let sel = previewed {
                         // Nil-safe: SwiftUI reads the binding once more after Escape emptied the selection.
                         SettledMinimum {
@@ -550,7 +568,7 @@ struct RootView: View {
         .onChange(of: storedSelection) { if !previewedOnce { restoreSelection() } }
         .onChange(of: storedFilters) { _, new in
             if let data = new.data(using: .utf8), let f = try? JSONDecoder().decode(ListFilters.self, from: data),
-                f != filters, f.account.map({ session.state($0) != nil }) ?? true
+                f != filters, f.account.map(session.keepsAccount) ?? true
             {
                 filters = f
             }
@@ -642,9 +660,12 @@ struct RootView: View {
     private func restoreSelection() {
         guard let data = storedSelection.data(using: .utf8),
             let t = try? JSONDecoder().decode(IssueTarget.self, from: data), t != previewed,
-            session.state(t.accountID) != nil
+            filters.includes(t.accountID), session.keepsAccount(t.accountID)
         else { return }
-        DispatchQueue.main.async { if session.state(t.accountID) != nil { selection = [t] } }
+        let destination = filters
+        DispatchQueue.main.async {
+            if filters == destination, selection.isEmpty, session.keepsAccount(t.accountID) { selection = [t] }
+        }
     }
 
     private func remember(_ f: ListFilters) {
@@ -661,7 +682,7 @@ struct RootView: View {
         let kept = try? JSONDecoder().decode(ListFilters.self, from: Data(stored.utf8))
         let smart = UserDefaults.conductor.string(forKey: "defaultSource").flatMap(Smart.init) ?? .assigned
         return [kept, session.lastFilters].compactMap { $0 }
-            .first { $0.account.map { session.state($0) != nil } ?? true } ?? session.filters(for: smart)
+            .first { $0.account.map(session.keepsAccount) ?? true } ?? session.filters(for: smart)
     }
 
     private static func openingStore() -> IssueListStore {
@@ -680,11 +701,13 @@ struct RootView: View {
 
     /// Puts the window back on the list it showed, once the accounts are known.
     private func restoreOnce() {
-        guard !session.isRestoring, session.isSignedIn else { return }
+        guard !session.isRestoring, !session.needsSignIn else { return }
         if !restored {
+            let opening = Self.opening(session, stored: storedFilters)
+            guard session.isSignedIn || opening != nil else { return }
             restored = true
             session.launchPreview = nil
-            if let f = Self.opening(session, stored: storedFilters), f != filters { filters = f }
+            if let opening, opening != filters { filters = opening }
             remember(filters)
             if session.navigationRequest == nil { listStore.reopen(filters, accounts: session.states) }
             restoreSelection()
@@ -695,7 +718,7 @@ struct RootView: View {
             session.navigationRequest = nil
         }
         // An account that signed out takes its list with it.
-        if let id = filters.account, session.state(id) == nil, let f = session.filters(for: .assigned) { filters = f }
+        if let id = filters.account, !session.keepsAccount(id), let f = session.filters(for: .assigned) { filters = f }
     }
 }
 

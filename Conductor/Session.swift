@@ -250,9 +250,23 @@ final class AccountState: Identifiable {
     /// without sorting or traversing thousands of entries when another page arrives.
     @ObservationIgnored private var peekKeys: [String] = []
     @ObservationIgnored private var nextPeek = 0
+    // Let another account's Comment button notice a newly seen key without observing every change to a row.
+    private var keyRevision = 0
+
+    func knowsIssue(_ key: String) -> Bool {
+        _ = keyRevision
+        return peek[key] != nil || prefetched[key] != nil
+    }
+
+    func forgetRow(_ key: String) {
+        peek[key] = nil
+        prefetched[key] = nil
+        keyRevision += 1
+    }
 
     func rememberRow(_ issue: Issue) {
         guard peek.updateValue(issue, forKey: issue.key) == nil else { return }
+        keyRevision += 1
         if peekKeys.count < 10_000 {
             peekKeys.append(issue.key)
         } else {
@@ -534,8 +548,9 @@ final class AccountState: Identifiable {
     var host: String { account.site.host() ?? "" }
     /// The user's own name for the account, else the company from the email domain ("acme.com" → "Acme"),
     /// else the site's first label. Jira's own site title is just "Jira" on most sites.
-    var title: String {
-        if !customTitle.isEmpty { return customTitle }
+    var title: String { customTitle.isEmpty ? defaultTitle : customTitle }
+
+    fileprivate var defaultTitle: String {
         let publicMail: Set<String> = [
             "gmail", "icloud", "me", "outlook", "hotmail", "live", "yahoo", "proton", "protonmail", "fastmail", "hey",
         ]
@@ -1122,9 +1137,31 @@ final class Session {
 
     /// Forgets whose details are on disk in the same step as their deletion is queued: a download that lands before it
     /// loses its files and its mark, one that lands after keeps both.
-    func clearCache(_ folders: [URL] = DiskCache.folders) async {
-        for state in states { state.prefetched = [:] }
-        await DiskCache.clear(folders)
+    func clearCache(_ folders: [URL] = DiskCache.folders, for id: UUID? = nil) async {
+        for state in states where id == nil || id == state.id {
+            // A Server's default name comes from the profile we are about to discard.
+            defaults.set(state.defaultTitle, forKey: "lastAccountTitle.\(state.id)")
+            state.prefetched = [:]
+        }
+        await DiskCache.clear(folders, for: id, defaults: defaults)
+    }
+
+    /// A saved login can be waiting for its first response, with no disk copy to attach yet.
+    func keepsAccount(_ id: UUID) -> Bool { state(id) != nil || stored.contains { $0.id == id } }
+
+    func accountName(_ account: Account) -> String {
+        if let st = state(account.id) { return st.title }
+        if let name = defaults.string(forKey: "accountTitle.\(account.id)"), !name.isEmpty { return name }
+        if let name = defaults.string(forKey: "lastAccountTitle.\(account.id)") { return name }
+        return account.site.host() ?? account.label
+    }
+
+    /// Only a key seen on another account counts. A project with the same prefix is not enough.
+    func postingAccount(for target: IssueTarget) -> String? {
+        guard states.contains(where: { $0.id != target.accountID && $0.knowsIssue(target.key) }),
+            let current = state(target.accountID)
+        else { return nil }
+        return states.contains { $0 !== current && $0.title == current.title } ? current.account.label : current.title
     }
 
     func state(_ id: UUID) -> AccountState? { states.first { $0.id == id } }
@@ -1593,6 +1630,7 @@ final class Session {
     private func forgetPreferences(_ id: UUID) {
         clearRecentSearches(including: id)
         defaults.removeObject(forKey: "accountTitle.\(id)")
+        defaults.removeObject(forKey: "lastAccountTitle.\(id)")
         defaults.removeObject(forKey: "accountColor.\(id)")
         if customPresets.contains(where: { $0.filters.account == id || $0.filters.accounts?.contains(id) == true }) {
             customPresets = customPresets.compactMap { preset in
@@ -1676,6 +1714,7 @@ final class Session {
         for t in tasks { await t.value }
         var reloaded = false
         for account in accounts where unreachable[account.id] != nil && eligible(account) {
+            if automatic, unreachable[account.id]?.isRejectedSignIn == true { continue }
             await retry(account, automatic: automatic)
             if state(account.id) != nil { reloaded = true }
         }
@@ -1699,7 +1738,9 @@ final class Session {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
                 for st in states where st.account.oauth == nil || NSApp.isActive { st.refreshPeople() }
-                if Connectivity.shared.isOffline || states.contains(where: { $0.error != nil }) {
+                if Connectivity.shared.isOffline || states.contains(where: { $0.error != nil })
+                    || unreachable.values.contains(where: { !$0.isRejectedSignIn })
+                {
                     await reconnect(automatic: true)
                 }
             }
@@ -1752,8 +1793,8 @@ final class Session {
     /// With the entry already found: finding it builds every entry of every account.
     func title(for f: ListFilters, preset: Preset?) -> String {
         if let p = preset { return p.name }
-        if let key = f.project, let st = f.account.flatMap(state) {
-            return st.projects.first { $0.key == key }?.name ?? key
+        if let key = f.project, let id = f.account {
+            return state(id)?.projects.first { $0.key == key }?.name ?? key
         }
         return String(localized: "Issues")
     }

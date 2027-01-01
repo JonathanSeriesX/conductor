@@ -330,6 +330,9 @@ struct CreateIssueView: View {
                 )
                 .disabled(parentKey != nil)
 
+                if let state = m.state, session.accounts.count > 1 {
+                    SiteBadge(name: state.title, color: state.color)
+                }
                 Picker("Type", selection: $m.type) {
                     if m.type == nil { Text("Type").tag(IssueType?.none) }
                     ForEach(m.offeredTypes) { t in

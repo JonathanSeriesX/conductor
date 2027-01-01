@@ -705,7 +705,9 @@ struct BoardView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { quickFilterBar }
         .overlay {
-            if state == nil, !session.isSigningIn(target.accountID) {
+            if state == nil, let account = session.accounts.first(where: { $0.id == target.accountID }) {
+                AccountConnection(account: account)
+            } else if state == nil, !session.isSigningIn(target.accountID) {
                 // A restored window whose account signed out, or one from a dev launch with a fresh account id.
                 ContentUnavailableView {
                     Label("\(projectKey) isn't available", systemImage: "person.crop.circle.badge.xmark")
@@ -723,12 +725,17 @@ struct BoardView: View {
         }
         .navigationTitle(store.board?.name ?? projectKey)
         .navigationSubtitle(subtitle(laid))
-        .toolbar(removing: scale > 1 ? .title : nil)
+        .toolbar(removing: scale > 1 || session.accounts.count > 1 ? .title : nil)
         .zoomableToolbar(id: "board", scale: scale) { scale in
-            if scale > 1 {
+            if scale > 1 || session.accounts.count > 1 {
                 ToolbarItem(id: "boardTitle", placement: .navigation) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(store.board?.name ?? projectKey).font(.headline)
+                        HStack(spacing: 8) {
+                            Text(store.board?.name ?? projectKey).font(.headline)
+                            if let state, session.accounts.count > 1 {
+                                SiteBadge(name: state.title, color: state.color).layoutPriority(1)
+                            }
+                        }
                         Text(subtitle(laid)).font(.subheadline).foregroundStyle(.secondary)
                     }.lineLimit(1).frame(maxWidth: 250, alignment: .leading).toolbarZoom(scale).padding(
                         .leading, AppZoom.titleInset(scale))

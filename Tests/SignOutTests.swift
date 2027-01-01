@@ -100,6 +100,93 @@ import XCTest
         XCTAssertTrue(next.recentSearches(for: [b.id, c.id]).isEmpty)
     }
 
+    func testPostingNamesTheDestinationOnlyWhenAnotherAccountKnowsThatKey() throws {
+        let defaults = preferences()
+        let a = account()
+        let b = account("second")
+        let session = Session(accounts: [a, b], defaults: defaults)
+        let personal = AccountState(account: a, defaults: defaults)
+        let work = AccountState(account: b, defaults: defaults)
+        session.attach(personal)
+        session.attach(work)
+        personal.rename("Personal")
+        work.rename("Work")
+        let target = IssueTarget(accountID: a.id, key: "QA-42")
+        let row = try JSONDecoder().decode(Issue.self, from: Data(issueJSON("QA-42").utf8))
+        personal.rememberRow(row)
+        work.rememberRow(try JSONDecoder().decode(Issue.self, from: Data(issueJSON("QA-43").utf8)))
+        XCTAssertNil(session.postingAccount(for: target))
+        work.rememberRow(row)
+        XCTAssertEqual(session.postingAccount(for: target), "Personal")
+        XCTAssertEqual(session.postingAccount(for: IssueTarget(accountID: b.id, key: "QA-42")), "Work")
+        work.forgetRow("QA-42")
+        XCTAssertNil(session.postingAccount(for: target))
+        work.prefetched["QA-42"] = .now
+        XCTAssertEqual(session.postingAccount(for: target), "Personal")
+    }
+
+    func testClearingOneAccountsCacheKeepsTheOtherAccountsCopiesAndSearchHistory() async throws {
+        let defaults = preferences()
+        let personal = account()
+        let work = account("second", site: personal.site)
+        let session = Session(accounts: [personal, work], defaults: defaults)
+        let personalState = AccountState(account: personal, defaults: defaults)
+        let workState = AccountState(account: work, defaults: defaults)
+        session.attach(personalState)
+        session.attach(workState)
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let folders = ["cache", "images", "attachments"].map { root.appending(path: $0) }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let stamp = Date(timeIntervalSince1970: 100)
+        let personalKey = Spotlight.wholeKey(personal.id.uuidString)
+        let workKey = Spotlight.wholeKey(work.id.uuidString)
+        defaults.set(stamp, forKey: personalKey)
+        defaults.set(stamp, forKey: workKey)
+        personalState.prefetched = ["QA-1": stamp]
+        workState.prefetched = ["QA-1": stamp]
+        session.recordSearch("personal", for: [personal.id])
+        session.recordSearch("work", for: [work.id])
+        session.recordSearch("combined", for: [personal.id, work.id])
+
+        let personalBytes = Data(repeating: 1, count: 13)
+        let workBytes = Data(repeating: 2, count: 29)
+        func fixtureFiles(for account: Account, data: Data) throws -> [URL] {
+            try folders.map { folder in
+                let directory = DiskCache.folder(account, in: folder)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let file = directory.appending(path: "fixture")
+                try data.write(to: file)
+                return file
+            }
+        }
+        let personalFiles = try fixtureFiles(for: personal, data: personalBytes)
+        let workFiles = try fixtureFiles(for: work, data: workBytes)
+        let personalSize = await DiskCache.size(in: folders, for: personal.id)
+        let workSize = await DiskCache.size(in: folders, for: work.id)
+        XCTAssertEqual(personalSize, Int64(folders.count * personalBytes.count))
+        XCTAssertEqual(workSize, Int64(folders.count * workBytes.count))
+
+        await session.clearCache(folders, for: personal.id)
+
+        XCTAssertTrue(personalFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertEqual(
+            try workFiles.map { try Data(contentsOf: $0) }, Array(repeating: workBytes, count: folders.count))
+        let remainingPersonalSize = await DiskCache.size(in: folders, for: personal.id)
+        let remainingWorkSize = await DiskCache.size(in: folders, for: work.id)
+        XCTAssertEqual(remainingPersonalSize, 0)
+        XCTAssertEqual(remainingWorkSize, workSize)
+        XCTAssertTrue(personalState.prefetched.isEmpty)
+        XCTAssertEqual(workState.prefetched, ["QA-1": stamp])
+        let cold = Session(accounts: [personal, work], defaults: defaults)
+        XCTAssertEqual(cold.accountName(personal), personalState.title)
+        XCTAssertNil(defaults.object(forKey: personalKey))
+        XCTAssertEqual(defaults.object(forKey: workKey) as? Date, stamp)
+        XCTAssertEqual(session.recentSearches(for: [personal.id]), ["personal"])
+        XCTAssertEqual(session.recentSearches(for: [work.id]), ["work"])
+        XCTAssertEqual(session.recentSearches(for: [personal.id, work.id]), ["combined"])
+    }
+
     func testSignOutForgetsOnlySearchesThatIncludedTheRemovedAccount() {
         let defaults = preferences()
         let a = account()

@@ -291,7 +291,30 @@ private struct NotificationSettings: View {
 
 private struct AdvancedSettings: View {
     @Environment(Session.self) private var session
-    @State private var cacheSize: Int64 = 0
+    @State private var selected: UUID?
+    @State private var cacheSize: Int64?
+    @State private var searches = true
+    @State private var cache = false
+    @State private var confirming = false
+    @State private var clearing = false
+
+    private func name(_ account: Account) -> String {
+        let title = session.accountName(account)
+        return session.accounts.contains { $0.id != account.id && session.accountName($0) == title }
+            ? account.label : title
+    }
+
+    private var scope: String {
+        session.accounts.first { $0.id == selected }.map(name) ?? String(localized: "All Accounts")
+    }
+
+    private var offline: Bool {
+        session.accounts.contains { account in
+            guard selected == nil || selected == account.id else { return false }
+            guard let state = session.state(account.id) else { return true }
+            return state.error != nil || Connectivity.shared.offlineHosts.contains(state.host)
+        }
+    }
 
     var body: some View {
         Form {
@@ -299,35 +322,77 @@ private struct AdvancedSettings: View {
                 Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                     .foregroundStyle(.secondary)
             }
-            Section("Search") {
+            Section("Local Data") {
                 if session.accounts.count > 1 {
-                    Menu("Clear Recent Searches") {
+                    Picker("Account", selection: $selected) {
                         ForEach(session.accounts) { account in
-                            Button(account.label) { session.clearRecentSearches(including: account.id) }
+                            Text(verbatim: name(account)).tag(Optional(account.id))
                         }
                         Divider()
-                        Button("All Accounts") { session.clearRecentSearches() }
+                        Text("All Accounts").tag(UUID?.none)
                     }
-                    .fixedSize()
-                } else {
-                    Button("Clear Recent Searches") { session.clearRecentSearches() }
                 }
-                HStack {
-                    Button("Clear Cache and Spotlight Index") {
-                        Task {
-                            await session.clearCache()
-                            cacheSize = await DiskCache.size()
+                VStack(alignment: .leading, spacing: 9) {
+                    Toggle("Recent searches", isOn: $searches)
+                    HStack {
+                        Toggle("Cached issues and Spotlight results", isOn: $cache)
+                        Spacer()
+                        if let cacheSize {
+                            Text(ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
+                                .foregroundStyle(.secondary).fixedSize()
                         }
                     }
-                    Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file)).foregroundStyle(
-                        .secondary)
                 }
-                .task { cacheSize = await DiskCache.size() }
-                Text("Issues you open or list are indexed for Spotlight and kept on disk so the app opens instantly.")
-                    .font(.caption).foregroundStyle(.secondary)
+                .toggleStyle(.checkbox)
+                .padding(.vertical, 3)
+                HStack {
+                    Spacer()
+                    if clearing { ProgressView().controlSize(.small) }
+                    Button("Clear Selected…") { confirming = true }
+                        .disabled(!searches && !cache || session.accounts.isEmpty)
+                        .alert("Clear local data for \(scope)?", isPresented: $confirming) {
+                            Button("Cancel", role: .cancel) {}
+                            Button("Clear", role: .destructive) { clear() }
+                        } message: {
+                            Text(confirmation)
+                        }
+                }
             }
+            .disabled(clearing)
         }
         .formStyle(.grouped)
+        .onChange(of: session.accounts.map(\.id), initial: true) { _, ids in
+            // Never silently widen a selection to All Accounts after a sign-out.
+            confirming = false
+            if selected.map(ids.contains) != true { selected = ids.first }
+        }
+        .task(id: selected) {
+            cacheSize = nil
+            let bytes = await DiskCache.size(for: selected)
+            if !Task.isCancelled { cacheSize = bytes }
+        }
+    }
+
+    private var confirmation: String {
+        var lines: [String] = []
+        if searches { lines.append(String(localized: "Recent searches")) }
+        if cache { lines.append(String(localized: "Cached issues and Spotlight results")) }
+        if cache && offline {
+            lines.append(String(localized: "Offline accounts can’t reload issues until they reconnect."))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func clear() {
+        let id = selected
+        if searches { session.clearRecentSearches(including: id) }
+        guard cache else { return }
+        clearing = true
+        Task {
+            await session.clearCache(for: id)
+            let bytes = await DiskCache.size(for: id)
+            if id == selected { cacheSize = bytes }
+            clearing = false
+        }
     }
 }

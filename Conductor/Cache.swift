@@ -197,18 +197,17 @@ enum DiskCache {
 
     /// Call `Session.clearCache`, which also forgets what these files were. On the main actor, so that the deletion is
     /// queued before anything else there can save.
-    @MainActor static func clear(_ folders: [URL]) async {
-        // Drain earlier saves first.
+    @MainActor static func clear(_ folders: [URL], for id: UUID?, defaults: UserDefaults) async {
+        let paths = scoped(folders, for: id)
+        // Order both deletions before a later refresh can write new copies.
+        let deletion = Spotlight.clear(for: id, defaults: defaults)
         await withCheckedContinuation { done in
             queue.async {
-                for folder in folders { try? FileManager.default.removeItem(at: folder) }
+                for folder in paths { try? FileManager.default.removeItem(at: folder) }
                 done.resume()
             }
         }
-        for key in UserDefaults.conductor.dictionaryRepresentation().keys where key.hasPrefix(Spotlight.wholeKey("")) {
-            UserDefaults.conductor.removeObject(forKey: key)
-        }
-        await Spotlight.clear()
+        await deletion?.value
     }
 
     // MARK: Images
@@ -217,6 +216,11 @@ enum DiskCache {
     private static let previewRoot = FileManager.default.temporaryDirectory.appending(
         path: "attachments", directoryHint: .isDirectory)
     static let folders = [root, imageRoot, previewRoot]
+
+    private static func scoped(_ folders: [URL], for id: UUID?) -> [URL] {
+        guard let id else { return folders }
+        return folders.map { $0.appending(path: id.uuidString, directoryHint: .isDirectory) }
+    }
 
     /// Old URL hashes and numeric attachment folders have no owner. Keep the offline copies of signed-in users.
     static func removeLegacyMedia(keeping accounts: Set<UUID>, images: URL = imageRoot, previews: URL = previewRoot) {
@@ -283,10 +287,10 @@ enum DiskCache {
     }
 
     /// Bytes on disk for issues, lists and images together.
-    static func size() async -> Int64 {
+    static func size(in folders: [URL] = DiskCache.folders, for id: UUID? = nil) async -> Int64 {
         await Task.detached(priority: .utility) { () -> Int64 in
             var total: Int64 = 0
-            for dir in folders {
+            for dir in scoped(folders, for: id) {
                 guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
                     continue
                 }
@@ -337,9 +341,17 @@ enum DiskCache {
         }
     }
 
-    static func clear() async {
-        submit { try await CSSearchableIndex.default().deleteAllSearchableItems() }
-        await pending?.value
+    static func clear(for id: UUID?, defaults: UserDefaults) -> Task<Void, Never>? {
+        if let domain = id?.uuidString {
+            defaults.removeObject(forKey: wholeKey(domain))
+            submit { try await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [domain]) }
+        } else {
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(wholeKey("")) {
+                defaults.removeObject(forKey: key)
+            }
+            submit { try await CSSearchableIndex.default().deleteAllSearchableItems() }
+        }
+        return pending
     }
 
     nonisolated static func identifier(_ key: String, account: Account) -> String {

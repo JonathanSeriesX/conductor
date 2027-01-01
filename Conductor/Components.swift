@@ -385,6 +385,85 @@ extension StatusCategory {
     }
 }
 
+/// A saved account without a cache can still be connecting after the first window opened.
+struct AccountConnection: View {
+    let account: Account
+    @Environment(Session.self) private var session
+    @State private var updatingToken = false
+    @State private var retrying = false
+
+    var body: some View {
+        let name = session.accountName(account)
+        if let error = session.unreachable[account.id], !retrying {
+            ContentUnavailableView {
+                if error.isRejectedSignIn {
+                    Label("Sign-in was rejected", systemImage: "person.crop.circle.badge.exclamationmark")
+                } else {
+                    Label("Couldn’t reach \(name)", systemImage: "wifi.exclamationmark")
+                }
+            } description: {
+                if error.isRejectedSignIn { Text(verbatim: name) } else { Text("Conductor will retry automatically.") }
+            } actions: {
+                VStack {
+                    if error.isRejectedSignIn {
+                        Button(account.updateTokenTitle) { updatingToken = true }
+                    }
+                    Button("Retry") {
+                        retrying = true
+                        Task {
+                            await session.retry(account)
+                            retrying = false
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $updatingToken) { LoginView(isSheet: true, updating: account) }
+        } else {
+            ProgressView("Connecting to \(name)…")
+        }
+    }
+}
+
+private struct Ticket: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path(roundedRect: rect, cornerRadius: 4, style: .continuous)
+        for x in [rect.minX, rect.maxX] {
+            path = path.subtracting(Path(ellipseIn: CGRect(x: x - 2.5, y: rect.midY - 2.5, width: 5, height: 5)))
+        }
+        return path
+    }
+}
+
+/// Tickets name accounts. The capsule next to one in a list is the issue status.
+struct SiteBadge: View {
+    let name: String
+    let color: Color
+    var tips = true
+    @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let selected = prominence == .increased
+        let ink =
+            selected
+            ? Color.selectionText : color.mix(with: .primary, by: scheme == .light ? 0.35 : 0.38, in: .perceptual)
+        Text(verbatim: name)
+            .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ink).lineLimit(1)
+            .padding(.leading, 15).padding(.trailing, 9).padding(.vertical, 3)
+            .overlay(alignment: .leading) {
+                Path { path in
+                    path.move(to: .zero)
+                    path.addLine(to: CGPoint(x: 0, y: 12))
+                }
+                .stroke(ink.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [2, 1.5]))
+                .frame(width: 1, height: 12).padding(.leading, 9)
+            }
+            .background((selected ? ink : color).opacity(selected ? 0.28 : 0.15), in: Ticket())
+            .inactiveDim()
+            .help(Text(verbatim: name), tips: tips)
+    }
+}
+
 struct StatusPill: View {
     let status: Status
     /// `.increased` inside a selected list row, where the system selection colour is the background.

@@ -221,6 +221,39 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertTrue(session.needsSignIn)
     }
 
+    func testSavedListKeepsItsAccountWhileAnotherAccountIsReady() async throws {
+        let work = account("slow-list")
+        let personal = account("ready-list")
+        let route = AccountLifecycleStub.Route(work, "myself")
+        AccountLifecycleStub.hold(route)
+        defer { AccountLifecycleStub.release(route) }
+        let session = Session(accounts: [work, personal])
+        let previous = ListFilters(account: work.id, project: "QA", text: "release notes")
+        let other = ListFilters(account: personal.id, project: "QA")
+        session.lastFilters = other
+        let savedWindow = String(decoding: try JSONEncoder().encode(previous), as: UTF8.self)
+
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) && session.state(personal.id) != nil }
+        XCTAssertNil(session.state(work.id))
+        XCTAssertEqual(RootView.opening(session, stored: savedWindow), previous)
+
+        AccountLifecycleStub.fail(route)
+        await restore.value
+        XCTAssertNotNil(session.unreachable[work.id])
+        XCTAssertEqual(RootView.opening(session, stored: savedWindow), previous)
+        session.lastFilters = previous
+        XCTAssertEqual(RootView.opening(session), previous)
+
+        await session.reconnect(automatic: true)
+        XCTAssertNotNil(session.state(work.id))
+        XCTAssertEqual(RootView.opening(session, stored: savedWindow), previous)
+
+        session.lastFilters = other
+        XCTAssertTrue(session.remove(work) { $0 == [personal] })
+        XCTAssertEqual(RootView.opening(session, stored: savedWindow), other)
+    }
+
     func testRestoreShowsReadySiteWhileOtherAccountWaitsAndKeepsSavedOrder() async {
         let slow = account("slow")
         let rejected = account("invalid")
@@ -882,25 +915,26 @@ private final class AccountLifecycleStub: StubProtocol {
         Drafts.shared.update(target) { $0.comment = "Keep this" }
         defer { Drafts.shared.update(target) { $0 = IssueDraft() } }
         let windows = [
-            (SpokenWindow(IssueWindow(target: .constant(target)).environment(session)), "Close"),
-            (
-                SpokenWindow(
-                    BoardView(target: BoardTarget(accountID: late.id, projectKey: "LATE")).environment(session)),
-                "Close"
-            ),
-            (
-                SpokenWindow(
-                    DraftDetail(selection: .constant(.message(target, root: nil))).environment(session)
-                        .frame(width: 610, height: 700)), "Retry"
-            ),
+            SpokenWindow(IssueWindow(target: .constant(target)).environment(session)),
+            SpokenWindow(BoardView(target: BoardTarget(accountID: late.id, projectKey: "LATE")).environment(session)),
+            SpokenWindow(HistoryView(target: target).environment(session)),
+            SpokenWindow(
+                DraftDetail(selection: .constant(.message(target, root: nil))).environment(session)
+                    .frame(width: 610, height: 700)),
         ]
-        defer { for (window, _) in windows { window.close() } }
+        defer { for window in windows { window.close() } }
         try? await Task.sleep(for: .milliseconds(300))
-        for (window, button) in windows { XCTAssertNil(window.element(button)) }
-        // Once its check has failed they say so, as before.
+        for window in windows {
+            XCTAssertNil(window.element("Close"))
+            XCTAssertNil(window.element("Retry"))
+        }
+        // A failed check is recoverable. Only a removed account should show the sign-out message.
         AccountLifecycleStub.fail(route)
         await restore.value
-        for (window, button) in windows { await waitFor(button) { window.element(button) != nil } }
+        for window in windows {
+            await waitFor("Retry") { window.element("Retry") != nil }
+            XCTAssertNil(window.element("Close"))
+        }
     }
 
     /// CON-523: a History window restored with no cache asked for its issue's changes before the account was in, and

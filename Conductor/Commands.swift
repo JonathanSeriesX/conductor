@@ -412,6 +412,10 @@ struct IssueWindow: View {
                 )
                 .equatable()
                 .environment(\.jira, st)
+            } else if let account = session.accounts.first(where: { $0.id == target.accountID }) {
+                AccountConnection(account: account)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Backdrop())
             } else if session.isSigningIn(target.accountID) {
                 ZStack {
                     Backdrop()
