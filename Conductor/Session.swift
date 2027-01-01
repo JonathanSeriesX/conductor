@@ -276,6 +276,8 @@ final class AccountState: Identifiable {
     /// Edit screens per workflow key: what an issue of that project, type and status lets you change.
     @ObservationIgnored var editMetaByWorkflow: [String: EditMeta] = [:]
     @ObservationIgnored private var warming: Set<String> = []
+    /// Workflows read since the last save, for the warm pass and the lists alike.
+    @ObservationIgnored private var unsavedWorkflows = 0
 
     nonisolated static func workflowKey(_ i: Issue) -> String {
         "\(i.fields.project?.key ?? "")|\(i.fields.issuetype.id)|\(i.fields.status.id)"
@@ -291,14 +293,14 @@ final class AccountState: Identifiable {
         guard !todo.isEmpty else { return }
         let version = credentialVersion
         Task { @MainActor in
-            var warmed = false
-            for i in todo { if await warmWorkflow(of: i, version: version) { warmed = true } }
-            if warmed { saveWorkflows() }
+            for i in todo { _ = await warmWorkflow(of: i, version: version) }
+            if unsavedWorkflows > 0 { saveWorkflows() }
         }
     }
 
     /// Transitions and the edit screen of one issue, kept for every issue sharing its workflow. False once the sign-in
-    /// it was asked for is over. The caller saves after its last one: the two files run to a megabyte.
+    /// it was asked for is over. Saved ten at a time, as the two files run to a megabyte; the caller saves the rest after
+    /// its last one.
     private func warmWorkflow(of i: Issue, version: Int) async -> Bool {
         let k = Self.workflowKey(i)
         defer { warming.remove(k) }
@@ -309,10 +311,13 @@ final class AccountState: Identifiable {
         let meta = try? await client.editMeta(i.key)
         guard isCurrent(version) else { return false }
         if let meta { editMetaByWorkflow[k] = meta }
+        unsavedWorkflows += 1
+        if unsavedWorkflows == 10 { saveWorkflows() }
         return true
     }
 
     private func saveWorkflows() {
+        unsavedWorkflows = 0
         DiskCache.saveAsync(transitionsByWorkflow, account: account, name: "workflows-transitions")
         DiskCache.saveAsync(editMetaByWorkflow, account: account, name: "workflows-editmeta")
     }
@@ -424,13 +429,11 @@ final class AccountState: Identifiable {
             byWorkflow[Self.workflowKey(i)] = i
         }
         warmLabel = String(localized: "Reading workflows…")
-        var warmed = false
         for (n, i) in byWorkflow.values.enumerated() {
             guard await warmWorkflow(of: i, version: version) else { break }
-            warmed = true
             warmProgress = 0.7 + 0.15 * Double(n + 1) / Double(byWorkflow.count)
         }
-        if warmed { saveWorkflows() }
+        if unsavedWorkflows > 0 { saveWorkflows() }
         guard isCurrent(version) else { return }
 
         // Children of epics, one page for them all rather than one query per epic. Saved only when that page is the whole

@@ -295,6 +295,21 @@ struct WatchersView<Toggle: View>: View {
     return link.key
 }
 
+/// The text of an issue picker's search field: a pasted link turns into its key, and `clear` drops what the query
+/// before found.
+@MainActor private func pickerText(
+    _ query: Binding<String>, on state: AccountState?, clear: @escaping @MainActor () -> Void
+) -> Binding<String> {
+    Binding(
+        get: { query.wrappedValue },
+        set: { text in
+            let next = pastedKey(text, on: state) ?? text
+            guard next != query.wrappedValue else { return }
+            query.wrappedValue = next
+            clear()
+        })
+}
+
 /// Sets or clears the parent: a key typed or picked from the search.
 struct ParentPicker: View {
     /// The issue being re-parented, left out of the results; nil while creating one.
@@ -311,16 +326,7 @@ struct ParentPicker: View {
     @State private var results: [IssuePickerResult.Item] = []
     @FocusState private var focused: Bool
 
-    private var searchText: Binding<String> {
-        Binding(
-            get: { query },
-            set: { text in
-                let next = pastedKey(text, on: jira) ?? text
-                guard next != query else { return }
-                query = next
-                results = []
-            })
-    }
+    private var searchText: Binding<String> { pickerText($query, on: jira) { results = [] } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -385,17 +391,7 @@ struct LinkIssueView: View {
     @State private var picked: IssuePickerResult.Item?
     @FocusState private var linkFocused: Bool
 
-    private var searchText: Binding<String> {
-        Binding(
-            get: { query },
-            set: { text in
-                let next = pastedKey(text, on: jira) ?? text
-                guard next != query else { return }
-                query = next
-                results = []
-                picked = nil
-            })
-    }
+    private var searchText: Binding<String> { pickerText($query, on: jira) { (results, picked) = ([], nil) } }
 
     /// Every link type offers both directions, worded from this issue's side; once when both wordings are identical.
     var relations: [(id: String, label: String, type: LinkType, outward: Bool)] {

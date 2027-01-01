@@ -381,11 +381,6 @@ final class IssueListStore {
         edit(c.targets) { c.change?(&$0) }
     }
 
-    /// Changes the rows' copies of `targets` at once, ahead of Jira's answer.
-    func patch(_ targets: [IssueTarget], _ change: (inout Issue) -> Void) {
-        edit(Set(targets), change)
-    }
-
     /// On a single edit, check the key first. Building and hashing each target took milliseconds
     /// on a long list, once for its rows and again for the pages behind them.
     private func edit(_ targets: Set<IssueTarget>, _ change: (inout Issue) -> Void) {
@@ -2130,10 +2125,7 @@ struct IssueListView: View {
 
     /// The five newest issues in memory whose key starts with `needle` or whose summary holds it, a key once. Kept
     /// as it goes, with no copy of every issue and no sort of every match: it runs on each keystroke.
-    static func newestKnown(matching needle: String, in states: [AccountState]) -> [Issue] {
-        newestKnown(matching: needle, in: states.map(\.peek))
-    }
-
+    ///
     /// Over each account's issues by key, off the main thread: they are every issue any list, search or warm pass
     /// has brought, and a scan of tens of thousands of summaries held each keystroke.
     nonisolated static func newestKnown(matching needle: String, in peeks: [[String: Issue]]) -> [Issue] {

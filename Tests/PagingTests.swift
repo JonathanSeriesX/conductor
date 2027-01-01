@@ -423,7 +423,10 @@ final class EpicStub: StubProtocol {
         var childrenNamed: [[String]] = []
         /// How many issues each request for details named.
         var batches: [Int] = []
-        /// The last page of the epics waits here for the test.
+        /// How many issues to find instead of the epics, each of a project and so a workflow of its own.
+        var projects = 0
+        var transitionReads = 0
+        /// The last page of the epics, or the eleventh workflow, waits here for the test.
         var holds = false
         var reply: Unchecked<() -> Void>?
     }
@@ -468,6 +471,15 @@ final class EpicStub: StubProtocol {
                 j.details += keys.sorted()
                 j.batches.append(jql.split(separator: ",").count)
                 return (200, #"{"issues":[\#(keys.map(epic).joined(separator: ","))],"isLast":true}"#, false)
+            case "jql" where j.projects > 0:
+                let all = (1...j.projects).map {
+                    issueJSON("P\($0)-1", id: "\($0)", more: #","project":{"id":"\#($0)","key":"P\#($0)","name":"P"}"#)
+                }
+                return (200, page(all, size: 50), false)
+            case "transitions":
+                j.transitionReads += 1
+                return (200, #"{"transitions":[]}"#, j.holds && j.transitionReads == 11)
+            case "editmeta": return (200, #"{"fields":{}}"#, false)
             case "jql":
                 return (200, page((1...4).map { epic("E-\($0)") }, size: 1), j.holds && start == 3)
             case let key where key.hasPrefix("E-"): return (200, epic(key), false)
@@ -571,6 +583,27 @@ final class WarmPassTests: XCTestCase {
             let saved = await children(key)
             XCTAssertEqual(saved, (0..<count).map { "C\(key.suffix(1))-\($0)" }, key)
         }
+    }
+
+    /// CON-502: a quit during the pass lost every workflow read so far. They are saved ten at a time.
+    @MainActor func testTheWarmPassSavesWorkflowsTenAtATime() async {
+        EpicStub.jira.withLock { ($0.projects, $0.holds) = (12, true) }
+        let state = AccountState(account: account)
+        func saved() async -> [Int?] {
+            await DiskCache.drained()
+            let transitions = DiskCache.load(
+                [String: [Conductor.Transition]].self, account: account, name: "workflows-transitions")
+            let screens = DiskCache.load([String: EditMeta].self, account: account, name: "workflows-editmeta")
+            return [transitions?.count, screens?.count]
+        }
+        let pass = Task { await state.warm() }
+        await waitFor { EpicStub.jira.withLock { $0.reply != nil } }
+        let midway = await saved()
+        XCTAssertEqual(midway, [10, 10])
+        EpicStub.jira.withLock { $0.reply }?.value()
+        await pass.value
+        let whole = await saved()
+        XCTAssertEqual(whole, [12, 12])
     }
 
     /// CON-492: the disk's link types were never read from Jira again. One request a session brings them up to date.

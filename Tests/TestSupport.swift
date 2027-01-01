@@ -34,6 +34,20 @@ func issueJSON(_ key: String = "QA-1", id: String = "1", summary: String = "s", 
     #"{"id":"\#(id)","key":"\#(key)","fields":{"summary":"\#(summary)","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task"}\#(more)}}"#
 }
 
+extension IssueListStore {
+    /// Changes the rows' copies of `targets`, as a change announced from elsewhere does.
+    func patch(_ targets: [IssueTarget], _ change: @escaping (inout Issue) -> Void) {
+        apply(.init(targets: Set(targets), change: change))
+    }
+}
+
+extension IssueListView {
+    /// The search suggestions over whole accounts.
+    static func newestKnown(matching needle: String, in states: [AccountState]) -> [Issue] {
+        newestKnown(matching: needle, in: states.map(\.peek))
+    }
+}
+
 /// Stops a live test before its first write unless every issue is in project QA, the only one tests may change.
 func requireQA(_ keys: [String]) throws {
     struct NotInQA: Error { let key: String }

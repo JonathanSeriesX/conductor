@@ -694,11 +694,13 @@ final class LiveReadTests: XCTestCase {
             page.worklogs.reduce(0) { $0 + $1.timeSpentSeconds }, issue.fields.timetracking?.timeSpentSeconds)
     }
 
-    /// Every person on the site, page after page: each once, active, by name, me among them.
+    /// Every person on the site, page after page: each once, active, by name, me among them. It names no issue, so it
+    /// asks for TEST_RUNNER_CONDUCTOR_LIVE_READ=1: the other three alone are also how a Debug app signs in.
     func testEveryoneListsTheSitesPeopleWhole() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let site = env["CONDUCTOR_SITE"].flatMap(Account.normalizeSite),
-            let email = env["CONDUCTOR_EMAIL"], let token = env["CONDUCTOR_TOKEN"]
+            let email = env["CONDUCTOR_EMAIL"], let token = env["CONDUCTOR_TOKEN"],
+            env["CONDUCTOR_LIVE_READ"] == "1"
         else { throw XCTSkip("No live credentials in the environment") }
         let c = JiraClient(account: Account(site: site, email: email, token: token))
         let me = try await c.myself()
