@@ -487,6 +487,18 @@ final class DecodingTests: XCTestCase {
         XCTAssertTrue(c.isOffline)
     }
 
+    /// The sidebar's mark says why in the system's words; a bare error code reads "NSURLErrorDomain error -1004" (CON-514).
+    @MainActor func testASiteThatDoesNotAnswerKeepsTheReasonInWords() async throws {
+        let c = Connectivity()
+        do {
+            _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:1")!)  // nothing listens there
+        } catch { c.report(error, host: "a") }
+        let reason = try XCTUnwrap(c.failures["a"]).localizedDescription
+        XCTAssertFalse(reason.contains("NSURLErrorDomain"), reason)
+        c.reportSuccess(host: "a")
+        XCTAssertNil(c.failures["a"])
+    }
+
     func testAccountIDIsStableAcrossLaunches() {
         let site = URL(string: "https://x.atlassian.net")!
         XCTAssertEqual(

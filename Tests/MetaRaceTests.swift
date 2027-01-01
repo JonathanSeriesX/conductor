@@ -424,6 +424,45 @@ final class MetaRaceTests: XCTestCase {
         XCTAssertEqual(RootView.opening(session), launch)
     }
 
+    /// AppKit gives every toolbar of one id the same items: a board without sprints, or with no other board to pick, took
+    /// the pickers out of the other boards' windows as soon as its own toolbar changed, and a second board with them
+    /// crashed on the doubled items (CON-514).
+    @MainActor func testABoardKeepsItsPickersBesideABoardWithoutThem() async throws {
+        let session = Session(accounts: [])
+        func window(_ host: String) throws -> NSWindow {
+            let state = AccountState(
+                account: Account(site: try XCTUnwrap(URL(string: "https://\(host)")), email: "e", token: "t"))
+            session.attach(state)
+            let host = NSHostingController(
+                rootView: BoardView(target: BoardTarget(accountID: state.id, projectKey: "R")).environment(session))
+            host.sceneBridgingOptions = .all
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.orderFrontRegardless()
+            return window
+        }
+        func pickers(_ w: NSWindow) -> [String] {
+            (w.toolbar?.visibleItems ?? []).map(\.itemIdentifier.rawValue).filter { $0.hasSuffix("Picker") }
+        }
+        let bare = try window("offline.invalid")
+        defer { bare.close() }
+        await waitFor("no toolbar") { bare.toolbar?.items.isEmpty == false }
+        let scrum = try window("race.invalid")
+        defer { scrum.close() }
+        await waitFor("no pickers") { pickers(scrum) == ["boardPicker", "sprintPicker"] }
+        defer { UserDefaults.conductor.removeObject(forKey: "boardSwimlanes") }
+        for lanes in Swimlanes.allCases.reversed() {
+            UserDefaults.conductor.set(lanes.rawValue, forKey: "boardSwimlanes")
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(pickers(scrum), ["boardPicker", "sprintPicker"], lanes.rawValue)
+            XCTAssertEqual(pickers(bare), [], lanes.rawValue)
+        }
+        let second = try window("race.atlassian.net")
+        defer { second.close() }
+        await waitFor("no pickers") { pickers(second) == ["boardPicker", "sprintPicker"] }
+        XCTAssertEqual(pickers(scrum), ["boardPicker", "sprintPicker"])
+    }
+
     /// Picks board `first`, then `second` while the first's configuration is still out, as the toolbar menu does.
     @MainActor private func pick(_ first: Int, then second: Int) async -> (
         BoardStore, Task<Void, Never>, Task<Void, Never>

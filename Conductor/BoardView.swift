@@ -734,49 +734,51 @@ struct BoardView: View {
                         .leading, AppZoom.titleInset(scale))
                 }.glassTitle()
             }
+            // Hidden, never left out: AppKit gives every toolbar of one id the same items. A board without sprints took the
+            // sprint picker from the other boards' windows, and a second board with sprints crashed on the doubled item
+            // (CON-514).
             ToolbarItem(id: "boardPicker") {
                 // Setters, not onChange: only a user's pick reloads, not the store's own assignments.
                 // Menus pull down under the button; a pop-up picker centres its chosen row on the pointer and
                 // can run off the top of the screen. With one board there is nothing to pick: the title names it.
-                if store.boards.count > 1 {
-                    Menu {
-                        ForEach(store.boards) { b in
-                            Toggle(
-                                b.name,
-                                isOn: Binding(
-                                    get: { store.board == b },
-                                    set: { on in
-                                        guard on else { return }
-                                        store.board = b
-                                        if let c = state?.client { Task { await store.loadBoard(c) } }
-                                    }))
-                        }
-                    } label: {
-                        Text(store.board?.name ?? String(localized: "Board")).lineLimit(1)
+                Menu {
+                    // No entries while it is hidden, or macOS 15 lists it behind the toolbar's ».
+                    ForEach(store.boards.count > 1 ? store.boards : []) { b in
+                        Toggle(
+                            b.name,
+                            isOn: Binding(
+                                get: { store.board == b },
+                                set: { on in
+                                    guard on else { return }
+                                    store.board = b
+                                    if let c = state?.client { Task { await store.loadBoard(c) } }
+                                }))
                     }
-                    .frame(maxWidth: 220).fixedSize().toolbarZoom(scale)  // its own width, up to 220; the toolbar would squeeze it to "…"
+                } label: {
+                    Text(store.board?.name ?? String(localized: "Board")).lineLimit(1)
                 }
+                .frame(maxWidth: 220).fixedSize().toolbarZoom(scale)  // its own width, up to 220; the toolbar would squeeze it to "…"
             }
+            .hidden(store.boards.count < 2)
             ToolbarItem(id: "sprintPicker") {
-                if !store.sprints.isEmpty {
-                    Menu {
-                        ForEach(store.sprints) { s in
-                            Toggle(
-                                sprintTitle(s),
-                                isOn: Binding(
-                                    get: { store.sprint == s },
-                                    set: { on in
-                                        guard on else { return }
-                                        store.sprint = s
-                                        if let c = state?.client { Task { await store.loadIssues(c) } }
-                                    }))
-                        }
-                    } label: {
-                        Text(store.sprint.map(sprintTitle) ?? String(localized: "Sprint")).lineLimit(1)
+                Menu {
+                    ForEach(store.sprints) { s in
+                        Toggle(
+                            sprintTitle(s),
+                            isOn: Binding(
+                                get: { store.sprint == s },
+                                set: { on in
+                                    guard on else { return }
+                                    store.sprint = s
+                                    if let c = state?.client { Task { await store.loadIssues(c) } }
+                                }))
                     }
-                    .frame(maxWidth: 260).fixedSize().toolbarZoom(scale)
+                } label: {
+                    Text(store.sprint.map(sprintTitle) ?? String(localized: "Sprint")).lineLimit(1)
                 }
+                .frame(maxWidth: 260).fixedSize().toolbarZoom(scale)
             }
+            .hidden(store.sprints.isEmpty)
             ToolbarItem(id: "swimlanes") {
                 Menu {
                     ForEach(Swimlanes.allCases, id: \.self) { s in

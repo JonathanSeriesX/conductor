@@ -2118,8 +2118,10 @@ enum Palette {
 final class Connectivity {
     nonisolated static let shared = Connectivity()
     nonisolated init() {}
-    private(set) var offlineHosts: Set<String> = []
-    var isOffline: Bool { !offlineHosts.isEmpty }
+    /// The hosts that don't answer, each with what its first request failed with.
+    private(set) var failures: [String: any Error] = [:]
+    var offlineHosts: Set<String> { Set(failures.keys) }
+    var isOffline: Bool { !failures.isEmpty }
 
     /// The common case is a response from an online host. Update its clock on the caller's
     /// thread. Only a change of reachability needs to reach the main actor.
@@ -2137,7 +2139,7 @@ final class Connectivity {
             sites[host, default: Reply()].offline = true
             return true
         }
-        if failed, !offlineHosts.contains(host) { offlineHosts.insert(host) }
+        if failed, failures[host] == nil { failures[host] = error }
     }
 
     private nonisolated func answered(_ host: String) -> Bool {
@@ -2158,7 +2160,7 @@ final class Connectivity {
 
     let reconnected = PassthroughSubject<String, Never>()
     private func clearIfOnline(_ host: String) {
-        if replies.withLock({ $0[host]?.offline != true }), offlineHosts.remove(host) != nil {
+        if replies.withLock({ $0[host]?.offline != true }), failures.removeValue(forKey: host) != nil {
             reconnected.send(host)
         }
     }

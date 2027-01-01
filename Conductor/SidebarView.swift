@@ -568,7 +568,7 @@ struct SidebarView: View {
                         } else if isDown(st) {
                             Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline")
                                 .foregroundStyle(.orange).help(
-                                    "Showing cached data. \((st.mark ?? URLError(.cannotConnectToHost)).localizedDescription)"
+                                    "Showing cached data. \((st.mark ?? Connectivity.shared.failures[st.host])?.localizedDescription ?? "")"
                                 )
                             if downCount == 1 { reconnectButton }
                         }
