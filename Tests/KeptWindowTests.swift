@@ -273,6 +273,43 @@ private struct Switched: View {
         XCTAssertFalse(panel)
     }
 
+    /// CON-507: in a window used again, a file stayed set as its Quick Look closed, and a second click did nothing.
+    func testAFileOpensAgainInAWindowUsedAgain() async throws {
+        let folder = DiskCache.previewFolder(state.account)
+        let file = folder.appending(path: "7/a.txt")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("text".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let attachment = Attachment(
+            id: "7", filename: "a.txt", mimeType: "text/plain", size: 4,
+            content: state.account.site.appending(path: "7"), thumbnail: nil, created: .now, author: nil)
+        let first = try await shown("QA-1")
+        let second = try await shown("QA-2")
+        IssueWindows.open(first)
+        let window = try XCTUnwrap(IssueWindows.window(for: first))
+        await IssueWindows.opening?.value
+        window.close()
+        IssueWindows.open(second)
+        await IssueWindows.opening?.value
+        XCTAssertTrue(IssueWindows.window(for: second) === window)
+        let store = try XCTUnwrap(window.delegate as? IssueWindowController).page.store
+        func thread(_ v: NSView?) -> CommentThreadView? {
+            v as? CommentThreadView ?? v?.subviews.lazy.compactMap { thread($0) }.first
+        }
+        await waitFor("no thread") { thread(window.contentView) != nil }
+        let open = { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
+        for _ in 1...2 {
+            try XCTUnwrap(thread(window.contentView)).onPreview(attachment)
+            await waitFor("not open") { store.previewURL != nil && open() }
+            // Again until it goes: a panel still on its way up does not close.
+            await waitFor("not closed") {
+                if open() { QLPreviewPanel.shared().close() }
+                return !open()
+            }
+            await waitFor("still set") { store.previewURL == nil }
+        }
+    }
+
     /// The Issue menu kept what the page could do as its window became key: nothing, for a page still loading then.
     func testTheMenuBarFollowsThePageOfTheKeyIssueWindow() async throws {
         let target = try await shown("QA-1")

@@ -1746,12 +1746,18 @@ extension ADFNode {
         }
     }
 
+    /// The attachment a media node names: by its Media Services id where that is known, else by its file name.
+    private func file(_ node: ADFNode) -> Attachment? {
+        attachments.first { $0.mediaID != nil && $0.mediaID == node.attr("id") }
+            ?? attachments.first { $0.filename == node.attr("alt") }
+    }
+
     private func media(_ node: ADFNode, _ ctx: Ctx, before: CGFloat) {
         let s = NSMutableAttributedString()
         let font = ctx.base.font()
         for (i, m) in (node.content ?? []).enumerated() {
             if i > 0 { s.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: 4])) }
-            if let a = attachments.first(where: { $0.filename == m.attr("alt") }) {
+            if let a = file(m) {
                 let natural = NSSize(width: m.attrs?["width"]?.number ?? 0, height: m.attrs?["height"]?.number ?? 0)
                 s.append(
                     Self.mediaText(
@@ -1899,7 +1905,7 @@ extension ADFNode {
                 string: Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .omitted),
                 attributes: [.font: base.font(), .foregroundColor: NSColor.labelColor])
         case "mediaInline":
-            if let a = attachments.first(where: { $0.filename == node.attr("alt") }) {
+            if let a = file(node) {
                 return Self.mediaText(FileChipCell(a))
             }
             return NSAttributedString(string: "📎", attributes: [.font: base.font()])

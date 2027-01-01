@@ -785,6 +785,8 @@ private final class PageState {
     @ObservationIgnored var editClick: NSPoint?
     /// The summary editor just opened and its caret still has to be placed.
     @ObservationIgnored var caretPending = false
+    /// The store whose file Quick Look was last given.
+    @ObservationIgnored weak var previewing: IssueDetailStore?
 }
 
 struct IssueDetailView: View {
@@ -1008,7 +1010,9 @@ private struct IssuePage: View, @MainActor Equatable {
             }
         )
         .errorAlert(Bindable(store).error)
-        .quickLookPreview(Bindable(store).previewURL)
+        // As it closes, Quick Look clears the file through the first binding it was given, and an issue window gets a
+        // new store for each opening: bound to that, the file stayed set and did not open again (CON-507).
+        .quickLookPreview(Binding(get: { store.previewURL }, set: { ui.previewing?.previewURL = $0 }))
         .dropDestination(for: URL.self) { urls, _ in
             upload(urls: urls)
             return true
@@ -3065,7 +3069,11 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Quick Look for a file of the issue on screen, once it is down: not over another issue the page moved on to.
     private func opening() -> (URL) -> Void {
         let shown = store.displayed
-        return { url in if store.displayed == shown { store.previewURL = url } }
+        return { url in
+            guard store.displayed == shown else { return }
+            ui.previewing = store
+            store.previewURL = url
+        }
     }
 
     private func preview(_ a: Attachment) {

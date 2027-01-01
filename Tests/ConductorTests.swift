@@ -1463,6 +1463,15 @@ private final class RequestStub: StubProtocol {
     }
 }
 
+/// Two files of one name, whose content URLs redirect to their own Media Services ids.
+private final class SameNameProbe: StubProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "samename.atlassian.net" }
+    override func startLoading() {
+        let id = request.url!.lastPathComponent
+        answer("", status: 303, headers: ["Location": "https://api.media.atlassian.com/file/\(id)-aa/binary?token=t"])
+    }
+}
+
 final class JiraRequestTests: XCTestCase {
     private let cloud = JiraClient(
         account: Account(site: URL(string: "https://requests.atlassian.net")!, email: "e", token: "t"))
@@ -1546,6 +1555,34 @@ final class JiraRequestTests: XCTestCase {
             _ = try await server.uploadAttachment("QA-1", data: Data(), filename: "a")
             XCTFail("An anonymous answer passed as a signed-in one")
         } catch { XCTAssertTrue(error.isRejectedSignIn, "\(error)") }
+    }
+
+    /// CON-507: a document names both files by id alone, and each chip is its own file's, not the first of that name's.
+    @MainActor func testFilesOfOneNameShowAsTheirOwnAttachments() async throws {
+        URLProtocol.registerClass(SameNameProbe.self)
+        defer { URLProtocol.unregisterClass(SameNameProbe.self) }
+        let site = "https://samename.atlassian.net"
+        let files = ["10", "11"].map {
+            #"{"id":"\#($0)","filename":"dup.txt","size":1,"content":"\#(site)/\#($0)","created":"2026-10-05T09:56:55.551+0300"}"#
+        }
+        let nodes = { (type: String) in
+            ["11", "10"].map { #"{"type":"\#(type)","attrs":{"type":"file","id":"\#($0)-aa","collection":""}}"# }
+                .joined(separator: ",")
+        }
+        let more =
+            #","attachment":[\#(files.joined(separator: ","))],"description":{"type":"doc","version":1,"content":["#
+            + #"{"type":"paragraph","content":[\#(nodes("mediaInline"))]},{"type":"mediaGroup","content":[\#(nodes("media"))]}]}"#
+        let jira = JiraClient(account: Account(site: URL(string: site)!, email: "e", token: "t"))
+        let issue = try await jira.completing(
+            try jira.decoder.decode(Issue.self, from: Data(issueJSON(more: more).utf8)))
+        let text = ADFAttributed.render(
+            try XCTUnwrap(issue.fields.description), attachments: issue.fields.attachment ?? []
+        ) { _ in nil }
+        var shown: [String?] = []
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { v, _, _ in
+            if let c = (v as? NSTextAttachment)?.attachmentCell as? MediaCell { shown.append(c.file?.id) }
+        }
+        XCTAssertEqual(shown, ["11", "10", "11", "10"])
     }
 
     func testJiraRequestsIgnoreCookies() async throws {

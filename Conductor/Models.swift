@@ -196,6 +196,8 @@ struct Attachment: Codable, Hashable, Sendable, Identifiable {
     var thumbnail: URL?
     let created: Date
     let author: JiraUser?
+    /// Its Media Services id, by which a Cloud document names it, when one did (see `JiraClient.namingFiles`).
+    var mediaID: String?
 
     /// The same file fetched through `site`. Server builds these links on its base URL, which need not be the
     /// address signed in through (Jira at localhost:8080 that names itself by a tailnet host): there the token

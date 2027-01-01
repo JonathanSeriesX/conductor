@@ -942,23 +942,31 @@ struct JiraClient: Sendable {
 
     /// Cloud names a file in a document by its Media Services id alone (a picture's node has its name too, as `alt`),
     /// and that id shows only where the attachment's content URL redirects. Each such file gets its attachment's name,
-    /// so the page finds it among the issue's attachments as it finds a picture.
+    /// so the page finds it among the issue's attachments as it finds a picture; the attachment gets the id, which
+    /// tells two files of one name apart.
     private func namingFiles(_ issue: Issue) async -> Issue {
         let f = issue.fields
         let docs = [f.description].compactMap { $0 } + (f.comment?.comments.map(\.body) ?? [])
-        guard let atts = f.attachment, !atts.isEmpty, docs.contains(where: \.hasUnnamedFiles) else {
+        guard var atts = f.attachment, !atts.isEmpty, docs.contains(where: \.hasUnnamedFiles) else {
             return issue
         }
-        var names: [String: String] = [:]
+        var ids: [String: String] = [:]
         await withTaskGroup(of: (String, String)?.self) { group in
             for (n, a) in atts.enumerated() {
                 // Four at a time, as in `mentionNames`: a prefetch names the files of eight issues at once.
-                if n >= 4, let p = await group.next() ?? nil { names[p.0] = p.1 }
-                group.addTask { await mediaID(of: a).map { ($0, a.filename) } }
+                if n >= 4, let p = await group.next() ?? nil { ids[p.0] = p.1 }
+                group.addTask { await mediaID(of: a).map { (a.id, $0) } }
             }
-            for await p in group { if let p { names[p.0] = p.1 } }
+            for await p in group { if let p { ids[p.0] = p.1 } }
+        }
+        var names: [String: String] = [:]
+        for (n, a) in atts.enumerated() {
+            guard let id = ids[a.id] else { continue }
+            atts[n].mediaID = id
+            names[id] = a.filename
         }
         var i = issue
+        i.fields.attachment = atts
         i.fields.description = f.description?.namingFiles(names)
         i.fields.comment = f.comment.map { page in
             CommentPage(
