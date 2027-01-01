@@ -1766,6 +1766,89 @@ final class ComposerLongTextTests: XCTestCase {
         XCTAssertEqual(Drafts.shared[two].comment, "")
     }
 
+    /// The untouched box of a preview goes from issue to issue: on the next, it lets go of a draft typed in another
+    /// window.
+    @MainActor func testABoxThatMovesOnLeavesTheDraftOfAnotherWindowAlone() throws {
+        let (one, two) = (
+            IssueTarget(accountID: UUID(), key: "QA-1"), IssueTarget(accountID: UUID(), key: "QA-2")
+        )
+        let (preview, window) = (Screen(), Screen())
+        defer {
+            for s in [preview, window] { s.window.close() }
+            for t in [one, two] { Drafts.shared.update(t) { $0 = IssueDraft() } }
+        }
+        Drafts.shared.update(two) { $0.comment = "Two" }
+        preview.show(CommentBox(target: one))
+        window.show(CommentBox(target: one))
+        try window.type("A long text, longer than the other")
+        let box = try preview.textView()
+        XCTAssertEqual(box.string, "A long text, longer than the other")
+        preview.show(CommentBox(target: two))
+        XCTAssertTrue(try preview.textView() === box)
+        XCTAssertEqual(box.string, "Two")
+        XCTAssertEqual(box.selectedRange(), NSRange(location: 3, length: 0))
+        // SwiftUI looks at the text view again with what it had for it before.
+        preview.show(CommentBox(target: two).disabled(true))
+        preview.show(CommentBox(target: two).font(.title))
+        Composer.handOverTyping()
+        for s in [preview, window] { s.turn() }
+        try window.type("!")
+        XCTAssertEqual(try preview.textView().string, "Two")
+        XCTAssertEqual(try window.textView().string, "A long text, longer than the other!")
+        try preview.type("?")
+        XCTAssertEqual(Drafts.shared[one].comment, "A long text, longer than the other!")
+        XCTAssertEqual(Drafts.shared[two].comment, "Two?")
+    }
+
+    /// The link of a picture pasted in one box is in the draft's other boxes too, once the keyboard has moved on.
+    @MainActor func testAnUploadedPicturesLinkIsInEveryBoxOfTheDraft() async throws {
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        let (gate, upload) = AsyncStream<Void>.makeStream()
+        var uploading = false
+        func box() -> NSPanel {
+            let window = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled, .nonactivatingPanel],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(
+                rootView: CommentComposer(
+                    target: target, access: .init(), disabled: false, focusRequest: 0,
+                    uploadImage: { _, _ in
+                        uploading = true
+                        for await _ in gate {}
+                        return URL(string: "https://uploads.invalid/1")!
+                    }, send: { _ in Task { false } }))
+            window.makeKeyAndOrderFront(nil)
+            return window
+        }
+        func views<V: NSView>(_ v: NSView?, _: V.Type) -> [V] {
+            guard let v else { return [] }
+            return ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { views($0, V.self) }
+        }
+        let (other, window) = (box(), box())
+        defer {
+            for w in [other, window] { w.close() }
+            Drafts.shared.update(target) { $0 = IssueDraft() }
+        }
+        await waitFor("no boxes") { Drafts.shared.live(target).boxes.count == 2 }
+        let tv = try XCTUnwrap(views(window.contentView, NSTextView.self).first)
+        window.makeFirstResponder(tv)
+        asItsOwnEvent(try XCTUnwrap(tv.undoManager)) { tv.insertText("Look: ", replacementRange: tv.selectedRange()) }
+        await waitFor("no box takes ⌘V") {
+            pastePicture(in: views(window.contentView, WindowEventMonitor.MonitorView.self), of: window)
+        }
+        await waitFor("the picture is not uploading") { uploading }
+        window.makeFirstResponder(nil)
+        upload.finish()
+        await waitFor("no link") { Drafts.shared[target].comment.hasSuffix("](https://uploads.invalid/1)") }
+        let text = Drafts.shared[target].comment
+        XCTAssertTrue(text.hasPrefix("Look: ["), text)
+        XCTAssertEqual(Drafts.shared.live(target).boxes.map(\.string), [text, text])
+        XCTAssertFalse(window.firstResponder === tv)
+        tv.undoManager?.undo()
+        XCTAssertEqual(Drafts.shared[target].comment, "Look: ")
+    }
+
     @MainActor func testAClosingCommentBoxCannotRecreateASignedOutDraft() throws {
         let user = Account(site: URL(string: "https://drafts.invalid")!, email: UUID().uuidString, token: "")
         let target = IssueTarget(accountID: user.id, key: "QA-14")

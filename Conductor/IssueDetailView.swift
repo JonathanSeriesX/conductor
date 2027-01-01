@@ -752,10 +752,9 @@ private final class PageState {
     /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
     var replyingTo: String?
     var replyRequest = 0
-    var repliesTakenBack = 0
     var writingComment: IssueTarget?
-    var replyDraft = ""
-    var replyMentions: [String: String] = [:]
+    /// The drafts shown as previews, by thread root, for those typed in another window meanwhile.
+    var previewed: [String: String] = [:]
     enum Editor { case summary, description, comment, reply }
     /// Open for a draft left there or a save Jira refused, and not touched by the reader in this showing: such an editor
     /// leaves the keyboard where it is, or the arrows stop on its issue and the letters land in the draft (CON-353). Nor
@@ -1005,12 +1004,9 @@ private struct IssuePage: View, @MainActor Equatable {
         // The open editors and their text are the issue's, kept on disk: back from another issue, or after a
         // relaunch, they are as they were. Every change goes straight to the store; the switch only reads it.
         .onAppear(perform: { unstash() })
-        .onReceive(Drafts.shared.takenBack) { id in
-            guard let root = ui.replyingTo, id == .message(target, root: root),
-                let message = Drafts.shared[target].replies?[root]
-            else { return }
-            (ui.replyDraft, ui.replyMentions) = (message.text, message.mentions)
-            ui.repliesTakenBack += 1
+        .onReceive(Drafts.shared.changes.throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)) {
+            let now = previewed
+            if ui.previewed != now { ui.previewed = now }
         }
         .background(
             part { page in
@@ -1058,6 +1054,14 @@ private struct IssuePage: View, @MainActor Equatable {
     /// "• M to add": the key the current scheme binds to `action`, worded by `phrase`, for a caption; nil when none.
     private func hint(_ action: IssueActions.Action, _ phrase: (String) -> String) -> String? {
         Shortcuts.hint(for: action).map { "• " + phrase($0) }
+    }
+
+    private var previewed: [String: String] {
+        guard let draft = Drafts.shared.issues[target] else { return [:] }
+        var texts = draft.replies?.mapValues(\.text) ?? [:]
+        if let open = ui.replyingTo { texts[open] = nil }
+        if ui.writingComment != target { texts[""] = draft.comment }
+        return texts
     }
 
     private func stash() {
@@ -2208,6 +2212,7 @@ private struct IssuePage: View, @MainActor Equatable {
         // display's rate (see CommentThread.swift).
         let list = shown.comment?.comments ?? []
         if embedded || !list.isEmpty {
+            let _ = ui.previewed
             let mark = Drafts.shared.marks[target]
             let roots = (mark?.replies ?? []).subtracting(mark?.missingParents(in: shown.comment) ?? [])
             let drafts =
@@ -2261,21 +2266,17 @@ private struct IssuePage: View, @MainActor Equatable {
 
     /// The reply composer under a thread, hosted in the AppKit thread as the comment editor is.
     private func replyComposer(_ root: String, focus: FocusState<Bool>.Binding) -> some View {
-        let empty = ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        @Bindable var draft = Drafts.shared.live(target, root: root)
+        let empty = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         func keep(_ text: String) {
-            guard ui.replyingTo == root, jira?.account.cacheAccess.isRemoved == false else { return }
+            guard jira?.account.cacheAccess.isRemoved == false else { return }
             Drafts.shared.keep(target) {
-                $0.setReply(root, text.isEmpty ? nil : .init(text: text, mentions: ui.replyMentions))
+                $0.setReply(root, text.isEmpty ? nil : .init(text: text, mentions: draft.mentions))
             }
         }
         return Composer(
-            text: Binding(
-                get: { ui.replyDraft },
-                set: { text in
-                    guard ui.replyingTo == root else { return }
-                    ui.replyDraft = text
-                    keep(text)
-                }), mentions: $ui.replyMentions, placeholder: "Reply…  ⌘↩ to send", minHeight: 44,
+            text: Binding(get: { draft.text }, set: keep), mentions: $draft.mentions, draft: draft,
+            placeholder: "Reply…  ⌘↩ to send", minHeight: 44,
             uploadImage: uploadPasted, focus: focus, focusRequest: ui.replyRequest,
             actions: AnyView(
                 HStack(spacing: 10) {
@@ -2296,7 +2297,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     }.glassButton(prominent: true)
                         .keyboardShortcut(focus.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(empty || Drafts.shared.sendingReplies.contains(target))
-                }), keep: keep, floatingSuggestions: false, sent: ui.repliesTakenBack
+                }), keep: keep, floatingSuggestions: false
         )
         .focusSoon(focus, if: !ui.broughtBack.contains(.reply))
         .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.reply) } }
@@ -2358,6 +2359,7 @@ private struct IssuePage: View, @MainActor Equatable {
 
     @ViewBuilder private var commentComposer: some View {
         if let access = jira?.account.cacheAccess {
+            let _ = ui.previewed
             let mark = Drafts.shared.marks[target]
             VStack(alignment: .leading, spacing: 10) {
                 // A deleted parent has no row to resume under. Never silently post its reply at the top level.
@@ -3017,9 +3019,6 @@ private struct IssuePage: View, @MainActor Equatable {
         guard live, !PendingID.holds(root), ui.editingCommentID == nil else { return }
         ui.broughtBack.remove(.reply)
         ui.replyRequest += 1
-        guard ui.replyingTo != root else { return }
-        let draft = Drafts.shared[target].replies?[root]
-        (ui.replyDraft, ui.replyMentions) = (draft?.text ?? "", draft?.mentions ?? [:])
         ui.replyingTo = root
     }
 
@@ -3027,17 +3026,18 @@ private struct IssuePage: View, @MainActor Equatable {
     private func cancelReply() {
         Composer.handOverTyping()
         ui.replyingTo = nil
-        (ui.replyDraft, ui.replyMentions) = ("", [:])
         returnKeyboard()
     }
 
     private func postReply(_ root: String) {
         Composer.handOverTyping()
-        let body = ui.replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = Drafts.shared.live(target, root: root)
+        let (text, mentions) = (draft.latest, draft.mentions)
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard live, ui.replyingTo == root, !body.isEmpty, !Drafts.shared.sendingReplies.contains(target) else { return }
         let t = target
-        Drafts.shared.sendReply(t, root: root, message: .init(text: ui.replyDraft, mentions: ui.replyMentions))
-        let write = postComment(ADFNode.document(markdown: body, mentions: ui.replyMentions), parent: root)
+        Drafts.shared.sendReply(t, root: root, message: .init(text: text, mentions: mentions))
+        let write = postComment(ADFNode.document(markdown: body, mentions: mentions), parent: root)
         cancelReply()
         Task {
             let saved = await write.value
@@ -3046,10 +3046,9 @@ private struct IssuePage: View, @MainActor Equatable {
             guard !saved, store.key == t.key, store.account == t.accountID, !store.paused,
                 !OutgoingWrites.shared.quitting,
                 ui.editingCommentID == nil, ui.replyingTo == nil || ui.replyingTo == root,
-                let message = Drafts.shared[t].replies?[root]
+                Drafts.shared[t].replies?[root] != nil
             else { return }
             if ui.replyingTo == nil { ui.broughtBack.insert(.reply) }
-            (ui.replyDraft, ui.replyMentions) = (message.text, message.mentions)
             ui.replyingTo = root
         }
     }
@@ -3183,7 +3182,7 @@ private struct PostLabel: View {
     }
 }
 
-/// Owns the comment draft, so each keystroke re-evaluates this small view and not the whole issue page.
+/// Follows the comment draft, so a change to it re-evaluates this small view and not the whole issue page.
 struct CommentComposer: View {
     let target: IssueTarget
     var destination: String?
@@ -3198,23 +3197,27 @@ struct CommentComposer: View {
     var onCollapse: () -> Void = {}
     /// Shows the comment and posts it; true once Jira has it.
     let send: (ADFNode) -> Task<Bool, Never>
-    @State private var text = ""
-    @State private var mentions: [String: String] = [:]
     /// A pristine box can follow the selection. After first use the editor belongs to one issue at a time,
     /// including its undo history and any uploads. The first use itself must not replace the focused editor.
     @State private var firstUse: IssueTarget?
-    @State private var sent = 0
     /// Its own, not the page's: ⌘↩ is on the button only while the box has the keyboard, and the page's focus changing
     /// draws no part of the page again.
     @FocusState private var focused: Bool
 
     var body: some View {
-        Composer(
-            text: $text, mentions: $mentions, placeholder: "Add a comment…  ⌘↩ to send", minHeight: 44,
+        @Bindable var draft = Drafts.shared.live(target)
+        func keep(_ text: String) {
+            guard !access.isRemoved else { return }
+            used()
+            Drafts.shared.keep(target) { ($0.comment, $0.commentMentions) = (text, draft.mentions) }
+        }
+        return Composer(
+            text: Binding(get: { draft.text }, set: keep), mentions: $draft.mentions, draft: draft,
+            placeholder: "Add a comment…  ⌘↩ to send", minHeight: 44,
             uploadImage: uploadImage, focus: $focused, focusRequest: focusRequest,
             actions: AnyView(
                 HStack(spacing: 10) {
-                    let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let empty = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if !empty {
                         DraftActions(
                             focused: focused,
@@ -3223,10 +3226,7 @@ struct CommentComposer: View {
                                 onCollapse()
                             }
                         ) {
-                            Composer.handOverTyping()
-                            (text, mentions) = ("", [:])
                             Drafts.shared.discardMessage(target, root: nil)
-                            sent += 1
                         }
                     }
                     Button(action: post) { PostLabel(action: "Comment", account: destination) }
@@ -3234,31 +3234,10 @@ struct CommentComposer: View {
                         .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(empty || disabled || Drafts.shared.sending.contains(target))
                 }),
-            keep: { draft in
-                guard !access.isRemoved else { return }
-                used()
-                Drafts.shared.keep(target) { ($0.comment, $0.commentMentions) = (draft, mentions) }
-            }, onUse: used, sent: sent
+            keep: keep, onUse: used
         )
         .id(firstUse == nil || firstUse == target ? nil : target)
-        // The draft is the issue's, on disk (see `Drafts`); the composer lives on from one issue to the next, so it
-        // swaps its text by hand.
         .focusSoon($focused, if: asked())
-        .onAppear { load(target) }
-        .onChange(of: target) { _, new in load(new) }
-        .onChange(of: Drafts.shared.sending.contains(target)) { _, sending in if !sending { load(target) } }
-        .onReceive(Drafts.shared.takenBack) { id in
-            guard id == .message(target, root: nil) else { return }
-            load(target)
-            sent += 1  // ⌘Z would take its steps in the text from before
-        }
-        .onChange(of: text) {
-            guard !access.isRemoved else { return }
-            Drafts.shared.update(target) {
-                $0.comment = text
-                $0.commentMentions = mentions
-            }
-        }
     }
 
     private func used() {
@@ -3266,22 +3245,16 @@ struct CommentComposer: View {
         if firstUse == nil { firstUse = target }
     }
 
-    private func load(_ t: IssueTarget) {
-        let d = Drafts.shared[t]
-        (text, mentions) = (d.comment, d.commentMentions)
-    }
-
     private func post() {
-        Composer.handOverTyping()
+        let draft = Drafts.shared.live(target)
+        let (text, named) = (draft.latest, draft.mentions)
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !access.isRemoved,
             !body.isEmpty, !disabled, !Drafts.shared.sending.contains(target)
         else { return }
-        let (t, named) = (target, mentions)
-        Drafts.shared.send(t, text: text, mentions: named)
+        let t = target
+        Drafts.shared.send(t, text: text, mentions: named)  // empties its boxes
         let write = send(ADFNode.document(markdown: body, mentions: named))
-        (text, mentions) = ("", [:])
-        sent += 1
         // `focused` follows by itself. Set here, SwiftUI took the keyboard off the list again a moment later (CON-508).
         if focused { NSApp.keyWindow?.focusList() }
         Task {

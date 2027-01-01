@@ -447,6 +447,200 @@ extension NSWorkspace {
         }
     }
 
+    /// The issue in the preview column of another window, once its comment box is there.
+    private func openPreview() async throws -> NSWindow {
+        let seed = try XCTUnwrap(IssueDetailStore.recentSeed(target, writes: state.writes))
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 610, height: 770), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(
+            rootView: IssueDetailView(
+                target: target, writes: state.writes, open: { _ in }, embedded: true,
+                store: IssueDetailStore(seed: seed)
+            )
+            .environment(session).environment(\.jira, state).frame(width: 610, height: 770))
+        w.orderBack(nil)
+        await waitFor("no page in the other window") {
+            !views(w.contentView, CommentThreadView.self).isEmpty && editors(w).count == 1
+        }
+        return w
+    }
+
+    /// The comment box of the issue's window and of a preview beside it, both in use.
+    private func twoBoxes() async throws -> (windows: [NSWindow], boxes: [NSTextView]) {
+        let windows = [try await open(), try await openPreview()]
+        for w in windows { try await focus(editors(w).first, in: w) }
+        return (windows, try windows.map { try XCTUnwrap(editors($0).first) })
+    }
+
+    private func close(_ windows: [NSWindow]) async throws {
+        for w in windows { w.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        Drafts.shared.update(target) { $0 = IssueDraft() }
+    }
+
+    /// CON-521: each box had a copy of the draft, and the last one typed in wrote over the other's.
+    func testACommentIsOneTextInTheBoxesOfTwoWindows() async throws {
+        let (windows, boxes) = try await twoBoxes()
+        defer { KeyWindow.stand(in: nil) }
+        let (a, b) = (boxes[0], boxes[1])
+        try type("Hello world", into: a)
+        XCTAssertEqual(b.string, "Hello world")
+        b.setSelectedRange(NSRange(location: 5, length: 0))
+        a.setSelectedRange(NSRange(location: 0, length: 0))
+        try type("Oh 🙂 ", into: a)
+        XCTAssertEqual(b.string, "Oh 🙂 Hello world")
+        XCTAssertEqual(b.selectedRange(), NSRange(location: 11, length: 0), "after an edit before it")
+        a.setSelectedRange(NSRange(location: a.string.utf16.count, length: 0))
+        try type("!", into: a)
+        XCTAssertEqual(b.selectedRange(), NSRange(location: 11, length: 0), "after an edit behind it")
+        try type(",", into: b)
+        XCTAssertEqual(a.string, "Oh 🙂 Hello, world!")
+        XCTAssertEqual(a.selectedRange(), NSRange(location: 19, length: 0))
+        XCTAssertEqual(Drafts.shared[target].comment, "Oh 🙂 Hello, world!")
+        // One history, newest first, from either box, whose caret goes to what it took back.
+        let undo = try XCTUnwrap(b.undoManager)
+        XCTAssertTrue(a.undoManager === undo)
+        for (w, text, caret) in [
+            (0, "Oh 🙂 Hello world!", 11), (1, "Oh 🙂 Hello world", 17), (1, "Hello world", 0), (0, "", 0),
+        ] {
+            KeyWindow.stand(in: windows[w])
+            XCTAssertTrue(windows[w].tryToPerform(Selector(("undo:")), with: nil))
+            XCTAssertEqual(boxes.map(\.string), [text, text])
+            XCTAssertEqual(boxes[w].selectedRange(), NSRange(location: caret, length: 0), text)
+            XCTAssertEqual(Drafts.shared[target].comment, text)
+        }
+        XCTAssertFalse(undo.canUndo)
+        while undo.canRedo { undo.redo() }
+        XCTAssertEqual(boxes.map(\.string), ["Oh 🙂 Hello, world!", "Oh 🙂 Hello, world!"])
+        XCTAssertEqual(Drafts.shared[target].comment, "Oh 🙂 Hello, world!")
+        // The pages render for reasons of their own, and the boxes grow with the text.
+        let heights = boxes.map { $0.enclosingScrollView?.frame.height ?? 0 }
+        a.setSelectedRange(NSRange(location: a.string.utf16.count, length: 0))
+        try type(String(repeating: "\nline", count: 5), into: a)
+        await waitFor("a box keeps its height") {
+            zip(boxes, heights).allSatisfy { ($0.enclosingScrollView?.frame.height ?? 0) > $1 + 40 }
+        }
+        Composer.handOverTyping()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(a.string, b.string)
+        XCTAssertTrue(a.string.hasSuffix("line\nline"))
+        try await close(windows)
+    }
+
+    /// Typing, a person named and the send can each be in another window.
+    func testACommentSentFromOneWindowHasTheOthersMentionsAndEmptiesBoth() async throws {
+        let (windows, boxes) = try await twoBoxes()
+        Drafts.shared.live(target).mentions["Sam Held"] = "42"  // as the list of people does
+        try type("@Sam Held hi", into: boxes[0])
+        XCTAssertEqual(Drafts.shared[target].commentMentions, ["Sam Held": "42"])
+        try await focus(boxes[1], in: windows[1])
+        await send(in: windows[1])
+        XCTAssertEqual(boxes.map(\.string), ["", ""])
+        XCTAssertFalse(try XCTUnwrap(boxes[0].undoManager).canUndo)
+        await waitFor { PartsStub.writes.withLock { !$0.isEmpty } && !Drafts.shared.sending.contains(target) }
+        let sent = PartsStub.writes.withLock { $0 }
+        XCTAssertEqual(sent.map(\.line), ["POST issue/QA-1/comment"])
+        XCTAssertTrue(sent[0].body.contains(#""id":"42""#), sent[0].body)
+        XCTAssertEqual(boxes.map(\.string), ["", ""])
+        try type("Next", into: boxes[0])
+        XCTAssertEqual(boxes[1].string, "Next")
+        try await close(windows)
+    }
+
+    /// Whatever else changes the draft is in both boxes, and stays through the next key in either.
+    func testWhatChangesADraftReachesTheBoxesOfTwoWindows() async throws {
+        let (windows, boxes) = try await twoBoxes()
+        func both(_ text: String, _ what: String) throws {
+            XCTAssertEqual(boxes.map(\.string), [text, text], what)
+            XCTAssertFalse(try XCTUnwrap(boxes[0].undoManager).canUndo, what)
+            XCTAssertEqual(Drafts.shared[target].comment, text, what)
+        }
+        try type("Typed", into: boxes[0])
+        boxes[1].setSelectedRange(NSRange(location: 2, length: 0))
+        Drafts.shared.update(target) { $0.setReply("99", .init(text: "Moved", mentions: ["Sam": "42"])) }
+        Drafts.shared.moveToComment(target, root: "99")
+        try both("Typed\n\nMoved", "Move to Comment")
+        XCTAssertEqual(boxes[1].selectedRange(), NSRange(location: 2, length: 0))
+        let item = OutboxItem(
+            accountID: state.id, content: .message(key: "QA-1", root: nil, message: .init(text: "Back", mentions: [:])),
+            delivery: .notSent("Offline"))
+        Outbox.shared.add(item)
+        XCTAssertNotNil(Outbox.shared.edit(item))
+        try both("Back\n\nTyped\n\nMoved", "Edit in Outbox")
+        XCTAssertEqual(boxes[1].selectedRange(), NSRange(location: 8, length: 0))
+        try type("!", into: boxes[1])
+        XCTAssertEqual(Drafts.shared[target].comment, "Back\n\nTy!ped\n\nMoved")
+        XCTAssertEqual(Drafts.shared[target].commentMentions, ["Sam": "42"])
+        Drafts.shared.discardMessage(target, root: nil)
+        try both("", "Delete Draft")
+        // Refused: above what was typed since.
+        try type("Sent", into: boxes[0])
+        Drafts.shared.send(target, text: "Sent", mentions: [:])
+        try both("", "a send")
+        try type("Since", into: boxes[1])
+        Drafts.shared.sent(target, ok: false)
+        try both("Sent\n\nSince", "a failed send")
+        try await close(windows)
+    }
+
+    /// As the comment: one reply under one thread, and another under the next.
+    func testAReplyIsOneTextInTheBoxesOfTwoWindows() async throws {
+        let windows = [try await open(twoThreads: true), try await openPreview()]
+        func reply(_ root: String, in w: NSWindow, _ text: String) async throws -> NSTextView {
+            try XCTUnwrap(views(w.contentView, CommentThreadView.self).first).onReply(root)
+            return try await focusedInlineEditor(w, text)
+        }
+        let a = try await reply("9", in: windows[0], "")
+        try type("One", into: a)
+        // Opened with the text in it, and followed from there.
+        let b = try await reply("9", in: windows[1], "One")
+        try type(" two", into: b)
+        XCTAssertEqual(a.string, "One two")
+        try XCTUnwrap(a.undoManager).undo()
+        XCTAssertEqual([a.string, b.string], ["One", "One"])
+        XCTAssertEqual(Drafts.shared[target].replies?["9"]?.text, "One")
+        // The box of one window goes to another thread: neither reply takes the other's text.
+        let c = try await reply("10", in: windows[1], "")
+        try type("Other", into: c)
+        XCTAssertEqual(a.string, "One")
+        try type("!", into: a)
+        XCTAssertEqual(c.string, "Other")
+        XCTAssertEqual(Drafts.shared[target].replies?.mapValues(\.text), ["9": "One!", "10": "Other"])
+        // The one left there shows as a preview, which follows the typing in the other window.
+        let thread = try XCTUnwrap(views(windows[1].contentView, CommentThreadView.self).first)
+        await waitFor("the preview is behind") { thread.previews.values.map(\.rootView.text) == ["One!"] }
+        Drafts.shared.discardMessage(target, root: "9")
+        XCTAssertEqual(a.string, "")
+        try await close(windows)
+    }
+
+    /// A window closed in the middle leaves its steps to Undo in the other, and the text is there after a relaunch.
+    func testADraftOutlivesOneOfItsWindowsAndARelaunch() async throws {
+        let (windows, boxes) = try await twoBoxes()
+        Drafts.shared.live(target).mentions["Sam"] = "42"
+        try type("One", into: boxes[1])
+        boxes[0].setSelectedRange(NSRange(location: 3, length: 0))
+        try type(" @Sam", into: boxes[0])
+        windows[1].contentView = nil
+        windows[1].close()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(boxes[0].string, "One @Sam")
+        let undo = try XCTUnwrap(boxes[0].undoManager)
+        undo.undo()
+        XCTAssertEqual(boxes[0].string, "One")
+        undo.undo()
+        XCTAssertEqual(Drafts.shared[target].comment, "")
+        undo.redo()
+        undo.redo()
+        await Drafts.shared.waitForSave()
+        let saved = Drafts()[target]
+        XCTAssertEqual(saved.comment, "One @Sam")
+        XCTAssertEqual(saved.commentMentions, ["Sam": "42"])
+        try await close([windows[0]])
+    }
+
     /// insertText bypasses the key event, so give each simulated edit its own undo group.
     private func type(_ text: String, into editor: NSTextView) throws {
         let undo = try XCTUnwrap(editor.undoManager)
@@ -486,8 +680,9 @@ extension NSWorkspace {
         undo.redo()
         await waitFor { Drafts.shared[target].comment == "Next" }
         XCTAssertEqual(editor.string, "Next")
+        // The steps are the draft's, for its other boxes: the window, which opens on another issue next, has none.
+        XCTAssertFalse(try XCTUnwrap(w.undoManager).canUndo)
         w.close()
-        XCTAssertFalse(undo.canUndo)
         XCTAssertEqual(Drafts.shared[target].comment, "Next")
     }
 

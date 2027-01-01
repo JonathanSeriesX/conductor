@@ -167,9 +167,18 @@ final class Drafts {
     // Emptying an editor to rewrite the text must not close it. Only an explicit discard or send ends editing.
     let completed = PassthroughSubject<DraftID, Never>()
     let movedToOutbox = PassthroughSubject<OutboxItem, Never>()
-    /// Edit in Outbox, or Move to Comment, added to a draft. Its editor, if one is open, reads it, or the next key writes
-    /// over what came back.
-    let takenBack = PassthroughSubject<DraftID, Never>()
+    /// The comments and replies with a box on screen, which holds them.
+    private let live = NSHashTable<LiveDraft>.weakObjects()
+
+    /// The comment, or the reply under `root`, as all its boxes show it.
+    func live(_ target: IssueTarget, root: String? = nil) -> LiveDraft {
+        let id = DraftID.message(target, root: root)
+        if let open = live.allObjects.first(where: { $0.id == id }) { return open }
+        let draft = LiveDraft(id)
+        draft.follow(issues[target])
+        live.add(draft)
+        return draft
+    }
 
     func discardMessage(_ target: IssueTarget, root: String?) {
         update(target) {
@@ -182,7 +191,6 @@ final class Drafts {
     /// A reply whose parent is gone goes on as the issue's comment.
     func moveToComment(_ target: IssueTarget, root: String) {
         update(target) { $0.moveToComment(root) }
-        takenBack.send(.message(target, root: nil))
     }
 
     private(set) var createIDs: Set<UUID> = []
@@ -268,6 +276,7 @@ final class Drafts {
         issues[target] = d.isEmpty ? nil : d
         let mark = d.mark
         if marks[target] != mark { marks[target] = mark }
+        for draft in live.allObjects where draft.id.target == target { draft.follow(issues[target]) }
         revision += 1
         issueWriter.save(issues)
     }
@@ -306,7 +315,7 @@ final class Drafts {
     func sent(_ target: IssueTarget, ok: Bool) {
         guard sending.contains(target) else { return }
         update(target) { $0.finishComment(ok: ok) }
-        sending.remove(target)  // the box reads its draft again
+        sending.remove(target)
         if ok { completed.send(.message(target, root: nil)) }
     }
 
@@ -370,6 +379,7 @@ final class Drafts {
         sendingReplies = sendingReplies.filter { $0.accountID != id }
         marks = marks.filter { $0.key.accountID != id }
         issues = issues.filter { $0.key.accountID != id }
+        for draft in live.allObjects where draft.id.target?.accountID == id { draft.follow(nil) }
         creates = creates.compactMap { draft in
             guard (draft.accountID ?? draft.request.accountID) != id else { return nil }
             // The project picker may have moved this draft to another account.
@@ -390,6 +400,96 @@ final class Drafts {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
+}
+
+/// A comment or a reply as its boxes show it, in however many windows (CON-521). Their text views lay out one text
+/// storage, so a key in one is in all of them, each with a caret of its own, and Undo is the draft's, whichever box it
+/// is pressed in.
+@MainActor @Observable final class LiveDraft {
+    let id: DraftID
+    /// What SwiftUI has: behind what is being typed until that shows or is asked for, as in any `Composer`.
+    private(set) var text = ""
+    var mentions: [String: String] = [:]
+    @ObservationIgnored private(set) var latest = ""
+    /// `latest` is not in `text` yet.
+    @ObservationIgnored private(set) var isAhead = false
+    @ObservationIgnored let content = NSTextContentStorage()
+    @ObservationIgnored let undo = UndoManager()
+
+    init(_ id: DraftID) {
+        self.id = id
+        content.textStorage = NSTextStorage()
+        for name in [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(undoing), name: name, object: undo)
+        }
+    }
+
+    /// AppKit puts the caret at the edit it takes back in the primary box only: the one ⌘Z was pressed in.
+    @objc private func undoing() {
+        guard let box = NSApp.keyWindow?.firstResponder as? NSTextView, box.textContentStorage === content else {
+            return
+        }
+        content.primaryTextLayoutManager = box.textLayoutManager
+    }
+
+    var boxes: [NSTextView] { content.textLayoutManagers.compactMap { $0.textContainer?.textView } }
+
+    /// Shows the draft in `box`, in place of the text it came with or of another draft.
+    func show(in box: NSTextView) {
+        guard let layout = box.textLayoutManager, let storage = content.textStorage else { return }
+        if content.textLayoutManagers.isEmpty {
+            storage.setAttributes(box.typingAttributes, range: NSRange(location: 0, length: storage.length))
+        }
+        layout.replace(content)
+        // It kept the other text's, maybe past the end of this one.
+        box.setSelectedRange(NSRange(location: storage.length, length: 0))
+    }
+
+    /// The storage reads `new` after an edit in `box`, or after an undo.
+    func typed(_ new: String, in box: NSTextView) {
+        (latest, isAhead) = (new, true)
+        // A key that went on with a step from before this one would take the wrong letters back.
+        for layout in content.textLayoutManagers {
+            guard let other = layout.textContainer?.textView else {
+                content.removeTextLayoutManager(layout)  // of a box that is gone
+                continue
+            }
+            if undo.isUndoing || undo.isRedoing || other !== box { other.breakUndoCoalescing() }
+        }
+    }
+
+    func handOver() {
+        guard isAhead else { return }
+        (text, isAhead) = (latest, false)
+    }
+
+    /// Takes over what was done to the draft outside its boxes: a send, a deletion, a text back from Outbox. Only what
+    /// differs is replaced, which leaves the carets in place. Undo starts anew: its steps are in the text from before.
+    func follow(_ draft: IssueDraft?) {
+        guard case .message(_, let root) = id, let storage = content.textStorage else { return }
+        let message =
+            if let root { draft?.replies?[root] } else {
+                draft.map { IssueDraft.Message(text: $0.comment, mentions: $0.commentMentions) }
+            }
+        let new = message?.text ?? ""
+        guard new != latest else { return }
+        let (a, b) = (Array(latest.unicodeScalars), Array(new.unicodeScalars))
+        let head = zip(a, b).prefix { $0 == $1 }.count
+        let tail = zip(a[head...].reversed(), b[head...].reversed()).prefix { $0 == $1 }.count
+        func string(_ part: ArraySlice<Unicode.Scalar>) -> String { String(String.UnicodeScalarView(part)) }
+        let old = NSRange(
+            location: string(a[..<head]).utf16.count, length: string(a[head..<(a.count - tail)]).utf16.count)
+        let boxes = boxes
+        for box in boxes { box.breakUndoCoalescing() }
+        content.performEditingTransaction {
+            storage.replaceCharacters(
+                in: old,
+                with: NSAttributedString(
+                    string: string(b[head..<(b.count - tail)]), attributes: boxes.first?.typingAttributes))
+        }
+        undo.removeAllActions()
+        (latest, text, isAhead, mentions) = (new, new, false, message?.mentions ?? [:])
+    }
 }
 
 extension Color {

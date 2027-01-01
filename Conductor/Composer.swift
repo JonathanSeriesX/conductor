@@ -7,6 +7,8 @@ struct Composer: View {
     /// Behind what is being typed: whatever acts on it calls `handOverTyping` first.
     @Binding var text: String
     @Binding var mentions: [String: String]
+    /// A comment or reply, whose other boxes show what is typed here at once; nil for a text of this editor alone.
+    var draft: LiveDraft?
     var placeholder: LocalizedStringKey = "Write something…"
     var minHeight: CGFloat = 60
     var maxHeight: CGFloat = 260
@@ -24,8 +26,6 @@ struct Composer: View {
     var floatingSuggestions = true
     /// Once the box has state of its own, a preview must leave it with its issue.
     var onUse: (() -> Void)?
-    /// A comment sent from this editor, or one Edit in Outbox put back into it, ends the previous draft's undo history.
-    var sent = 0
     @FocusState private var ownFocus: Bool
     @Environment(\.jira) private var jira
     @State private var candidates: [JiraUser] = []
@@ -52,6 +52,12 @@ struct Composer: View {
                 .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
                 .padding(10)
                 .background(.quaternary.opacity(0.2), in: .rect(cornerRadius: 10))
+                // Typed in another window's box.
+                .onReceive(
+                    Drafts.shared.changes.throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
+                ) {
+                    draft?.handOver()
+                }
             } else {
                 editor
                     // The suggestions float above the box, as Slack's do, and take no room: nothing below moves.
@@ -68,13 +74,12 @@ struct Composer: View {
             formatBar
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
-        .onChange(of: isFocused || preview || !text.isEmpty) { _, used in
+        .onChange(of: isFocused || preview || draft == nil && !text.isEmpty) { _, used in
             if used { onUse?() }
         }
         .onChange(of: isFocused) { _, on in
             if on { tune() } else { handOver(typed) }
         }
-        .onChange(of: sent) { typed.box?.forgetUndo() }
         .onChange(of: focusRequest) {
             guard focusRequest > 0 else { return }
             preview = false
@@ -85,7 +90,9 @@ struct Composer: View {
             if let ahead = typed.ahead, ahead.over != text {  // the owner's own: what was typed goes
                 typed.ahead = nil
             }
-            suggest(before: current[..<range.lowerBound])
+            // Not in the draft's other boxes.
+            let typing = draft == nil || textView != nil && textView === NSApp.keyWindow?.firstResponder
+            suggest(before: typing ? current[..<range.lowerBound] : "")
         }
         .onDisappear {
             Self.handOverTyping()
@@ -117,7 +124,12 @@ struct Composer: View {
     /// that one's edits (see `listen`), and of another width, at which the lines break elsewhere.
     private final class Box: NSView {
         var edited: (NSTextView, Bool) -> Void = { _, _ in }
+        /// The draft's text changed, here or in another of its boxes.
+        var mirrored: (NSTextView) -> Void = { _ in }
         var rewrapped: () -> Void = {}
+        var draft: LiveDraft? { didSet { if draft !== oldValue { join() } } }
+        /// The text view shows `draft` itself: nothing SwiftUI has for it counts.
+        var isJoined: Bool { draft != nil && observedEditor?.textContentStorage === draft?.content }
         private weak var observedEditor: NSTextView?
         override func setFrameSize(_ size: NSSize) {
             let was = frame.width
@@ -141,11 +153,6 @@ struct Composer: View {
         /// The press goes to the text beside it. Let go over or under its bounds, the text view would select from there
         /// to the text's start or end: such a press waits for its release, or for a drag into the text.
         override func mouseDown(with event: NSEvent) {
-            func text(in v: NSView) -> NSTextView? {
-                if let tv = v as? NSTextView { return contains(tv) ? tv : nil }
-                for v in v.subviews { if let tv = text(in: v) { return tv } }
-                return nil
-            }
             guard let window, let tv = window.contentView.flatMap(text), let scroll = tv.enclosingScrollView else {
                 return super.mouseDown(with: event)
             }
@@ -169,6 +176,33 @@ struct Composer: View {
             }
         }
 
+        private func text(in v: NSView) -> NSTextView? {
+            if let tv = v as? NSTextView { return contains(tv) ? tv : nil }
+            for v in v.subviews { if let tv = text(in: v) { return tv } }
+            return nil
+        }
+
+        /// With the page in place, and the text view SwiftUI made in the box.
+        override func layout() {
+            super.layout()
+            join()
+        }
+
+        /// Puts the text view on the draft's text and undo, beside those in its other boxes.
+        private func join() {
+            guard let draft, !isJoined, let tv = observedEditor ?? window?.contentView.flatMap(text) else { return }
+            draft.show(in: tv)
+            guard tv.textContentStorage === draft.content else { return }
+            if let own = tv.delegate as? DraftDelegate {
+                own.draft = draft
+            } else {
+                let own = DraftDelegate(draft, tv.delegate)
+                tv.delegate = own
+                objc_setAssociatedObject(tv, &DraftDelegate.key, own, .OBJC_ASSOCIATION_RETAIN)
+            }
+            listen(to: tv)
+        }
+
         func contains(_ tv: NSTextView) -> Bool {
             guard !tv.isFieldEditor, let window, tv.window === window, let scrollView = tv.enclosingScrollView else {
                 return false
@@ -179,6 +213,7 @@ struct Composer: View {
         /// AppKit posts this before the first change. Focus and SwiftUI's update may still be pending.
         @objc func began(_ note: Notification) {
             guard let tv = note.object as? NSTextView, contains(tv) else { return }
+            join()
             listen(to: tv)
         }
 
@@ -196,14 +231,6 @@ struct Composer: View {
             observedEditor = tv
         }
 
-        /// AppKit registers typing on the text storage. The window's other editors share the same
-        /// undo manager, so clearing it outright would discard an unfinished description's edits.
-        func forgetUndo() {
-            guard let editor = observedEditor, let storage = editor.textStorage else { return }
-            editor.breakUndoCoalescing()
-            editor.undoManager?.removeAllActions(withTarget: storage)
-        }
-
         @objc func changed(_ note: Notification) {
             if let tv = note.object as? NSTextView { edited(tv, false) }
         }
@@ -211,15 +238,31 @@ struct Composer: View {
         /// AppKit can restore text through its backing storage without posting NSText.didChange.
         @objc func restored(_ note: Notification) {
             guard let tv = observedEditor, let storage = note.object as? NSTextStorage,
-                storage.editedMask.contains(.editedCharacters), let undo = tv.undoManager,
-                undo.isUndoing || undo.isRedoing
+                storage.editedMask.contains(.editedCharacters)
             else { return }
-            edited(tv, true)
+            if let undo = draft?.undo ?? tv.undoManager, undo.isUndoing || undo.isRedoing { edited(tv, true) }
+            if isJoined { mirrored(tv) }
         }
     }
+
+    /// SwiftUI's own delegate of a text view, but for Undo: that is the draft's, where the window's has the steps of
+    /// its other editors too. Lives as long as the text view, and the draft with it.
+    private final class DraftDelegate: NSObject, NSTextViewDelegate {
+        nonisolated(unsafe) static var key = 0
+        var draft: LiveDraft
+        /// Held: AppKit goes on telling this delegate of a text view that SwiftUI has let go of.
+        nonisolated(unsafe) private let swiftUI: NSTextViewDelegate?
+        init(_ draft: LiveDraft, _ swiftUI: NSTextViewDelegate?) { (self.draft, self.swiftUI) = (draft, swiftUI) }
+        func undoManager(for view: NSTextView) -> UndoManager? { draft.undo }
+        override func responds(to s: Selector!) -> Bool { super.responds(to: s) || swiftUI?.responds(to: s) == true }
+        override func forwardingTarget(for s: Selector!) -> Any? { swiftUI }
+    }
+
     private struct BoxView: NSViewRepresentable {
         let typed: Typed
+        let draft: LiveDraft?
         let edited: (NSTextView, Bool) -> Void
+        let mirrored: (NSTextView) -> Void
         let rewrapped: () -> Void
         func makeNSView(context: Context) -> Box {
             let box = Box()
@@ -228,12 +271,16 @@ struct Composer: View {
                 box, selector: #selector(Box.began), name: NSText.didBeginEditingNotification, object: nil)
             return box
         }
-        func updateNSView(_ box: Box, context: Context) { (box.edited, box.rewrapped) = (edited, rewrapped) }
+        func updateNSView(_ box: Box, context: Context) {
+            (box.edited, box.mirrored, box.rewrapped) = (edited, mirrored, rewrapped)
+            box.draft = draft
+        }
     }
 
     /// The text as it reads on screen.
     private var current: String {
-        if let ahead = typed.ahead, ahead.over == text { ahead.text } else { text }
+        if let draft { return draft.latest }
+        return if let ahead = typed.ahead, ahead.over == text { ahead.text } else { text }
     }
 
     /// `NSTextView.string` as a String of its own, read in one go: bridged, every character costs a message.
@@ -254,6 +301,7 @@ struct Composer: View {
 
     /// `typed` as it was at the key, not `self.typed`: once its page is gone, a view's state reads as new.
     private func handOver(_ typed: Typed) {
+        draft?.handOver()
         guard let ahead = typed.ahead else { return }
         typed.ahead = nil
         Self.waiting = nil
@@ -274,10 +322,19 @@ struct Composer: View {
     private func edited(_ tv: NSTextView, onlyIfChanged: Bool) {
         let written = Self.text(of: tv)
         if onlyIfChanged, written.utf8.elementsEqual(current.utf8) { return }
+        if let draft, typed.box?.isJoined == true {
+            if !draft.isAhead {
+                Self.handOverTyping()  // another composer's
+                Self.waiting = { [weak draft] in draft?.handOver() }
+            }
+            draft.typed(written, in: tv)
+        }
         // Before anything else: a page made anew for the same issue the next moment takes the owner's text with it.
         keep(written)
         let typed = typed
-        if typed.ahead == nil || typed.ahead?.over != text {
+        if draft != nil {
+            // `draft` has it, or `keep` gave it that of a text view which could not join.
+        } else if typed.ahead == nil || typed.ahead?.over != text {
             Self.handOverTyping()  // another composer's
             typed.ahead = (written, text)
             Self.waiting = { handOver(typed) }
@@ -294,13 +351,18 @@ struct Composer: View {
             let caret = min(tv.selectedRange().location, s.length)
             let start = max(caret - 256, 0)
             suggest(before: s.substring(with: NSRange(location: start, length: caret - start))[...])
-            if outgrown(tv) { looks += 1 }
+            if draft == nil, outgrown(tv) { looks += 1 }
         }
+    }
+
+    /// After every edit of the draft, in whichever box.
+    private func mirrored(_ tv: NSTextView) {
+        DispatchQueue.main.async { if outgrown(tv) { looks += 1 } }
     }
 
     /// The box is sized by the text as of its last look, which can be words behind.
     private func rewrapped() {
-        guard typed.ahead != nil else { return }
+        guard typed.ahead != nil || draft?.isAhead == true else { return }
         DispatchQueue.main.async { looks += 1 }  // not in the layout pass that brought the width
     }
 
@@ -551,8 +613,10 @@ struct Composer: View {
     /// don't repeatedly traverse that storage on the main thread (CON-315).
     var editorText: Binding<String> {
         Binding(
-            get: { current },
+            // The box's draft: SwiftUI can still have this from the draft before.
+            get: { typed.box?.draft?.latest ?? current },
             set: { value in
+                guard typed.box?.isJoined != true else { return }  // the draft has it
                 let value = Self.native(value)
                 typed.ahead = nil
                 text = value
@@ -571,6 +635,7 @@ struct Composer: View {
     }
 
     private func update(for shown: String) -> AnyObject {
+        if typed.box?.isJoined == true { return typed }
         guard let tv = textView, !tv.hasMarkedText(),
             Self.text(of: tv).utf8.elementsEqual(shown.utf8)
         else { return NSObject() }
@@ -614,7 +679,10 @@ struct Composer: View {
             }
             // In front: what SwiftUI draws for the box takes the clicks from a view behind it.
             // And its own pointer: without a style, even none, SwiftUI keeps the arrow over it.
-            .overlay(BoxView(typed: typed, edited: edited, rewrapped: rewrapped).pointerStyle(nil))
+            .overlay(
+                BoxView(typed: typed, draft: draft, edited: edited, mirrored: mirrored, rewrapped: rewrapped)
+                    .pointerStyle(nil)
+            )
             // ⌘V with files or an image on the pasteboard: upload them and link them here, instead of
             // letting the text view paste the file paths.
             .background(
@@ -701,8 +769,11 @@ struct Composer: View {
                 // The attachment is already on its issue. A different editor must not receive the link or focus.
                 guard typed.uploadSession == session else { return }
                 let link = "[\(image.name)](\(url.absoluteString))"
-                if textView != nil {
+                if textView != nil, typed.box?.draft === draft {
                     wrap(link, "")
+                } else if let tv = draft?.boxes.first {  // as below, and ⌘Z takes it back
+                    tv.breakUndoCoalescing()
+                    tv.insertText(link, replacementRange: NSRange(location: tv.string.utf16.count, length: 0))
                 } else {  // Its author has moved on: the keyboard stays where it is now (CON-496).
                     handOver(typed)
                     text += link
