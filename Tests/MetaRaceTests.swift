@@ -12,7 +12,8 @@ import XCTest
 /// A project's boards are the scrum boards 0 and 1, the first with sprints 1 and 2, the other 11 and 12, the lower one
 /// active; every board has a quick filter that only R-2 passes.
 final class BoardStub: StubProtocol {
-    /// What a board asked for its sprints answers instead: an HTTP status, or 0 for no network.
+    /// What a board asked for its sprints answers instead: an HTTP status, or 0 for no network. Board -1 is the
+    /// project's list of boards.
     static let refused = Mutex<[Int: Int]>([:])
     /// Each rank asked for: its method, path and body.
     static let ranks = Mutex<[String]>([])
@@ -41,6 +42,7 @@ final class BoardStub: StubProtocol {
                 #"{"type":"kanban","columnConfig":{"columns":[{"name":"Board \#(id)","statuses":[{"id":"1"}]}]},"ranking":{\#(id == 6 ? "" : #""rankCustomFieldId":7"#)}}"#
         case "quickfilter": body = #"{"values":[{"id":\#(id),"name":"Two","jql":"key = R-2"}]}"#
         case "board":
+            status = Self.refused.withLock { $0[-1] } ?? 200
             body = #"{"values":[{"id":0,"name":"0","type":"scrum"},{"id":1,"name":"1","type":"scrum"}],"isLast":true}"#
         case "sprint":
             if let refusal = Self.refused.withLock({ $0[id] }) {
@@ -755,21 +757,47 @@ final class MetaRaceTests: XCTestCase {
         }
     }
 
-    /// A project's sprints with one board cut off by the network are kept nowhere: the next page asks again.
-    func testSprintsMissingABoardTheNetworkCutOffAreNotKept() async {
-        BoardStub.refused.withLock { $0 = [1: 0] }
-        let partial = await state.sprints(project: "R")
-        XCTAssertEqual(partial.map(\.id), [1, 2])
-        await DiskCache.drained()
-        let kept = await state.cachedSprints(project: "R")
-        XCTAssertEqual(kept, [])
-        BoardStub.refused.withLock { $0 = [:] }
-        let whole = await state.sprints(project: "R")
-        XCTAssertEqual(whole.map(\.id), [1, 2, 11, 12])
+    /// A project's sprints with one board cut off by the network, or failed by Jira, are kept nowhere: the next page
+    /// asks again.
+    func testSprintsMissingABoardThatDidNotAnswerAreNotKept() async throws {
+        for failure in [0, 500] {
+            BoardStub.refused.withLock { $0 = [1: failure] }
+            let partial = await state.sprints(project: "R\(failure)")
+            XCTAssertEqual(partial.map(\.id), [1, 2])
+            await DiskCache.drained()
+            let kept = await state.cachedSprints(project: "R\(failure)")
+            XCTAssertEqual(kept, [])
+            BoardStub.refused.withLock { $0 = [:] }
+            let whole = await state.sprints(project: "R\(failure)")
+            XCTAssertEqual(whole.map(\.id), [1, 2, 11, 12])
+
+            // Nor do they replace the last run's.
+            _ = await state.sprints(project: "K\(failure)")
+            await DiskCache.drained()
+            BoardStub.refused.withLock { $0 = [1: failure] }
+            let later = AccountState(account: state.account)
+            _ = await later.sprints(project: "K\(failure)")
+            try await Task.sleep(for: .milliseconds(300))  // the fresh ones land behind them
+            await DiskCache.drained()
+            for state in [later, AccountState(account: state.account)] {
+                let known = await state.cachedSprints(project: "K\(failure)")
+                XCTAssertEqual(known.map(\.id), [1, 2, 11, 12])
+            }
+        }
         // A board Jira refuses has none.
         BoardStub.refused.withLock { $0 = [1: 403] }
         let refused = await state.sprints(project: "S")
         XCTAssertEqual(refused.map(\.id), [1, 2])
+
+        // Its no to the project's boards stands for the session (CON-239), a failure does not.
+        for (status, later) in [(403, []), (500, [1, 2, 11, 12])] {
+            BoardStub.refused.withLock { $0 = [-1: status] }
+            let none = await state.sprints(project: "T\(status)")
+            XCTAssertEqual(none, [])
+            BoardStub.refused.withLock { $0 = [:] }
+            let next = await state.sprints(project: "T\(status)")
+            XCTAssertEqual(next.map(\.id), later)
+        }
     }
 }
 

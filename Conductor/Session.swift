@@ -1001,8 +1001,10 @@ final class AccountState: Identifiable {
         let boards: [Board]
         do { boards = try await client.boards(project: project) } catch {
             // Jira's no stands for the session (a Data Center project without a board answers one), so a page
-            // does not ask again on every open; offline, the next page does.
-            if !error.isOffline, !error.isCancelled { sprintsByProject[project] = sprintsByProject[project] ?? [] }
+            // does not ask again on every open; after any other failure, the next page does.
+            if [400, 403, 404].contains((error as? JiraError)?.status) {
+                sprintsByProject[project] = sprintsByProject[project] ?? []
+            }
             return sprintsByProject[project] ?? []
         }
         let tasks = boards.filter { $0.type == "scrum" }.map { b in
@@ -1011,11 +1013,13 @@ final class AccountState: Identifiable {
         var all: [Sprint] = []
         var unanswered = false
         for t in tasks {
-            do { all += try await t.value } catch { unanswered = unanswered || error.isOffline || error.isCancelled }
+            // Only Jira's no is a board without sprints, as in `BoardStore.loadBoard`.
+            do { all += try await t.value } catch let error as JiraError where [400, 403, 404].contains(error.status) {
+            } catch { unanswered = true }
         }
         var seen = Set<Int>()
         let unique = all.filter { seen.insert($0.id).inserted }
-        // A list short of a board the network cut off replaces neither the known one nor the copy on disk.
+        // A list short of a board that did not answer replaces neither the known one nor the copy on disk.
         if unanswered { return sprintsByProject[project] ?? unique }
         sprintsByProject[project] = unique
         DiskCache.saveAsync(unique, account: account, name: "sprints-\(project)")
