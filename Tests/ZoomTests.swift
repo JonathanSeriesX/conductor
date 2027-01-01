@@ -280,6 +280,35 @@ import XCTest
         XCTAssertEqual(size(row.interfaceZoom(2), width: 400), CGSize(width: 320, height: 160))
     }
 
+    /// The page of a draft deleted from its own window has nothing to draw until Drafts lets its selection go: the
+    /// zoom around it then had no subview to measure, and the app crashed (CON-504).
+    func testADraftDeletedWhileShownLeavesAnEmptyPage() {
+        let request = CreateRequest()
+        Drafts.shared.set(CreateDraft(request: request, summary: "Selected"))
+        defer { Drafts.shared.removeCreate(request.id) }
+        let page = SettledMinimum { DraftDetail(selection: .constant(.create(request.id))).interfaceZoom(1) }
+        let host = NSHostingView(rootView: page.environment(Session(accounts: [])))
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 600, height: 400), styleMask: .titled, backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.orderFrontRegardless()
+        func scrolls(_ view: NSView) -> Int {
+            (view is NSScrollView ? 1 : 0) + view.subviews.reduce(0) { $0 + scrolls($1) }
+        }
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        }
+        settle()
+        XCTAssertGreaterThan(scrolls(host), 0, "the draft's page")
+        Drafts.shared.removeCreate(request.id)
+        settle()
+        XCTAssertEqual(scrolls(host), 0, "nothing left of it")
+    }
+
     func testFormFitsScreenInBothDirections() {
         let limit = CGSize(width: 1200, height: 720)
         XCTAssertEqual(AppZoom.fitting(2.3, size: CGSize(width: 640, height: 300), limit: limit), 1.875)

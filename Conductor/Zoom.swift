@@ -90,13 +90,15 @@ private struct ZoomLayout: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let size = subviews[0].sizeThatFits(inner(proposal))
+        // A page can have nothing to draw for a pass: a draft just deleted from its own window (CON-504).
+        guard let page = subviews.first else { return .zero }
+        let size = page.sizeThatFits(inner(proposal))
         let factor = AppZoom.fitting(scale, size: size, limit: limit)
         return CGSize(width: size.width * factor, height: size.height * factor)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: inner(proposal))
+        subviews.first?.place(at: bounds.origin, proposal: inner(proposal))
     }
 }
 
