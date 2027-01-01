@@ -1879,6 +1879,9 @@ final class Session {
 
     /// Handles `conductor://issue/KEY`, `conductor://open?url=…` and plain Jira browse URLs.
     func open(url: URL) {
+        #if DEBUG || PROBES
+            FrameProbe.shared.input("url")
+        #endif
         var target = url
         if url.scheme == "conductor" {
             if url.host() == "issue" {

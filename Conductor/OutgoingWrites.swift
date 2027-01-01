@@ -165,6 +165,27 @@ final class QuitDelegate: NSObject, NSApplicationDelegate {
         UNUserNotificationCenter.current().delegate = Notifier.shared
     }
 
+    /// Not before: the link that launched the app is SwiftUI's, which brings the windows up with it.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(openLink), forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL))
+    }
+
+    /// SwiftUI raises the main window to hand it a link, over the board or the issue the reader is in, and it then took
+    /// the keyboard as the link's window closed (CON-508). Only with no main window up is the link SwiftUI's: it makes one.
+    @MainActor @objc private func openLink(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue.flatMap(URL.init(string:))
+        else { return }
+        if NSApp.windows.contains(where: { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible }),
+            let session = IssueWindows.session
+        {
+            session.open(url: url)
+        } else {
+            NSApp.delegate?.application?(NSApp, open: [url])
+        }
+    }
+
     /// ⌘Q, the Dock's Quit, a logout and a restart all ask here first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         OutgoingWrites.shared.mayQuit { sender.reply(toApplicationShouldTerminate: true) }

@@ -570,12 +570,7 @@ struct RootView: View {
             openWindow(id: "login")
             dismissWindow(id: "main")
         }
-        .onOpenURL {
-            #if DEBUG || PROBES
-                FrameProbe.shared.input("url")
-            #endif
-            session.open(url: $0)
-        }
+        .onOpenURL { session.open(url: $0) }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
                 session.open(spotlightID: id)
