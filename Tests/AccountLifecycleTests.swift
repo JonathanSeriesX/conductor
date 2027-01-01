@@ -28,12 +28,20 @@ private final class AccountLifecycleStub: StubProtocol {
         var requests: Set<Route> = []
         var holds: Set<Route> = []
         var waiting: [Route: Unchecked<AccountLifecycleStub>] = [:]
+        var lists: [String] = []
     }
     private static let fixture = Mutex(Fixture())
 
     static func hold(_ route: Route) { fixture.withLock { _ = $0.holds.insert(route) } }
     static func saw(_ route: Route) -> Bool { fixture.withLock { $0.requests.contains(route) } }
     static func isWaiting(_ route: Route) -> Bool { fixture.withLock { $0.waiting[route] != nil } }
+    /// Whose first page of project LATE's list was asked for since the last call, by token.
+    static func takeLists() -> [String] {
+        fixture.withLock {
+            defer { $0.lists = [] }
+            return $0.lists.sorted()
+        }
+    }
 
     static func release(_ route: Route, displayName: String? = nil) {
         take(route)?.answer(route, displayName: displayName)
@@ -64,6 +72,9 @@ private final class AccountLifecycleStub: StubProtocol {
         let route = Route(request)
         let held = Self.fixture.withLock {
             $0.requests.insert(route)
+            if let query = request.url!.query(), query.contains("LATE"), query.contains("maxResults=50") {
+                $0.lists.append(route.token)
+            }
             guard $0.holds.remove(route) != nil else { return false }
             $0.waiting[route] = Unchecked(value: self)
             return true
@@ -96,6 +107,8 @@ private final class AccountLifecycleStub: StubProtocol {
             (status, body) = (200, #"{"values":[{"id":1,"name":"Old board","type":"kanban"}]}"#)
         case "search" where route.token == "list-request":
             (status, body) = (200, #"{"issues":[],"total":0}"#)
+        case "search" where route.token.hasPrefix("late-"):
+            (status, body) = (200, #"{"issues":[\#(issueJSON("LATE-1"))],"total":1}"#)
         case "preview":
             (status, body) = (200, route.token)
         case "icon":
@@ -758,6 +771,57 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertEqual(session.reloadTick, 2)
         await session.reconnect()
         XCTAssertEqual(session.reloadTick, 2)
+    }
+
+    /// CON-522: after Clear Cache the accounts sign in one by one, the window up with the first, and All Accounts went
+    /// on without the others. Each change of the accounts loads the list once, a launch with the caches there too.
+    func testAListAcrossAccountsLoadsOnceMoreAsAnotherSignsIn() async throws {
+        let (first, late, added) = (account("late-1"), account("late-2"), account("late-3"))
+        func window(_ session: Session) -> NSWindow {
+            session.lastFilters = ListFilters(project: "LATE")
+            let window = NSWindow(
+                contentRect: NSRect(x: -30_000, y: -30_000, width: 1100, height: 700),
+                styleMask: [.titled, .resizable],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: RootView().environment(session))
+            window.orderFrontRegardless()
+            return window
+        }
+        /// The list shows an issue of each of `accounts`, each asked for it once.
+        func loadedOnce(_ accounts: [Account], in window: NSWindow, line: UInt = #line) async throws {
+            func rows(_ view: NSView) -> Int? {
+                (view as? IssueOutline)?.numberOfRows ?? view.subviews.lazy.compactMap(rows).first
+            }
+            await waitFor("rows", line: line) { window.contentView.flatMap(rows) == accounts.count }
+            try await Task.sleep(for: .milliseconds(300))  // a second load would start behind the first
+            XCTAssertEqual(AccountLifecycleStub.takeLists(), accounts.map(\.token), line: line)
+        }
+
+        let route = AccountLifecycleStub.Route(late, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: [first, late])
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) && !session.isRestoring }
+        let cold = window(session)
+        defer { cold.close() }
+        try await loadedOnce([first], in: cold)
+        AccountLifecycleStub.release(route)
+        await restore.value
+        try await loadedOnce([first, late], in: cold)
+        _ = try await session.add(added)
+        try await loadedOnce([first, late, added], in: cold)
+        session.remove(added)
+        try await loadedOnce([first, late], in: cold)
+        await DiskCache.drained()
+
+        let relaunched = Session(accounts: [first, late])
+        XCTAssertFalse(relaunched.isRestoring)
+        let warm = window(relaunched)
+        defer { warm.close() }
+        await relaunched.restore()
+        try await loadedOnce([first, late], in: warm)
+        XCTAssertEqual(relaunched.reloadTick, 0)
     }
 
     func testLateRestoreDoesNotOverwriteProfileAfterReaddingIdenticalCredentials() async throws {

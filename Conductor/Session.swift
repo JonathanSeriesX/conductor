@@ -1087,7 +1087,8 @@ final class Session {
         }
     }
 
-    /// Bumped after any write to an issue, so every list redraws with the change; issue pages reload themselves.
+    /// Bumped after any write to an issue, so every list redraws with the change, and as another account signs in;
+    /// issue pages reload themselves.
     var listTick = 0
     /// Per issue key, so a page of the same issue in another window follows a write made here.
     var writeTicks: [String: Int] = [:]
@@ -1423,6 +1424,8 @@ final class Session {
         states.append(st)
         let order = stored.map(\.id)
         states.sort { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
+        // With no cache (after Clear Cache) the window is up with the first: All Accounts went on without the rest.
+        if states.count > 1 { listTick += 1 }
     }
 
     /// Never write a stale snapshot after a refresh races a sign-out, a reorder or another sign-in.
