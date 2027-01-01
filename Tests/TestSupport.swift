@@ -1,3 +1,4 @@
+import Quartz
 import XCTest
 
 @testable import Conductor
@@ -58,4 +59,17 @@ func requireQA(_ keys: [String]) throws {
         guard ContinuousClock.now < deadline else { return XCTFail(what, file: file, line: line) }
         try? await Task.sleep(for: .milliseconds(5))
     }
+}
+
+/// Takes Quick Look down if it is up, with a single `close()`: a second one while the panel fades out brings it back,
+/// and one before it is on screen, when `isVisible` is true already, does nothing.
+@MainActor func closeQuickLook() async {
+    guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible else {
+        return
+    }
+    await waitFor("Quick Look is not on screen") {
+        NSWindow.windowNumbers(options: .allSpaces)?.contains(panel.windowNumber as NSNumber) == true
+    }
+    panel.close()
+    await waitFor("Quick Look did not close") { !panel.isVisible }
 }

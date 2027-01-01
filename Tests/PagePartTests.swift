@@ -870,7 +870,7 @@ extension NSApplication {
         await waitFor("not here") { FileManager.default.fileExists(atPath: folder.appending(path: "7/a.txt").path) }
         try await Task.sleep(for: .milliseconds(200))  // time for it to open
         XCTAssertNil(store.previewURL)
-        if QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared().close() }
+        await closeQuickLook()
     }
 
     private func picture(_ w: NSWindow) throws -> Data {

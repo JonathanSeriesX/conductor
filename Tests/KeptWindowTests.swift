@@ -68,6 +68,7 @@ private struct Switched: View {
 
     override func tearDown() async throws {
         ageClock = { .now }
+        await closeQuickLook()
         for w in NSApp.windows where w.delegate is IssueWindowController && w.isVisible { w.close() }
         try await Task.sleep(for: .milliseconds(100))  // their bookkeeping
         UserDefaults.conductor.set(hint, forKey: "lastIssueWindows")
@@ -283,7 +284,6 @@ private struct Switched: View {
         store.previewURL = file
         try await Task.sleep(for: .seconds(1))
         let panel = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
-        if panel { QLPreviewPanel.shared().close() }
         XCTAssertFalse(window.isVisible)
         XCTAssertFalse(panel)
     }
@@ -316,11 +316,7 @@ private struct Switched: View {
         for _ in 1...2 {
             try XCTUnwrap(thread(window.contentView)).onPreview(attachment)
             await waitFor("not open") { store.previewURL != nil && open() }
-            // Again until it goes: a panel still on its way up does not close.
-            await waitFor("not closed") {
-                if open() { QLPreviewPanel.shared().close() }
-                return !open()
-            }
+            await closeQuickLook()
             await waitFor("still set") { store.previewURL == nil }
         }
     }
