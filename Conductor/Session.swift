@@ -1069,6 +1069,8 @@ final class Session {
     func announce(_ targets: Set<IssueTarget>, change: ((inout Issue) -> Void)? = nil) {
         issueChanges.send(IssueChange(targets: targets, change: change))
     }
+    /// An issue made here, for the boards: a list loads again, a board asks for its card.
+    let created = PassthroughSubject<IssueTarget, Never>()
     var draftsRequested = false
     var outboxRequested: UUID?
     var focusSearchRequested = false

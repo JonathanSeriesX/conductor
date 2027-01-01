@@ -269,7 +269,7 @@ final class BoardStore {
         func current() -> Bool { gen == generation && state?.accepts(client) != false }
         let versions = state?.writes.versions ?? [:]
         let asked = Date.now
-        let jql = quickFilters.filter { activeFilters.contains($0.id) }.map { "(\($0.jql))" }.joined(separator: " AND ")
+        let jql = filters.joined(separator: " AND ")
         var all: [Issue] = []
         var truncated = false
         let (id, sprintID, filter) = (board.id, sprint?.id, jql.isEmpty ? nil : jql)
@@ -387,6 +387,26 @@ final class BoardStore {
             change.change?(&cards[i])
         }
         issues = cards
+    }
+
+    /// The quick filters that are on, as JQL.
+    private var filters: [String] { quickFilters.filter { activeFilters.contains($0.id) }.map { "(\($0.jql))" } }
+
+    /// Adds the card of an issue just created, if the board, its sprint and its quick filters hold it. That one card is
+    /// asked for, not the whole board again. A subtask folds into its parent, whose count is asked for too.
+    /// ponytail: last, where Jira ranks a new issue; on a board in another order the next load moves it to its place.
+    func add(_ key: String, client: JiraClient) async {
+        guard let board else { return }
+        let gen = generation
+        let found = try? await client.boardIssues(
+            board.id, sprint: sprint?.id, jql: (["key = \(key)"] + filters).joined(separator: " AND "), maxResults: 1,
+            written: state?.writes.recent ?? [])
+        guard gen == generation, let card = found?.issues.first, !keys.contains(key) else { return }
+        issues.append(card)
+        saveSnapshot()
+        if card.fields.issuetype.isSubtask, let parent = card.fields.parent?.key, keys.contains(parent) {
+            await refresh([parent], client: client)
+        }
     }
 
     /// Refetches the cards a write touched, in place; the rest of the board stays exactly where it was.
@@ -791,6 +811,9 @@ struct BoardView: View {
         }
         .onReceive(session.issueChanges) { change in
             if let state { store.apply(change, account: state.id) }
+        }
+        .onReceive(session.created) { issue in
+            if let state, issue.accountID == state.id { Task { await store.add(issue.key, client: state.client) } }
         }
         .onAppear { if let state { store.restore(state, project: projectKey) } }
         // Re-runs once sign-in completes after a restored launch.

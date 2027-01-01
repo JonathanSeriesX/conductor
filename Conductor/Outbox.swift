@@ -248,8 +248,11 @@ final class Outbox {
         items.removeAll { $0.id == item.id }
         session.state(item.accountID)?.writes.committed(receipt.key, id: receipt.issueID)
         session.touched(receipt.key)
-        if case .create(let draft, _) = item.content, !draft.parentKey.isEmpty {
-            session.touched(draft.parentKey.trimmingCharacters(in: .whitespaces).uppercased())
+        if case .create(let draft, _) = item.content {
+            session.created.send(IssueTarget(accountID: item.accountID, key: receipt.key))
+            if !draft.parentKey.isEmpty {
+                session.touched(draft.parentKey.trimmingCharacters(in: .whitespaces).uppercased())
+            }
         }
     }
 

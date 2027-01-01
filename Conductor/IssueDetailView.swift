@@ -3519,9 +3519,7 @@ private struct WindowTitle: View {
         // key button was "QA-18 [QA] Parent" too.
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: title?.key ?? key))
-        .onChange(
-            of: [issue?.key, issue?.parent?.key, issue?.icon?.absoluteString], initial: true
-        ) {
+        .onChange(of: issue, initial: true) {
             guard let issue else { return }
             let b = back != nil
             // A step to another issue. Started in the update that builds the next page, which blocks the main thread

@@ -169,6 +169,7 @@ struct DraftRow: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(selected ? .primary : Color.draftInk(scheme))
                 .frame(width: 19, height: 17).opacity(posted ? 0.55 : 1)
+                .accessibilityHidden(true)  // the line under the title says what the draft is
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(verbatim: entry.title).fontWeight(.semibold).lineLimit(2)
@@ -179,7 +180,7 @@ struct DraftRow: View {
                             if delivery.busy {
                                 ProgressView().controlSize(.mini)
                             } else {
-                                Image(systemName: delivery.symbol)
+                                Image(systemName: delivery.symbol).accessibilityHidden(true)
                             }
                             Text(verbatim: delivery.title).lineLimit(1)
                         }.font(.subheadline.weight(.medium)).foregroundStyle(

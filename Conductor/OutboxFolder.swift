@@ -276,6 +276,7 @@ private struct PostDetail: View {
                 } else {
                     Image(systemName: delivery.symbol).font(.system(size: 16, weight: .medium))
                         .foregroundStyle(delivery.posted ? .green : Color.draftInk(scheme))
+                        .accessibilityHidden(true)  // the title beside it says the same
                 }
             }.frame(width: 26, height: 17)
             VStack(alignment: .leading, spacing: 5) {

@@ -72,7 +72,8 @@ final class BoardStub: StubProtocol {
                 ? end < total ? #""isLast":false,"nextPageToken":"t\#(end)""# : #""isLast":true"#
                 : #""total":\#(total),"startAt":\#(start),"maxResults":100"#
             let two = value("jql")?.contains("R-2") == true
-            let cards = (start + 1..<end + 1).filter { !two || $0 == 2 }.map {
+            let new = value("jql")?.hasPrefix("key = R-4") == true  // created since the board was loaded
+            let cards = (new ? 4..<5 : start + 1..<end + 1).filter { !two || $0 == 2 }.map {
                 #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task","subtask":\#(id == 3 && $0 == 2)},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : id == 3 && $0 == 2 ? 9 : $0):"}}"#
             }
             body = #"{"issues":[\#(cards.joined(separator: ","))],\#(paging)}"#
@@ -268,6 +269,52 @@ private final class NewIssueStub: StubProtocol {
         XCTAssertEqual(m.fields, [])
         XCTAssertEqual(m.error, "Couldn't load the fields for Story.")
         XCTAssertFalse(m.isLoadingMeta)
+    }
+
+    /// CON-510: ⌫ in the empty label field takes the last label back; in a field with text it deletes a letter.
+    func testBackspaceInTheEmptyLabelFieldTakesTheLastLabelBack() async throws {
+        let session = Session(accounts: [account])
+        session.attach(state(account, projects: "QA"))
+        let request = CreateRequest(accountID: account.id, projectKey: "QA")
+        Drafts.shared.set(
+            CreateDraft(
+                request: request, accountID: account.id, projectKey: "QA",
+                type: IssueType(id: "4", name: "Story", iconUrl: nil, subtask: false), summary: "s",
+                labels: ["one", "two"]))
+        defer { Drafts.shared.removeCreate(request.id) }
+        let window = NSWindow(
+            contentViewController: NSHostingController(
+                rootView: CreateIssueView(request: request, session: session).environment(session)))
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.layoutIfNeeded()
+        func fields(_ v: NSView) -> [NSTextField] { [v as? NSTextField].compactMap { $0 } + v.subviews.flatMap(fields) }
+        let field = try XCTUnwrap(
+            fields(try XCTUnwrap(window.contentView)).first {
+                $0.placeholderString == "Add label" || $0.placeholderAttributedString?.string == "Add label"
+            })
+        try await Task.sleep(for: .milliseconds(200))  // the window gives the summary the keyboard as it opens
+        window.makeFirstResponder(field)
+        func backspace() throws {
+            window.sendEvent(
+                try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false,
+                        keyCode: 51)))
+        }
+        var labels: [String]? { Drafts.shared.creates.first { $0.id == request.id }?.labels }
+        try backspace()
+        await waitFor("the last label stayed") { labels == ["one"] }
+
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText("ab", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        try backspace()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(editor.string, "a")
+        XCTAssertEqual(labels, ["one"])
     }
 
     /// The clone's priority waits for the create screen that offers it, and is dropped by one that does not.
@@ -576,6 +623,26 @@ final class MetaRaceTests: XCTestCase {
         await restored.load(later, project: "R")
         XCTAssertEqual(restored.issues.map(\.key), ["R-2"])
         XCTAssertEqual(reopened(later).issues.map(\.key), ["R-1", "R-2", "R-3"])
+    }
+
+    /// CON-510: an issue created in the app joins the board in front for one card's request, unless a filter holds it
+    /// back, and stays when the window comes back.
+    func testANewIssueJoinsTheBoard() async throws {
+        let store = BoardStore()
+        await store.load(state, project: "R")
+        let filter = try XCTUnwrap(store.quickFilters.first)
+        await store.toggle(filter, client: state.client)
+        await store.add("R-4", client: state.client)
+        XCTAssertEqual(store.issues.map(\.key), ["R-2"])
+
+        await store.toggle(filter, client: state.client)
+        BoardStub.pages.withLock { $0 = [] }
+        await store.add("R-4", client: state.client)
+        await store.add("R-4", client: state.client)
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-2", "R-3", "R-4"])
+        XCTAssertEqual(
+            BoardStub.pages.withLock { $0 }.first, "\(cards)/0/sprint/1/issue jql=key = R-4&maxResults=1")
+        XCTAssertEqual(reopened(state).issues.map(\.key), ["R-1", "R-2", "R-3", "R-4"])
     }
 
     /// The sprint picked under a filter is the one the board reopens on, without another sprint's cards or only some

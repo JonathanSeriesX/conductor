@@ -127,6 +127,21 @@ private struct Switched: View {
         XCTAssertEqual(issue.animationBehavior, .none)
     }
 
+    /// CON-510: the comments follow their window from the start. The app that runs the tests is mostly not in front, and
+    /// its windows never turn key.
+    func testCommentsOfAWindowOpenedBehindAnotherAppAreGrey() async throws {
+        let target = try await shown("QA-14")
+        IssueWindows.open(target)
+        await IssueWindows.opening?.value
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        func rows(_ v: NSView) -> [CommentRowView] {
+            [v as? CommentRowView].compactMap { $0 } + v.subviews.flatMap(rows)
+        }
+        let shown = rows(try XCTUnwrap(window.contentView)).filter { !$0.isHidden }
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(shown.map(\.active), [window.isKeyWindow])
+    }
+
     func testMovingBetweenPreviewsLeavesTheSpareAloneUntilNeeded() async throws {
         let first = try await shown("QA-1")
         let next = try await shown("QA-2")

@@ -466,7 +466,7 @@ struct CreateIssueView: View {
                             .background(.quaternary.opacity(0.3), in: .capsule)
                             .onSubmit { addLabel() }
                             // ⌫ in the empty field takes the last chip back, as in Mail's address field.
-                            .onKeyPress(.delete) {
+                            .onKeyPress("\u{7F}") {  // the key sends U+007F; `.delete` is U+0008
                                 guard labelDraft.isEmpty, !m.labels.isEmpty else { return .ignored }
                                 m.labels.removeLast()
                                 return .handled
@@ -682,6 +682,7 @@ struct CreateIssueView: View {
                 UserDefaults.conductor.set("\(st.id)|\(m.project?.key ?? "")", forKey: "lastCreateProject")
                 st.writes.committed(created.key, id: created.id)  // or the lists reload before Jira's search has it
                 session.listTick += 1
+                session.created.send(IssueTarget(accountID: st.id, key: created.key))
                 // The parent's page lists its new subtask or child.
                 let parent = m.parentKey.trimmingCharacters(in: .whitespaces).uppercased()
                 if !parent.isEmpty { session.touched(parent) }

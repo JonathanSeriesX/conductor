@@ -592,19 +592,28 @@ private struct HostedEditor: View {
                     MainActor.assumeIsolated { self?.scrolledInPage() }
                 })
         }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+        for name in [
+            NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+        ] {
             observers.append(
                 NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        let active = self.window?.isKeyWindow ?? true
-                        for row in self.shown.values { row.active = active }
-                    }
+                    MainActor.assumeIsolated { self?.dimRows() }
                 })
         }
+        dimRows()
         needsLayout = true
         scheduleIdle()
     }
+
+    /// Whether the rows are in colour: a window on its way up in the active app is key in its first frame. SwiftUI lays
+    /// the rows out before they are in their window, and one opened behind another app never turns key.
+    private var active: Bool {
+        guard let window else { return true }
+        return window.isKeyWindow || (NSApp.isActive && !window.isVisible)
+    }
+
+    private func dimRows() { for row in shown.values { row.active = active } }
 
     /// The first row that can reach `y`.
     private func index(at y: CGFloat) -> Int {
@@ -729,7 +738,7 @@ private struct HostedEditor: View {
         guard row.key != key else { return }
         row.key = key
         row.show(c, text: text, buttons: own, reply: replies, editor: editing ? editorHost?.view : nil)
-        row.active = window?.isKeyWindow ?? true
+        row.active = active
     }
 
     /// Rows stay in the view, hidden while out of use: adding and removing them had AppKit rebuild its layer tree
