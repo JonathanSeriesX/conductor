@@ -108,7 +108,9 @@ private struct AccountSettings: View {
                                 .accessibilityHidden(true)  // the account's colour, beside its name
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(st?.title ?? host).fontWeight(.medium).lineLimit(1)
-                                Text(verbatim: "\(host)\n\(email)")
+                                // Too long for the line, it breaks before a dot or the "@", not inside a word.
+                                Text(verbatim: "\(host)\n\(email)".replacing(/[.@]/) { "\u{200B}\($0.output)" })
+                                    .accessibilityLabel(Text(verbatim: "\(host)\n\(email)"))
                                     .font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }

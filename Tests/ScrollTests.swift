@@ -176,6 +176,30 @@ final class ScrollTests: XCTestCase {
         XCTAssertNil(firstTable(in: NSView()))
     }
 
+    /// A description follows the title that wraps above it only for a reader inside it. Right to left, SwiftUI gives a
+    /// new page's text its width before its place, and the page opened that far down (CON-511).
+    @MainActor func testADescriptionMovedByThePageTakesAlongOnlyItsReader() throws {
+        final class Page: NSView { override var isFlipped: Bool { true } }
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let page = Page(frame: NSRect(x: 0, y: 0, width: 400, height: 1000))
+        scroll.documentView = page
+        window.contentView = scroll
+        let text = DescriptionTextView()
+        text.target = IssueTarget(accountID: UUID(), key: "QA-16")
+        text.frame = NSRect(x: 0, y: 0, width: 300, height: 600)
+        page.addSubview(text)
+        text.setFrameOrigin(NSPoint(x: 50, y: 138))
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 200))
+        text.setFrameOrigin(NSPoint(x: 50, y: 160))
+        XCTAssertEqual(scroll.contentView.bounds.minY, 222)
+    }
+
     @MainActor func testLargeSidebarRowsWrapLongProjectNames() throws {
         let session = Session(accounts: [])
         let account = Account(site: try XCTUnwrap(URL(string: "https://sidebar.invalid")), email: "e", token: "t")

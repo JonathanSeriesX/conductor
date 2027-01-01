@@ -1368,8 +1368,10 @@ struct DescriptionText: NSViewRepresentable {
         previous = frame
         guard let old, old.minY != frame.minY, old.width == frame.width, !inLiveResize else { return }
         let clip = scroll.contentView
-        let into = clip.bounds.minY + scroll.contentInsets.top - old.minY
-        guard into >= 0, into < min(old.height, frame.height) else { return }
+        let y = clip.bounds.minY + scroll.contentInsets.top
+        let into = y - old.minY
+        // At its top the page stays there: right to left, a new page's text gets its width before its place (CON-511).
+        guard y > 0.5, into >= 0, into < min(old.height, frame.height) else { return }
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + frame.minY - old.minY))
         scroll.reflectScrolledClipView(clip)
     }
@@ -1963,6 +1965,8 @@ final class CellBlock: NSTextTableBlock {
 /// A block with a gap above it. The frame TextKit hands `drawBackground` includes that margin, so a background
 /// is drawn in `box`, which leaves it out.
 class MarginBlock: NSTextBlock {
+    /// The text starts on the right, as TextKit aligns it.
+    static let rtl = NSParagraphStyle.defaultWritingDirection(forLanguage: nil) == .rightToLeft
     private let top: CGFloat
 
     init(topMargin: CGFloat) {
@@ -1998,7 +2002,7 @@ final class CodeBlock: MarginBlock {
 final class QuoteBlock: MarginBlock {
     override init(topMargin: CGFloat) {
         super.init(topMargin: topMargin)
-        setWidth(13, type: .absoluteValueType, for: .padding, edge: .minX)
+        setWidth(13, type: .absoluteValueType, for: .padding, edge: Self.rtl ? .maxX : .minX)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -2007,8 +2011,8 @@ final class QuoteBlock: MarginBlock {
     ) {
         let r = box(frameRect)
         NSColor.tertiaryLabelColor.setFill()
-        NSBezierPath(roundedRect: NSRect(x: r.minX, y: r.minY, width: 3, height: r.height), xRadius: 2, yRadius: 2)
-            .fill()
+        let x = Self.rtl ? r.maxX - 3 : r.minX
+        NSBezierPath(roundedRect: NSRect(x: x, y: r.minY, width: 3, height: r.height), xRadius: 2, yRadius: 2).fill()
     }
 }
 
@@ -2030,7 +2034,8 @@ final class PanelBlock: MarginBlock {
         icon = .symbol(symbol, size: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular, tint: tint)
         super.init(topMargin: topMargin)
         setWidth(12, type: .absoluteValueType, for: .padding)
-        setWidth(12 + icon.size.width + 10, type: .absoluteValueType, for: .padding, edge: .minX)
+        setWidth(
+            12 + icon.size.width + 10, type: .absoluteValueType, for: .padding, edge: Self.rtl ? .maxX : .minX)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -2042,7 +2047,9 @@ final class PanelBlock: MarginBlock {
         NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10).fill()
         let size = icon.size
         icon.draw(
-            in: NSRect(x: r.minX + 12, y: r.minY + 12, width: size.width, height: size.height), from: .zero,
+            in: NSRect(
+                x: Self.rtl ? r.maxX - 12 - size.width : r.minX + 12, y: r.minY + 12, width: size.width,
+                height: size.height), from: .zero,
             operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 }
