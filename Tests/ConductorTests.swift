@@ -2274,7 +2274,8 @@ final class NestAndBoardColumnTests: XCTestCase {
     @MainActor func testOffscreenRowsKeepTheirHeightsWhenShown() throws {
         let session = Session(accounts: [])
         let state = AccountState(account: Account(site: URL(string: "https://sizing.invalid")!, email: "e", token: "t"))
-        let sizer = IssueRowSizer()
+        // On a plain and a Retina display, and at a zoom on each (CON-529).
+        let sizers = ([1, 2, 1.1, 2.2, 2.6] as [CGFloat]).map { (pixels: $0, sizer: IssueRowSizer(pixels: $0)) }
         let visible = IssueTableRow()
         for (i, title) in [
             "Short", "مرحبا بكم في تجربة العناوين الطويلة", "Issue with an emoji 👩🏽‍💻 and a date",
@@ -2290,13 +2291,18 @@ final class NestAndBoardColumnTests: XCTestCase {
                     site: false, sort: .init(field: inset == 0 ? .due : .updated, descending: true),
                     selected: false, emphasized: false, above: false, below: false, expanded: false,
                     pending: false, stale: false, tips: false, toggle: nil)
-                visible.show(TableCell(content: .issue(row), separator: true, session: session), id: row.d.id)
                 let edge =
                     (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)])
                     .width + 66
-                for width: CGFloat in [edge - 0.5, edge, edge + 0.5, 420, 425.5, 650] {
-                    XCTAssertEqual(
-                        sizer.height(row, width: width), visible.height(width: width), "\(title) at \(width)")
+                for (pixels, sizer) in sizers {
+                    visible.show(
+                        TableCell(content: .issue(row), separator: true, session: session, pixels: pixels), id: row.d.id
+                    )
+                    for width: CGFloat in [edge - 0.5, edge, edge + 0.5, 420, 425.5, 650] {
+                        XCTAssertEqual(
+                            sizer.height(row, width: width), visible.height(width: width), accuracy: 0.001,
+                            "\(title) at \(width), \(pixels) pixels to a point")
+                    }
                 }
             }
         }

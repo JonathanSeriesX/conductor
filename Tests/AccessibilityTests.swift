@@ -10,6 +10,7 @@ private final class PickerStub: StubProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "picker.atlassian.net" }
     override func startLoading() {
         switch request.url!.lastPathComponent {
+        case "picker" where request.url!.query()!.contains("query=QA-17"): answer(#"{"sections":[]}"#)
         case "picker": answer(#"{"sections":[{"issues":[{"key":"QA-10"},{"key":"QA-1"}]}]}"#)
         case "myself": Self.signingIn.withLock { $0 = true }
         default: answer("{}", status: 403)
@@ -50,6 +51,9 @@ private final class PickerStub: StubProtocol {
         views.flatMap { $0.accessibilityChildren() ?? [] }.map { $0 as AnyObject }
             .first { $0.accessibilityLabel?() == name }
     }
+
+    /// What the window's last text field shows.
+    var typed: String? { views.compactMap { $0 as? NSTextField }.last { $0.isEditable }?.stringValue }
 
     /// Types into the window's last text field.
     func type(_ text: String) throws {
@@ -170,6 +174,27 @@ private final class PickerStub: StubProtocol {
         await waitFor { parent.element("Set")?.isAccessibilityEnabled?() == true }
         XCTAssertEqual(parent.element("Set")?.accessibilityPerformPress?(), true)
         XCTAssertEqual(saved, ["QA-1"])
+    }
+
+    /// The field went on showing the whole link when its key found nothing, as an issue that cannot be a parent (CON-529).
+    func testAPastedLinkReadsAsItsKeyWhateverItFinds() async throws {
+        let parent = SpokenWindow(ParentPicker(current: nil, jql: "project = QA") { _ in }.environment(\.jira, picker))
+        let link = SpokenWindow(LinkIssueView(key: "QA-2", types: []) { _, _, _ in }.environment(\.jira, picker))
+        for window in [parent, link] {
+            defer { window.close() }
+            try window.type("https://picker.atlassian.net/browse/QA-17")
+            await waitFor("the link stays") { window.typed == "QA-17" }
+        }
+    }
+
+    /// The same link pasted again searches again.
+    func testALinkPastedOverItsOwnKeyFindsTheIssueAgain() async throws {
+        let parent = SpokenWindow(ParentPicker(current: nil, jql: "project = QA") { _ in }.environment(\.jira, picker))
+        defer { parent.close() }
+        for _ in 1...2 {
+            try parent.type("https://picker.atlassian.net/browse/QA-1")
+            await waitFor { parent.typed == "QA-1" && parent.element("Set")?.isAccessibilityEnabled?() == true }
+        }
     }
 
     func testTheSignInButtonKeepsItsNameWhileBusy() async throws {

@@ -295,19 +295,26 @@ struct WatchersView<Toggle: View>: View {
     return link.key
 }
 
-/// The text of an issue picker's search field: a pasted link turns into its key, and `clear` drops what the query
-/// before found.
-@MainActor private func pickerText(
-    _ query: Binding<String>, on state: AccountState?, clear: @escaping @MainActor () -> Void
-) -> Binding<String> {
-    Binding(
-        get: { query.wrappedValue },
-        set: { text in
-            let next = pastedKey(text, on: state) ?? text
-            guard next != query.wrappedValue else { return }
-            query.wrappedValue = next
-            clear()
-        })
+/// An issue picker's search field: a pasted link turns into its key, and `clear` drops what the query before found.
+@MainActor private func issueField(
+    _ title: LocalizedStringKey, text query: Binding<String>, on state: AccountState?,
+    clear: @escaping @MainActor () -> Void
+) -> some View {
+    namedField(
+        title,
+        text: Binding(
+            get: { query.wrappedValue },
+            set: { text in
+                guard text != query.wrappedValue else { return }
+                query.wrappedValue = text
+                clear()
+            })
+    )
+    // Not in the binding: a field that hands over a link and gets a key back goes on showing the link until the next
+    // redraw, and a key that finds nothing brings none (CON-529).
+    .onChange(of: query.wrappedValue) { _, text in
+        if let key = pastedKey(text, on: state) { query.wrappedValue = key }
+    }
 }
 
 /// Sets or clears the parent: a key typed or picked from the search.
@@ -326,12 +333,11 @@ struct ParentPicker: View {
     @State private var results: [IssuePickerResult.Item] = []
     @FocusState private var focused: Bool
 
-    private var searchText: Binding<String> { pickerText($query, on: jira) { results = [] } }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
-            namedField("Key or search", text: searchText).textFieldStyle(.roundedBorder).focused($focused)
+            issueField("Key or search", text: $query, on: jira) { results = [] }
+                .textFieldStyle(.roundedBorder).focused($focused)
                 .onSubmit(save)
             List(results) { r in
                 Button {
@@ -391,8 +397,6 @@ struct LinkIssueView: View {
     @State private var picked: IssuePickerResult.Item?
     @FocusState private var linkFocused: Bool
 
-    private var searchText: Binding<String> { pickerText($query, on: jira) { (results, picked) = ([], nil) } }
-
     /// Every link type offers both directions, worded from this issue's side; once when both wordings are identical.
     var relations: [(id: String, label: String, type: LinkType, outward: Bool)] {
         types.flatMap { t in [(t.id + ">", t.outward, t, true), (t.id + "<", t.inward, t, false)] }
@@ -406,7 +410,7 @@ struct LinkIssueView: View {
                 ForEach(relations, id: \.id) { Text($0.label).tag($0.id) }
             }
             .accessibilityLabel("This issue")
-            namedField("Search issues by key or text", text: searchText)
+            issueField("Search issues by key or text", text: $query, on: jira) { (results, picked) = ([], nil) }
                 .textFieldStyle(.roundedBorder).focused($linkFocused)
                 .onSubmit {
                     if picked == nil { picked = results.first }

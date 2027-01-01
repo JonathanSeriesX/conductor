@@ -611,3 +611,82 @@ extension ListPatchTests {
         XCTAssertNil(owner)
     }
 }
+
+extension ListPatchTests {
+    /// CON-529. At a zoom a row takes a part of a point more than it was measured at out of the window: folded and
+    /// unfolded, a summary of two lines came back cut to one.
+    @MainActor func testRowsHaveRoomForTheirSummariesAtAnyZoomAndAfterAFold() throws {
+        let session = Session(accounts: [])
+        let state = AccountState(account: Account(site: URL(string: "https://fold.invalid")!, email: "e", token: "t"))
+        session.attach(state)
+        let long = String(repeating: "A summary that takes two lines ", count: 4)
+        func row(_ n: Int, _ summary: String, under parent: Int? = nil, level: Int = 0) throws -> ListRow {
+            let more = parent.map { #","parent":{"id":"\#($0)","key":"QA-\#($0)","fields":{"summary":"p"}}"# } ?? ""
+            let json = issueJSON("QA-\(n)", id: "\(n)", summary: summary, more: more)
+            var issue = try JSONDecoder().decode(Issue.self, from: Data(json.utf8))
+            issue.fields.issuetype.hierarchyLevel = level
+            return ListRow(issue: issue, state: state)
+        }
+        let epic = try row(2, "An epic", level: 1)
+        let rows =
+            try [
+                row(1, "Above"), epic, row(3, long, under: 2), row(4, "Its subtask", under: 3, level: -1),
+                row(5, "Short", under: 2), row(6, long, under: 2),
+            ] + (7...40).map { try row($0, $0.isMultiple(of: 2) ? long : "Below", under: $0 == 9 ? 99 : nil) }
+        func table(folded: Bool, zoom: CGFloat) -> some View {
+            let toggled: Set<String> = folded ? [epic.foldID] : []
+            let shown = DisplayRow.nest(rows, toggled: toggled, sort: .init(field: .created, descending: true))
+            return IssueTable(
+                rows: shown, footer: nil, selection: .constant([]), chips: 35,
+                content: { i in
+                    ListRowView(
+                        d: shown[i], site: false, sort: .init(), selected: false, emphasized: false, above: false,
+                        below: false, expanded: shown[i].isOpen(toggled), pending: false, stale: false, tips: false,
+                        toggle: shown[i].children.isEmpty ? nil : {})
+                }, session: session, menu: { _ in nil }, open: { _ in }, key: { _ in false }, lastShown: { _ in }
+            ).interfaceZoom(zoom)
+        }
+        func find(_ v: NSView) -> IssueOutline? { v as? IssueOutline ?? v.subviews.lazy.compactMap(find).first }
+        for zoom in [1, 1.1, 1.3] as [CGFloat] {
+            let host = NSHostingView(rootView: table(folded: false, zoom: zoom))
+            let window = NSWindow(
+                contentRect: NSRect(x: -30_000, y: -30_000, width: 460 * zoom, height: 700), styleMask: .borderless,
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFrontRegardless()
+            defer { window.close() }
+            func settle() {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+            }
+            settle()
+            let outline = try XCTUnwrap(find(host))
+            /// The heights of the rows in the window, each as high as what it draws in it.
+            func heights(_ when: String) throws -> [CGFloat] {
+                let rows = outline.rows(in: outline.visibleRect)
+                return try (rows.location..<NSMaxRange(rows)).map { i in
+                    let row = try XCTUnwrap(outline.rowView(atRow: i, makeIfNecessary: false))
+                    let cell = try XCTUnwrap(
+                        row.subviews.flatMap(\.subviews).lazy.compactMap {
+                            $0.nextResponder as? NSHostingController<TableCell>
+                        }.first)
+                    let height = outline.rect(ofRow: i).height
+                    XCTAssertEqual(
+                        cell.sizeThatFits(in: cell.view.frame.size).height, height, accuracy: 0.01,
+                        "row \(i) at \(zoom) \(when)")
+                    return height
+                }
+            }
+            let before = try heights("as it opens")
+            for folded in [true, false] {
+                withAnimation(.snappy(duration: 0.25)) { host.rootView = table(folded: folded, zoom: zoom) }
+                settle()
+            }
+            XCTAssertEqual(try heights("unfolded"), before)
+            outline.scrollRowToVisible(outline.numberOfRows - 1)
+            settle()
+            _ = try heights("at the end")
+        }
+    }
+}

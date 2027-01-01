@@ -91,6 +91,7 @@ struct IssueTable: NSViewRepresentable {
 
     func updateNSView(_ sv: NSScrollView, context: Context) {
         context.coordinator.keepPlace(whenZoomingTo: context.environment.interfaceScale)
+        context.coordinator.pixels = context.environment.displayScale
         // The list's two paces: a fold's, and the 0.35 s glide of rows that changed places.
         let animation = context.transaction.animation
         // The chips join the safe area, so AppKit's insets and the pocket under the toolbar take them in.
@@ -153,9 +154,12 @@ struct TableCell: View, Equatable {
     /// The line under the row. The list drew none under a selected row or over one.
     let separator: Bool
     let session: Session
+    /// Pixels to a point where the table is, the zoom included: text takes whole pixels. Out of the window a row does
+    /// not know them, and measured there at a zoom it came out a point short of what it takes in the window.
+    var pixels: CGFloat = 1
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.content == b.content && a.separator == b.separator && a.session === b.session
+        a.content == b.content && a.separator == b.separator && a.session === b.session && a.pixels == b.pixels
     }
 
     var body: some View {
@@ -211,7 +215,7 @@ struct TableCell: View, Equatable {
         .background {
             if case .issue(let row) = content { row.selectionBlock }
         }
-        .environment(session)
+        .environment(session).environment(\.displayScale, pixels)
     }
 }
 
@@ -276,7 +280,15 @@ private struct ListRowLabelStyle: LabelStyle {
         }
     }
 
-    private let host = NSHostingController(rootView: Part.title(""))
+    /// `part` at the table's pixels (see `TableCell.pixels`).
+    private struct Scaled: View {
+        let part: Part
+        let pixels: CGFloat
+        var body: some View { part.environment(\.displayScale, pixels) }
+    }
+
+    private let pixels: CGFloat
+    private let host: NSHostingController<Scaled>
     private var parentHeight: CGFloat?
     private var days = [String: CGFloat]()
     private var badges = [String: CGFloat]()
@@ -284,7 +296,9 @@ private struct ListRowLabelStyle: LabelStyle {
     private lazy var two = size(.title("M\nM")).height
     private let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]
 
-    init() {
+    init(pixels: CGFloat) {
+        self.pixels = pixels
+        host = NSHostingController(rootView: Scaled(part: .title(""), pixels: pixels))
         host.sizingOptions = []
         host.sceneBridgingOptions = []
         host.safeAreaRegions = []
@@ -292,7 +306,7 @@ private struct ListRowLabelStyle: LabelStyle {
     }
 
     private func size(_ part: Part, width: CGFloat = .greatestFiniteMagnitude) -> NSSize {
-        host.rootView = part
+        host.rootView = Scaled(part: part, pixels: pixels)
         return host.sizeThatFits(in: NSSize(width: width, height: .greatestFiniteMagnitude))
     }
 
@@ -606,8 +620,12 @@ extension IssueTable {
         /// The sum and count of the measured heights in `heights`, for `standIn`.
         private var measuredSum: CGFloat = 0
         private var measuredCount = 0
-        /// What every row's height depends on: the account tag and the date the order shows.
+        /// What every row's height depends on: the account tag, the date the order shows and `pixels`.
         private var layout: [AnyHashable] = []
+        /// See `TableCell.pixels`.
+        var pixels: CGFloat = 1 {
+            didSet { if pixels != oldValue { issueSizer = nil } }
+        }
         /// The table is being changed from here: its selection callbacks are not the user's.
         private var applying = false
         /// The table is in its window. Before that it has no rows: AppKit laid out every row that fitted at the
@@ -644,7 +662,7 @@ extension IssueTable {
         private var before: [String: NSRect] = [:]
         /// Measures rows the table does not show: one row view takes each in turn.
         private lazy var sizer = IssueTableRow()
-        private lazy var issueSizer = IssueRowSizer()
+        private var issueSizer: IssueRowSizer?
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
         deinit {
@@ -682,10 +700,11 @@ extension IssueTable {
             guard let p = parent else { return nil }
             if i < p.rows.count {
                 let line = Self.separates(i, of: p.rows.count) { p.selection.contains(p.rows[$0].row.target) }
-                return TableCell(content: .issue(p.content(i)), separator: line, session: p.session)
+                return TableCell(content: .issue(p.content(i)), separator: line, session: p.session, pixels: pixels)
             }
             guard i == p.rows.count, let f = p.footer else { return nil }
-            return TableCell(content: f == .spinner ? .spinner : .caption, separator: false, session: p.session)
+            return TableCell(
+                content: f == .spinner ? .spinner : .caption, separator: false, session: p.session, pixels: pixels)
         }
 
         /// The line under row `i` of `count` issue rows, as the List drew it: none at a selected row or over one, and
@@ -782,8 +801,8 @@ extension IssueTable {
             parent = p
             guard let outline else { return }
             var relaid = false
-            if let r = p.rows.first.map({ _ in p.content(0) }), case let l = Self.layout(site: r.site, sort: r.sort),
-                l != layout
+            if let r = p.rows.first.map({ _ in p.content(0) }),
+                case let l = Self.layout(site: r.site, sort: r.sort) + [pixels], l != layout
             {
                 layout = l
                 heights = heights.mapValues { ($0.key, -1, $0.height) }
@@ -1637,7 +1656,9 @@ extension IssueTable {
             let v = shown ?? (keep ? prepared[id] ?? spare.popLast() ?? IssueTableRow() : sizer)
             let h: CGFloat
             if v === sizer, case .issue(let row) = c.content, !row.d.row.issue.isEpic {
-                h = issueSizer.height(row, width: width)
+                let issues = issueSizer ?? IssueRowSizer(pixels: pixels)
+                issueSizer = issues
+                h = issues.height(row, width: width)
             } else {
                 v.show(c, id: id)
                 if keep, shown == nil { prepared[id] = v }
