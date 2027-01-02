@@ -618,6 +618,56 @@ final class ScrollTests: XCTestCase {
         }
     }
 
+    /// CON-590. All Projects of the last account, shut with no row after it, raised an exception as it was drawn.
+    @MainActor func testAllProjectsOfTheLastAccountShutsAsTheLastRow() throws {
+        struct Sidebar: View {
+            @State var filters: ListFilters
+            @FocusState var focused: Bool
+            var body: some View { SidebarView(filters: $filters, focused: $focused) }
+        }
+        for accounts in 1...2 {
+            let session = Session(accounts: [])
+            for n in 1...accounts {
+                let site = try XCTUnwrap(URL(string: "https://last-\(n).invalid"))
+                let state = AccountState(account: Account(site: site, email: "e", token: "t"))
+                state.projects = ["ONE", "TWO", "THREE"].map {
+                    Project(id: $0, key: $0, name: $0, projectTypeKey: nil, avatarUrls: nil, favourite: false)
+                }
+                session.attach(state)
+            }
+            let ids = session.states.map(\.id)
+            defer { for id in ids { UserDefaults.conductor.removeObject(forKey: "allProjectsExpanded.\(id)") } }
+            var project = ListFilters()
+            (project.account, project.project) = (ids.last, "TWO")
+            // A project of the group itself keeps its row after it; any other list leaves the group last.
+            for (filters, kept) in [(Smart.assigned.filters(account: ids[0]), 0), (project, 1)] {
+                let host = NSHostingView(rootView: Sidebar(filters: filters).environment(session))
+                let window = NSWindow(
+                    contentRect: NSRect(x: -30000, y: -30000, width: 240, height: 1200),
+                    styleMask: .titled, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                window.orderFrontRegardless()
+                defer { window.close() }
+                func settle() {
+                    host.layoutSubtreeIfNeeded()
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+                }
+                settle()
+                let table = try XCTUnwrap(firstTable(in: host) as? NSOutlineView)
+                let group = table.numberOfRows - 1 - kept
+                XCTAssertTrue(table.isExpandable(table.item(atRow: group)))
+                func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+                for rows in [3, kept, 3, kept] {
+                    let view = try XCTUnwrap(table.rowView(atRow: group, makeIfNecessary: true))
+                    try XCTUnwrap(views(view).lazy.compactMap { $0 as? NSButton }.first).performClick(nil)
+                    settle()
+                    XCTAssertEqual(table.numberOfRows, group + 1 + rows, "\(accounts) accounts, \(kept) kept")
+                }
+            }
+        }
+    }
+
     /// CON-546. At launch an account with no cache comes in once Jira has answered, its rows below the fold. The saved
     /// list's row went there from the top of the sidebar, out of sight.
     @MainActor func testTheSavedListsRowStaysInSightAsItsAccountComesIn() throws {

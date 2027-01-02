@@ -1056,7 +1056,7 @@ private struct ProjectCollapse: NSViewRepresentable {
             else { return }
             // The open project's row comes in under the group, in a clip of its own, and the rest move up by that
             // much less (CON-509).
-            let next = table.rowView(atRow: row + 1, makeIfNecessary: false)
+            let next = row + 1 < table.numberOfRows ? table.rowView(atRow: row + 1, makeIfNecessary: false) : nil
             let kept = next.map { $0.superview === table ? 0 : $0.frame.height } ?? 0
 
             let slide = CABasicAnimation(keyPath: "position.y")
