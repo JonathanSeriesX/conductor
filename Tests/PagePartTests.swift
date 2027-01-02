@@ -65,7 +65,7 @@ private final class HeldFiles: StubProtocol {
 }
 
 /// The test host is not the active app, so no window of its is key: `window` stands in for one.
-@MainActor private enum KeyWindow {
+@MainActor enum KeyWindow {
     static weak var window: NSWindow?
     static func stand(in w: NSWindow?) {
         if (window == nil) != (w == nil) {

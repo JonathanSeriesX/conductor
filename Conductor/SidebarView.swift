@@ -469,21 +469,24 @@ struct SidebarView: View {
 
     private func stars(_ state: AccountState) -> Set<String> { displayedStars[state.id] ?? state.starred }
 
-    /// The selection must name a row the list actually contains, even with its account or project group closed.
+    /// The rows an account shows, or its All Projects: all of them, or with it shut the current one alone, which goes
+    /// too once another list is picked (CON-509).
+    static func shown<R, ID: Equatable>(_ rows: [R], shut: Bool, current: ID?, by id: KeyPath<R, ID>) -> [R] {
+        shut ? rows.filter { $0[keyPath: id] == current } : rows
+    }
+
+    /// The selection must name a row the list actually contains. A shut account or project group still has the current
+    /// one (`shown`).
     private var currentRow: ListFilters? {
         let state = filters.account.flatMap(session.state)
-        if let id = filters.account {
-            guard state != nil, !collapsed.contains(id) else { return nil }
-        } else if session.states.count < 2 {
-            return nil
-        }
+        if filters.account != nil ? state == nil : session.states.count < 2 { return nil }
         // A subset can share an All Accounts title. Only a preset for the same sites owns the highlight.
         if let preset = session.preset(matching: filters) {
             return preset.filters.accounts == filters.accounts ? preset.filters : nil
         }
-        guard let state, let key = filters.project, state.projects.contains(where: { $0.key == key }),
-            stars(state).contains(key) || projectsExpanded(state.id)
-        else { return nil }
+        guard let state, let key = filters.project, state.projects.contains(where: { $0.key == key }) else {
+            return nil
+        }
         var row = ListFilters()
         row.account = state.id
         row.project = key
@@ -515,6 +518,15 @@ struct SidebarView: View {
                 .onChange(of: focused.wrappedValue) {
                     if focused.wrappedValue { proxy.scrollTo(target) }
                 }
+                // An account opened again may have its current row out of view, not selected until seen, and an arrow
+                // went to the top of the sidebar: the first one shows the row (CON-509).
+                .onKeyPress(keys: [.upArrow, .downArrow]) { _ in
+                    guard current != nil, folder == nil,
+                        (NSApp.keyWindow?.firstResponder as? NSTableView)?.selectedRow == -1
+                    else { return .ignored }
+                    proxy.scrollTo(target)
+                    return .handled
+                }
         }
     }
 
@@ -543,12 +555,12 @@ struct SidebarView: View {
             {
                 Section("All Accounts") {
                     ForEach(session.presets(account: nil)) { presetRow($0, color: nil) }
-                    localFolders
+                    localFolders()
                 }
             }
             ForEach(session.states) { st in
                 Section(isExpanded: expandedBinding(st)) {
-                    accountContent(st)
+                    accountContent(st, current: current)
                 } header: {
                     HStack(spacing: 4) {
                         Text(st.title)
@@ -616,6 +628,10 @@ struct SidebarView: View {
                             role: .destructive
                         ) { signingOut = st.account }
                     }
+                }
+                // After the section: the List hides everything in one that is shut.
+                if collapsed.contains(st.id) && lifted != st.id {
+                    accountContent(st, current: current, shut: true)
                 }
             }
             // The end of the accounts, where a dragged account lands last. Only while dragging: it takes a row's room.
@@ -768,41 +784,57 @@ struct SidebarView: View {
         expandedAllProjects[id] ?? UserDefaults.conductor.bool(forKey: "allProjectsExpanded.\(id)")
     }
 
-    @ViewBuilder private var localFolders: some View {
+    @ViewBuilder private func localFolders(shut: Bool = false) -> some View {
         let count = Drafts.shared.count
-        if count > 0 {
+        if count > 0 && (!shut || folder == .drafts) {
             tinted(String(localized: "Drafts"), symbol: "doc.text", color: nil)
                 .badge(count).tag(Row.folder(.drafts)).id(Row.folder(.drafts))
         }
         let pending = Outbox.shared.items.count
-        if pending > 0 || folder == .outbox {
+        if (pending > 0 && !shut) || folder == .outbox {
             tinted(String(localized: "Outbox"), symbol: "tray.and.arrow.up", color: pending > 0 ? .orange : .secondary)
                 .badge(pending).tag(Row.folder(.outbox)).id(Row.folder(.outbox))
         }
     }
 
+    /// An account's rows, or with it shut the one of the list on screen, as it looks in its place.
     @ViewBuilder
-    private func accountContent(_ st: AccountState) -> some View {
-        ForEach(session.presets(account: st)) { presetRow($0, color: st.color) }
-        if session.states.count == 1 { localFolders }
+    private func accountContent(_ st: AccountState, current: ListFilters?, shut: Bool = false) -> some View {
+        let presets = session.presets(account: st)
+        let list = folder == nil && current?.account == st.id ? current : nil
+        let project = presets.contains { $0.filters == list } ? nil : list?.project
         let starred = stars(st)
-        ForEach(st.projects.filter { starred.contains($0.key) }) { projectRow($0, st) }
-        DisclosureGroup(
-            isExpanded: Binding(
-                get: { projectsExpanded(st.id) },
-                set: { open in
-                    folding { expandedAllProjects[st.id] = open }
-                    UserDefaults.conductor.set(open, forKey: "allProjectsExpanded.\(st.id)")
-                }
-            )
-        ) {
-            // The starred ones sit above already; a second row for the same list would light up with the first.
-            ForEach(st.projects.filter { !starred.contains($0.key) }) { projectRow($0, st) }
-        } label: {
-            tinted(String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color, iconScale: 0.85)
+        let others = st.projects.filter { !starred.contains($0.key) }
+        ForEach(Self.shown(presets, shut: shut, current: list, by: \.filters)) { presetRow($0, color: st.color) }
+        if session.states.count == 1 { localFolders(shut: shut) }
+        ForEach(
+            Self.shown(st.projects.filter { starred.contains($0.key) }, shut: shut, current: project, by: \.key)
+        ) { projectRow($0, st) }
+        if !shut {
+            DisclosureGroup(
+                isExpanded: Binding(
+                    get: { projectsExpanded(st.id) },
+                    set: { open in
+                        folding { expandedAllProjects[st.id] = open }
+                        UserDefaults.conductor.set(open, forKey: "allProjectsExpanded.\(st.id)")
+                    }
+                )
+            ) {
+                // The starred ones sit above already; a second row for the same list would light up with the first.
+                ForEach(others) { projectRow($0, st) }
+            } label: {
+                tinted(
+                    String(localized: "All Projects"), symbol: "folder.on.folder", color: st.color, iconScale: 0.85
+                )
                 .background(ProjectCollapse(expanded: projectsExpanded(st.id)))
+            }
         }
-
+        if shut || !projectsExpanded(st.id) {
+            // Out of the group, so moved in by hand as far as the List moves the group's rows in.
+            ForEach(Self.shown(others, shut: true, current: project, by: \.key)) {
+                projectRow($0, st).padding(.leading, 12)
+            }
+        }
     }
 
     private func presetRow(_ p: Preset, color: Color?) -> some View {
@@ -955,14 +987,20 @@ private struct ProjectCollapse: NSViewRepresentable {
                 let fold = clip.layer?.animation(forKey: "bounds") as? CABasicAnimation,
                 let start = fold.fromValue as? CGRect
             else { return }
+            // The open project's row comes in under the group, in a clip of its own, and the rest move up by that
+            // much less (CON-509).
+            let next = table.rowView(atRow: row + 1, makeIfNecessary: false)
+            let kept = next.map { $0.superview === table ? 0 : $0.frame.height } ?? 0
 
             let slide = CABasicAnimation(keyPath: "position.y")
             slide.duration = fold.duration
             slide.timingFunction = fold.timingFunction
             table.enumerateAvailableRowViews { view, index in
-                guard index > row, let layer = view.layer, layer.animation(forKey: "position") == nil else { return }
+                guard index > row, view.superview === table, let layer = view.layer,
+                    layer.animation(forKey: "position") == nil
+                else { return }
                 let y = table.rect(ofRow: index).minY + (layer.position.y - view.frame.minY)
-                slide.fromValue = y + start.height
+                slide.fromValue = y + start.height - kept
                 slide.toValue = y
                 layer.add(slide, forKey: "position")
             }

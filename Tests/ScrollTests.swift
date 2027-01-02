@@ -421,4 +421,173 @@ final class ScrollTests: XCTestCase {
         XCTAssertNotEqual(session.navigationRequest, unsaved)
         checkVisible()
     }
+
+    /// CON-509. The rows of a shut account or All Projects: none but the one of the list on screen.
+    @MainActor func testAShutAccountShowsOnlyTheCurrentRow() {
+        let session = Session(accounts: [])
+        let state = AccountState(
+            account: Account(site: URL(string: "https://sidebar.invalid")!, email: "e", token: "t"))
+        let presets = session.presets(account: state)
+        func shown(_ current: ListFilters?, shut: Bool = true) -> [String] {
+            SidebarView.shown(presets, shut: shut, current: current, by: \.filters).map(\.id)
+        }
+        XCTAssertEqual(shown(presets[1].filters), [presets[1].id])
+        XCTAssertEqual(shown(Smart.assigned.filters(account: UUID())), [], "another account's list")
+        XCTAssertEqual(shown(nil), [], "a folder, or a search no row stands for")
+        XCTAssertEqual(shown(presets[1].filters, shut: false), presets.map(\.id))
+        let projects = ["ONE", "TWO"].map {
+            Project(id: $0, key: $0, name: $0, projectTypeKey: nil, avatarUrls: nil, favourite: false)
+        }
+        XCTAssertEqual(
+            SidebarView.shown(projects, shut: true, current: "TWO", by: \.key).map(\.key), ["TWO"])
+    }
+
+    /// CON-509. With the list on screen in an account, a click on the account's header or on All Projects put a
+    /// temporary row at the top, and everything moved down under the pointer: a second click hit another row.
+    @MainActor func testAShutAccountKeepsTheRowOnScreenUnderItsHeader() throws {
+        let previous = IssueWindows.session
+        defer { IssueWindows.session = previous }
+        let session = Session(accounts: [])
+        for n in 1...2 {
+            let site = try XCTUnwrap(URL(string: "https://kept-\(n).invalid"))
+            let state = AccountState(account: Account(site: site, email: "e", token: "t"))
+            state.projects = ["ONE", "TWO", "THREE", "FOUR"].map {
+                Project(id: $0, key: $0, name: $0, projectTypeKey: nil, avatarUrls: nil, favourite: $0 == "ONE")
+            }
+            state.starred = ["ONE"]
+            session.attach(state)
+        }
+        let (first, second) = (session.states[0], session.states[1])
+        defer {
+            for st in session.states { UserDefaults.conductor.removeObject(forKey: "allProjectsExpanded.\(st.id)") }
+        }
+        struct Sidebar: View {
+            @Binding var filters: ListFilters
+            @FocusState var focused: Bool
+            var body: some View { SidebarView(filters: $filters, focused: $focused) }
+        }
+        var project = ListFilters()
+        (project.account, project.project) = (first.id, "THREE")
+        var starred = project
+        starred.project = "ONE"
+        let host = NSHostingView(
+            rootView: Sidebar(
+                filters: Binding(
+                    get: { session.navigationRequest ?? project }, set: { session.navigationRequest = $0 })
+            ).environment(session))
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 240, height: 1200),
+            styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func settle(_ wait: Double = 0.5) {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: wait))
+        }
+        func show(_ filters: ListFilters) {
+            session.navigationRequest = filters
+            settle()
+        }
+        settle()
+        let table = try XCTUnwrap(firstTable(in: host) as? NSOutlineView)
+        func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+        /// Clicks the chevron of a row.
+        func toggle(_ row: Int, wait: Double = 0.5) throws {
+            let view = try XCTUnwrap(table.rowView(atRow: row, makeIfNecessary: true))
+            try XCTUnwrap(views(view).lazy.compactMap { $0 as? NSButton }.first).performClick(nil)
+            settle(wait)
+        }
+        func headers() -> [Int] {
+            (0..<table.numberOfRows).filter { table.rowView(atRow: $0, makeIfNecessary: true)?.isGroupRowStyle == true }
+        }
+        func arrow(_ code: UInt16, _ key: Int) throws {
+            let text = String(try XCTUnwrap(UnicodeScalar(key)))
+            window.sendEvent(
+                try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, characters: text,
+                        charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)))
+            settle()
+        }
+
+        // All Projects is shut at first, with an unstarred project on screen: its row is under the group.
+        let header = headers()[1]
+        let presets = session.presets(account: first)
+        let group = header + presets.count + 2
+        XCTAssertTrue(table.isExpandable(table.item(atRow: group)))
+        XCTAssertEqual(headers(), [0, header, group + 2], "one row between All Projects and the next account")
+        XCTAssertEqual(table.selectedRow, group + 1)
+        try toggle(group)
+        XCTAssertEqual(headers(), [0, header, group + 4])
+        XCTAssertEqual(table.selectedRow, group + 2)
+        // It is in sight from the first frame on as the group shuts, not pushed down with the rows below.
+        try toggle(group, wait: 0.05)
+        let kept = try XCTUnwrap(table.rowView(atRow: group + 1, makeIfNecessary: false))
+        XCTAssertTrue(kept.isSelected)
+        XCTAssertNil(kept.layer?.animation(forKey: "position"))
+        settle()
+        try toggle(group)
+        XCTAssertEqual(table.selectedRow, group + 2)
+        let place = table.rect(ofRow: header)
+
+        // The header, twice.
+        try toggle(header)
+        XCTAssertEqual(table.rect(ofRow: header), place, "the header stays under the pointer")
+        XCTAssertEqual(headers(), [0, header, header + 2])
+        XCTAssertEqual(table.selectedRow, header + 1)
+        XCTAssertEqual(table.rect(ofRow: header + 1).minY, place.maxY)
+        XCTAssertEqual(table.rect(ofRow: header + 1).height, table.rowHeight)
+        XCTAssertFalse(table.isItemExpanded(table.item(atRow: header)))
+        try toggle(header)
+        XCTAssertEqual(headers(), [0, header, group + 4])
+        XCTAssertEqual(table.selectedRow, group + 2)
+        XCTAssertNil(session.navigationRequest, "folding picks no list")
+
+        // Shut, it shows whichever of its lists is on screen, and nothing once another account's is.
+        try toggle(header)
+        for filters in [starred, presets[0].filters, project] {
+            show(filters)
+            XCTAssertEqual(headers(), [0, header, header + 2])
+            XCTAssertEqual(table.selectedRow, header + 1)
+        }
+        window.makeFirstResponder(table)
+        KeyWindow.stand(in: window)
+        defer { KeyWindow.stand(in: nil) }
+        try arrow(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, session.presets(account: nil).last?.filters)
+        XCTAssertEqual(table.selectedRow, header - 1)
+        XCTAssertEqual(headers(), [0, header, header + 1])
+        show(project)
+        try arrow(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, session.presets(account: second).first?.filters)
+        XCTAssertEqual(table.selectedRow, header + 2)
+        XCTAssertEqual(headers(), [0, header, header + 1])
+
+        // A search no row stands for still has its temporary row at the top, and none in the account.
+        var unsaved = presets[0].filters
+        unsaved.reporter = .me
+        show(unsaved)
+        XCTAssertEqual(headers(), [1, header + 1, header + 2])
+        XCTAssertEqual(table.selectedRow, 0)
+
+        // Opened again with the row out of view, the account leaves the sidebar where it is. The first arrow shows the
+        // row, the next goes on from it, not from the top of the sidebar.
+        show(project)
+        window.setContentSize(NSSize(width: 240, height: 250))
+        table.scrollRowToVisible(0)
+        settle()
+        try toggle(header)
+        XCTAssertEqual(table.visibleRect.minY, 0)
+        XCTAssertFalse(table.visibleRect.intersects(table.rect(ofRow: group + 2)))
+        try arrow(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest, project)
+        XCTAssertEqual(table.selectedRow, group + 2)
+        XCTAssertTrue(table.visibleRect.contains(table.rect(ofRow: group + 2)))
+        try arrow(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(session.navigationRequest?.project, "TWO")
+        XCTAssertEqual(table.selectedRow, group + 1)
+    }
 }
