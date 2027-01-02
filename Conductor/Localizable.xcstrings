@@ -36098,13 +36098,13 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Visualizados Recentemente"
+            "value" : "Vistos por Último"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Недавно просмотренные"
+            "value" : "Просмотренные"
           }
         },
         "tr" : {
@@ -36116,7 +36116,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Нещодавно переглянуті"
+            "value" : "Переглянуті"
           }
         },
         "zh-Hans" : {
@@ -38631,7 +38631,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zgłoszone przeze mnie"
+            "value" : "Moje zgłoszenia"
           }
         },
         "pt-BR" : {

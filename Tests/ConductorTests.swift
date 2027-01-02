@@ -1830,6 +1830,20 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(
             Set(Bundle.main.localizations).intersection(Self.languages + ["en"]), Set(Self.languages + ["en"]))
     }
+
+    /// The sidebar's own names in full at the width it opens with, 220 points, which leaves a name 145. The selected one
+    /// is semibold (CON-547).
+    func testListNamesFitTheSidebar() throws {
+        for lang in Self.languages {
+            let bundle = try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj").flatMap(Bundle.init(path:)))
+            for key in ["Assigned to Me", "Reported by Me", "Recently Viewed", "Watching", "All Projects"] {
+                let name = bundle.localizedString(forKey: key, value: nil, table: nil)
+                let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+                let width = (name as NSString).size(withAttributes: [.font: font]).width
+                XCTAssertLessThanOrEqual(width, 145, "\(lang): \(name)")
+            }
+        }
+    }
 }
 
 /// Observe the four ways the client sends a request, including the HEAD that names a Cloud file.
