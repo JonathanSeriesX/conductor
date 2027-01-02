@@ -519,10 +519,11 @@ struct SidebarView: View {
                     }
                 }
                 // Offscreen rows may not have supplied their tags yet. Reveal the row after the list updates,
-                // and again on keyboard entry if the user has scrolled away from it.
-                .onChange(of: target, initial: true) {
-                    DispatchQueue.main.async { proxy.scrollTo(target) }
-                }
+                // and again on keyboard entry if the user has scrolled away from it. At launch an account with no cache
+                // comes in once Jira has answered and takes the row from the top down to its place, and then the bar of
+                // its first download covers the last rows (CON-546).
+                .background(
+                    Reveal(row: target, loaded: session.states.count + warming.count) { proxy.scrollTo(target) })
                 .onChange(of: focused.wrappedValue) {
                     if focused.wrappedValue { proxy.scrollTo(target) }
                 }
@@ -735,8 +736,6 @@ struct SidebarView: View {
         .navigationTitle("Conductor")
         .bottomBar {
             let offline = downCount > 1 || (downCount == 0 && Connectivity.shared.isOffline)
-            // Read progress only on the first download, never on every tick of a catch-up pass.
-            let warming = session.states.filter { $0.warmIsFirst && $0.warmProgress != nil }
             if offline || !warming.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if offline {
@@ -791,6 +790,8 @@ struct SidebarView: View {
         }
     }
 
+    /// Read progress only on the first download, never on every tick of a catch-up pass.
+    private var warming: [AccountState] { session.states.filter { $0.warmIsFirst && $0.warmProgress != nil } }
     /// Showing cached data because its site isn't answering: its check failed, or a later read did.
     private func isDown(_ st: AccountState) -> Bool {
         (st.mark != nil && st.mark?.isRejectedSignIn != true) || Connectivity.shared.offlineHosts.contains(st.host)
@@ -984,6 +985,39 @@ struct SidebarView: View {
                 filters = row
                 openWindow(id: "create", value: CreateRequest(accountID: st.id, projectKey: p.key))
             }
+        }
+    }
+}
+
+/// Puts the current row in sight in the frame that has the list's new rows. A turn of the run loop later, a launch had
+/// shown the top of the sidebar first, then moved (CON-546).
+private struct Reveal: NSViewRepresentable {
+    let row: AnyHashable
+    /// Grows as an account's rows come in, and with the bar that covers the last ones.
+    let loaded: Int
+    let show: () -> Void
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) {
+        if view.row != row || loaded > view.loaded {
+            view.show = show
+            view.needsDisplay = true
+        }
+        (view.row, view.loaded) = (row, loaded)
+    }
+
+    final class Marker: NSView {
+        var row: AnyHashable?
+        var loaded = 0
+        var show: (() -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        // The list has its new rows by now, as for `ProjectCollapse`.
+        override func viewWillDraw() {
+            super.viewWillDraw()
+            guard let show else { return }
+            self.show = nil
+            show()
         }
     }
 }

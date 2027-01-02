@@ -617,6 +617,42 @@ final class ScrollTests: XCTestCase {
             XCTAssertEqual(headers(), [0, header, header + 1])
         }
     }
+
+    /// CON-546. At launch an account with no cache comes in once Jira has answered, its rows below the fold. The saved
+    /// list's row went there from the top of the sidebar, out of sight.
+    @MainActor func testTheSavedListsRowStaysInSightAsItsAccountComesIn() throws {
+        let session = Session(accounts: [])
+        let states = try (1...2).map { n in
+            let site = try XCTUnwrap(URL(string: "https://launch-\(n).invalid"))
+            return AccountState(account: Account(site: site, email: "e", token: "t"))
+        }
+        session.attach(states[0])
+        struct Sidebar: View {
+            @State var filters: ListFilters
+            @FocusState var focused: Bool
+            var body: some View { SidebarView(filters: $filters, focused: $focused) }
+        }
+        let list = Smart.watching.filters(account: states[1].id)
+        let host = NSHostingView(rootView: Sidebar(filters: list).environment(session))
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 240, height: 250),
+            styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        }
+        settle()
+        let table = try XCTUnwrap(firstTable(in: host))
+        XCTAssertEqual(table.selectedRow, 0, "a row of its own at the top until the account is known")
+        session.attach(states[1])
+        settle()
+        XCTAssertGreaterThan(table.selectedRow, 0)
+        XCTAssertTrue(table.visibleRect.contains(table.rect(ofRow: table.selectedRow)))
+    }
 }
 
 /// A picture that loads in a comment above the line being read must not move that line (CON-551).
