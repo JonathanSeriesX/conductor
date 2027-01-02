@@ -25,18 +25,20 @@ private final class AccountLifecycleStub: StubProtocol {
     }
 
     private struct Fixture {
-        var requests: Set<Route> = []
+        var requests: [Route: Int] = [:]
         var holds: Set<Route> = []
         var waiting: [Route: Unchecked<AccountLifecycleStub>] = [:]
         var lists: [String] = []
         var down: Set<String> = []
+        var lost: Set<Route> = []
     }
     private static let fixture = Mutex(Fixture())
 
     static func hold(_ route: Route) { fixture.withLock { _ = $0.holds.insert(route) } }
-    static func saw(_ route: Route) -> Bool { fixture.withLock { $0.requests.contains(route) } }
+    static func saw(_ route: Route) -> Bool { count(route) > 0 }
+    static func count(_ route: Route) -> Int { fixture.withLock { $0.requests[route] ?? 0 } }
     /// Whether it was asked for since the last call.
-    static func takeSeen(_ route: Route) -> Bool { fixture.withLock { $0.requests.remove(route) != nil } }
+    static func takeSeen(_ route: Route) -> Bool { fixture.withLock { $0.requests.removeValue(forKey: route) != nil } }
     static func isWaiting(_ route: Route) -> Bool { fixture.withLock { $0.waiting[route] != nil } }
     /// Whose first page of project LATE's list was asked for since the last call, by token.
     static func takeLists() -> [String] {
@@ -66,6 +68,9 @@ private final class AccountLifecycleStub: StubProtocol {
         fixture.withLock { if down { $0.down.insert(host) } else { $0.down.remove(host) } }
     }
 
+    /// This never gets through. The rest of its site answers, as far away as a real one.
+    static func lose(_ route: Route) { fixture.withLock { _ = $0.lost.insert(route) } }
+
     /// Something else than the stub's Jira answers, from where it redirected to if that is given.
     static func answer(
         _ route: Route, _ body: String, status: Int, from url: URL? = nil, headers: [String: String] = [:]
@@ -91,12 +96,15 @@ private final class AccountLifecycleStub: StubProtocol {
 
     override func startLoading() {
         let route = Route(request)
-        if Self.fixture.withLock({ $0.down.contains(route.host) }) {
+        let unreachable = Self.fixture.withLock {
+            $0.requests[route, default: 0] += 1
+            return $0.down.contains(route.host) || $0.lost.contains(route)
+        }
+        if unreachable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
         let held = Self.fixture.withLock {
-            $0.requests.insert(route)
             if let query = request.url!.query(), query.contains("LATE"), query.contains("maxResults=50") {
                 $0.lists.append(route.token)
             }
@@ -104,7 +112,13 @@ private final class AccountLifecycleStub: StubProtocol {
             $0.waiting[route] = Unchecked(value: self)
             return true
         }
-        if !held { answer(route) }
+        guard !held else { return }
+        if Self.fixture.withLock({ $0.lost.contains { $0.host == route.host } }) {
+            let late = Unchecked(value: self)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { late.value.answer(route) }
+        } else {
+            answer(route)
+        }
     }
 
     override func stopLoading() {
@@ -981,6 +995,22 @@ private final class AccountLifecycleStub: StubProtocol {
             await waitFor("way \(i) did not load the page") { store.issue?.key == target.key }
             await waitFor("way \(i) left the reason") { window.element("Retry") == nil }
         }
+    }
+
+    /// CON-543: each answer to the page's other requests, with the issue itself lost on the way, loaded the page anew.
+    func testAPageWhoseIssueAloneIsLostDoesNotAskForItWithoutEnd() async throws {
+        let user = account("valid")
+        let session = await launched([user], held: user) { AccountLifecycleStub.release($0) }
+        let target = IssueTarget(accountID: user.id, key: "LATE-9")
+        let route = AccountLifecycleStub.Route(user, target.key)
+        AccountLifecycleStub.lose(route)
+        let window = SpokenWindow(
+            IssueWindow(target: .constant(target), store: IssueDetailStore()).environment(session)
+                .frame(width: 700, height: 600))
+        defer { window.close() }
+        await waitFor("not asked") { AccountLifecycleStub.saw(route) }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertLessThanOrEqual(AccountLifecycleStub.count(route), 2, "the first load and one more")
     }
 
     /// Jira answers, and refuses the token: that is no lost connection.

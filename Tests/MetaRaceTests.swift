@@ -2136,7 +2136,11 @@ final class IssueWindowsTests: XCTestCase {
         XCTAssertTrue(store.paused, "a closed window's page must ask Jira for nothing")
 
         IssueWindows.open(c)
-        defer { first.close() }
+        defer {
+            first.orderBack(nil)  // closed before and not on screen since, it took no second close and stayed open
+            first.close()
+            XCTAssertTrue(page.store.paused)
+        }
         XCTAssertTrue(IssueWindows.window(for: c) === first)
         XCTAssertEqual(page.target, c)
         XCTAssertFalse(page.store === store)

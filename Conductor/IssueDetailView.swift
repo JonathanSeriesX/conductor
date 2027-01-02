@@ -3412,6 +3412,10 @@ private struct PageLoader: View {
     @State private var checks = 0
     @State private var checkChildren = false
     @State private var answered = 0
+    @State private var recoveries = 0
+    @State private var recovered: ContinuousClock.Instant?
+    /// It has asked for its issue, and has nothing to show.
+    private var isEmpty: Bool { store.displayed == target && !store.hasIssue && !store.paused }
     private var loadID: String? {
         store.paused
             ? nil : "\(target.accountID)|\(target.key)|\(session.reloadTick)|\(session.writeTicks[target.key] ?? 0)"
@@ -3434,9 +3438,14 @@ private struct PageLoader: View {
                 if c.targets.contains(target) { store.apply(c) }
             }
             // Whichever request got through first: a page with nothing to show does not wait for the next round.
-            .onReceive(Connectivity.shared.reconnected) { host in
-                guard let jira, jira.host == host, store.displayed == target, !store.hasIssue, !store.paused
-                else { return }
+            .onReceive(Connectivity.shared.reconnected) { if $0 == jira?.host, isEmpty { recoveries += 1 } }
+            // At that round's pace at most: an answer to the page's own other requests counts as one that got through,
+            // and with the issue alone lost on the way each of them loaded the page anew.
+            .task(id: recoveries) {
+                guard recoveries > 0 else { return }
+                if let recovered { try? await Task.sleep(until: recovered + .seconds(20), clock: .continuous) }
+                guard !Task.isCancelled, isEmpty, let jira else { return }
+                recovered = .now
                 Task { await store.load(jira, key: target.key) }
             }
             // A write to this issue in another window bumps its tick, so this page follows it.
