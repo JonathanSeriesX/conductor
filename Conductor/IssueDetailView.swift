@@ -738,6 +738,18 @@ private struct Shown: Equatable {
     let store: ObjectIdentifier
 }
 
+/// Jira's copy of a text that a save found changed.
+@MainActor private final class Clash {
+    private(set) var current: ADFNode?
+
+    func noting(_ save: @Sendable () async throws -> Void) async throws {
+        do { try await save() } catch let conflict as EditConflict {
+            current = conflict.current
+            throw conflict
+        }
+    }
+}
+
 /// What the page's parts share of its state: the open editors and popovers, the folds. An object, so that a change is
 /// followed by the parts that read it; as the page's own state it drew the whole page again.
 @MainActor @Observable
@@ -749,6 +761,8 @@ private final class PageState {
     var editingCommentID: String?
     var editDraft = ""
     var editMentions: [String: String] = [:]
+    var descriptionEdit = EditSession()
+    var commentEdit = EditSession()
     /// The thread whose reply composer is open, by its root: the parent the reply is posted under.
     var replyingTo: String?
     var replyRequest = 0
@@ -781,7 +795,7 @@ private final class PageState {
     // answers with the value of its own last pass when the action runs inside an update.
     /// A failed summary save can reopen its draft while a different field or upload is busy.
     @ObservationIgnored var summarySession = 0
-    /// What the editors opened with, so an untouched draft is never written back (the Markdown trip loses panels and media).
+    /// What the editors opened with, so an untouched draft is never written back.
     @ObservationIgnored var descriptionOriginal = ""
     @ObservationIgnored var editOriginal = ""
     /// Where the click that started an edit landed, so the caret goes there and not to the end.
@@ -1014,6 +1028,10 @@ private struct IssuePage: View, @MainActor Equatable {
                     .onChange(of: page.ui.descriptionDraft) { page.stash() }
                     .onChange(of: page.ui.editDraft) { page.stash() }
                     .onChange(of: page.ui.editingCommentID) { page.stash() }
+                    .onChange(of: page.ui.descriptionDraft == nil ? nil : page.store.issue?.fields.description) {
+                        page.checkConflicts()
+                    }
+                    .onChange(of: page.editedComment) { page.checkConflicts() }
             }
         )
         .errorAlert(Bindable(store).error)
@@ -1070,11 +1088,25 @@ private struct IssuePage: View, @MainActor Equatable {
             $0.description = ui.descriptionDraft
             $0.descriptionMentions = ui.descriptionMentions
             $0.descriptionOriginal = ui.descriptionOriginal
+            $0.descriptionBase = ui.descriptionDraft == nil ? nil : ui.descriptionEdit.base
             $0.editingComment = ui.editingCommentID
             $0.edit = ui.editDraft
             $0.editMentions = ui.editMentions
             $0.editOriginal = ui.editOriginal
+            $0.editBase = ui.editingCommentID == nil ? nil : ui.commentEdit.base
         }
+    }
+
+    /// Jira's copy of what the open editors edit, as the page has it now.
+    private var editedComment: ADFNode? {
+        ui.editingCommentID.flatMap { id in store.issue?.thread?.first { $0.id == id }?.body }
+    }
+
+    private func checkConflicts() {
+        if let draft = ui.descriptionDraft, let issue = store.issue {
+            ui.descriptionEdit.check(draft, mentions: ui.descriptionMentions, with: issue.fields.description)
+        }
+        if let now = editedComment { ui.commentEdit.check(ui.editDraft, mentions: ui.editMentions, with: now) }
     }
 
     /// `refused`: a save of this showing came back, and an editor the reader has open meanwhile stays theirs.
@@ -1085,10 +1117,13 @@ private struct IssuePage: View, @MainActor Equatable {
         ui.descriptionDraft = d.description
         ui.descriptionMentions = d.descriptionMentions
         ui.descriptionOriginal = d.descriptionOriginal
+        ui.descriptionEdit = EditSession(base: d.descriptionBase)
         ui.editingCommentID = d.editingComment
         ui.editDraft = d.edit
         ui.editMentions = d.editMentions
         ui.editOriginal = d.editOriginal
+        ui.commentEdit = EditSession(base: d.editBase)
+        checkConflicts()
         if let summary = d.summary {
             ui.summaryDraft = summary
             ui.broughtBack.insert(.summary)
@@ -1436,7 +1471,13 @@ private struct IssuePage: View, @MainActor Equatable {
                 .id(target)
                 .focusSoon($descriptionFocused, if: !ui.broughtBack.contains(.description))
                 .onChange(of: descriptionFocused) { _, focused in if focused { ui.broughtBack.remove(.description) } }
-                if shown.description?.hasLossyNodes == true, let web = jira?.client.browseURL(key) {
+                if ui.descriptionEdit.isConflict, let web = jira?.client.browseURL(key) {
+                    LossyNote(
+                        text:
+                            "This part was changed in Jira while you were editing it. Your text is still in the editor: saving it again replaces that part of Jira's version.",
+                        url: web, link: "See Jira's version…")
+                }
+                if ui.descriptionEdit.lossy != nil, let web = jira?.client.browseURL(key) {
                     LossyNote(
                         text:
                             "This description has images, panels or other content the editor can't keep. Saving replaces them with the text shown here; Cancel leaves the description as it is.",
@@ -2252,12 +2293,21 @@ private struct IssuePage: View, @MainActor Equatable {
             )
             .focusSoon(focus, if: !ui.broughtBack.contains(.comment))
             .onChange(of: focus.wrappedValue) { _, focused in if focused { ui.broughtBack.remove(.comment) } }
-            if c.body.hasLossyNodes, let web = jira?.client.browseURL(key) {
-                LossyNote(
-                    text:
-                        "This comment has images, panels or other content the editor can't keep. Saving replaces them with the text shown here; Cancel leaves the comment as it is.",
-                    url: web.appending(queryItems: [URLQueryItem(name: "focusedCommentId", value: c.id)]),
-                    onOpen: cancelCommentEdit)
+            if let web = jira?.client.browseURL(key).appending(
+                queryItems: [URLQueryItem(name: "focusedCommentId", value: c.id)])
+            {
+                if ui.commentEdit.isConflict {
+                    LossyNote(
+                        text:
+                            "This part was changed in Jira while you were editing it. Your text is still in the editor: saving it again replaces that part of Jira's version.",
+                        url: web, link: "See Jira's version…")
+                }
+                if ui.commentEdit.lossy != nil {
+                    LossyNote(
+                        text:
+                            "This comment has images, panels or other content the editor can't keep. Saving replaces them with the text shown here; Cancel leaves the comment as it is.",
+                        url: web, onOpen: cancelCommentEdit)
+                }
             }
         }
         .environment(session)
@@ -2922,10 +2972,11 @@ private struct IssuePage: View, @MainActor Equatable {
 
     /// A click on a task's circle flips it, in Jira too. Cloud only: wiki markup has no task lists.
     private func toggleTask(_ localId: String) {
-        guard var doc = store.issue?.fields.description else { return }
+        guard let base = store.issue?.fields.description else { return }
+        var doc = base
         doc.flipTask(localId)
-        guard let value = try? JSONValue(doc) else { return }
-        _ = optimistic(\.description, doc) { try await $0.editIssue(key, fields: ["description": value]) }
+        let edit = DocumentEdit(base: base, edited: doc)
+        _ = optimistic(\.description, doc) { try await $0.editDescription(key, edit) }
     }
 
     /// Focus an editor whose focus state may be true already while the keyboard is elsewhere.
@@ -2948,7 +2999,9 @@ private struct IssuePage: View, @MainActor Equatable {
         guard live, let issue = store.issue else { return }
         ui.broughtBack.remove(.description)
         var mentions: [String: String] = [:]
-        ui.descriptionDraft = issue.fields.description?.markdown(mentions: &mentions) ?? ""
+        let document = issue.fields.description ?? .empty
+        ui.descriptionEdit = EditSession(base: document)
+        ui.descriptionDraft = document.editorMarkdown(mentions: &mentions)
         ui.descriptionOriginal = ui.descriptionDraft ?? ""
         ui.descriptionMentions = mentions
     }
@@ -2969,22 +3022,27 @@ private struct IssuePage: View, @MainActor Equatable {
     private func saveDescription() {
         Composer.handOverTyping()
         guard let draft = ui.descriptionDraft else { return }
+        let (t, mentions, original) = (target, ui.descriptionMentions, ui.descriptionOriginal)
+        guard draft != original else { return cancelDescriptionEdit() }
+        guard let edit = ui.descriptionEdit.save(draft, mentions: mentions, over: store.issue?.fields.description)
+        else { return }  // the editor says what would be lost; a second Save goes ahead
         ui.descriptionDraft = nil
         returnKeyboard()
-        guard draft != ui.descriptionOriginal else { return }
-        let doc = ADFNode.document(markdown: draft, mentions: ui.descriptionMentions)
-        guard let value = try? JSONValue(doc) else { return }
-        let (t, mentions, original) = (target, ui.descriptionMentions, ui.descriptionOriginal)
+        let clash = Clash()
         // Here, not in the task: the editor closed in this frame, over the text from before the edit.
-        let write = optimistic(\.description, doc) { try await $0.editIssue(key, fields: ["description": value]) }
+        let write = optimistic(\.description, edit.edited) { client in
+            try await clash.noting { try await client.editDescription(key, edit) }
+        }
         Task {
             let saved = await write.value
+            if let current = clash.current { session.announce([t]) { $0.fields.description = current } }
             // Back in its issue's editor, kept on disk, as the page may show another issue by now. One opened there
             // since keeps its text; the closed one's stash may not have caught up and still hold this very draft.
             let open = Drafts.shared[t].description
             guard !saved, jira?.account.cacheAccess.isRemoved == false, open == nil || open == draft else { return }
             Drafts.shared.update(t) {
                 ($0.description, $0.descriptionMentions, $0.descriptionOriginal) = (draft, mentions, original)
+                $0.descriptionBase = edit.base
             }
             if !store.paused, store.key == t.key, store.account == t.accountID { unstash(refused: true) }
         }
@@ -3002,7 +3060,8 @@ private struct IssuePage: View, @MainActor Equatable {
         guard live, !PendingID.holds(c.id) else { return }
         ui.broughtBack.remove(.comment)
         var mentions: [String: String] = [:]
-        ui.editDraft = c.body.markdown(mentions: &mentions)
+        ui.commentEdit = EditSession(base: c.body)
+        ui.editDraft = c.body.editorMarkdown(mentions: &mentions)
         ui.editOriginal = ui.editDraft
         ui.editMentions = mentions
         Composer.handOverTyping()
@@ -3065,23 +3124,35 @@ private struct IssuePage: View, @MainActor Equatable {
 
     private func saveCommentEdit(_ c: Comment) {
         Composer.handOverTyping()
+        let (t, draft, mentions, original) = (target, ui.editDraft, ui.editMentions, ui.editOriginal)
+        guard draft != original else { return cancelCommentEdit() }
+        guard let edit = ui.commentEdit.save(draft, mentions: mentions, over: editedComment ?? c.body) else { return }
         ui.editingCommentID = nil
         returnKeyboard()
-        guard ui.editDraft != ui.editOriginal else { return }
-        let doc = ADFNode.document(markdown: ui.editDraft, mentions: ui.editMentions)
-        let (t, draft, mentions, original) = (target, ui.editDraft, ui.editMentions, ui.editOriginal)
+        let clash = Clash()
+        func put(_ body: ADFNode) -> (inout [Comment]) -> Void {
+            { all in all.indices.filter { all[$0].id == c.id }.forEach { all[$0].body = body } }
+        }
         // Here, not in the task: the editor closed in this frame, over the text from before the edit.
-        let write = change(
-            \.thread, c.id, { all in all.indices.filter { all[$0].id == c.id }.forEach { all[$0].body = doc } }
-        ) { try await $0.updateComment(key, id: c.id, body: doc) }
+        let write = change(\.thread, c.id, put(edit.edited)) { client in
+            try await clash.noting { try await client.updateComment(key, id: c.id, edit) }
+        }
         Task {
             let saved = await write.value
+            if let current = clash.current {
+                session.announce([t]) { issue in
+                    guard var all = issue.thread else { return }
+                    put(current)(&all)
+                    issue.thread = all
+                }
+            }
             // As a failed description save: an editor opened there since keeps its text.
             let open = Drafts.shared[t]
             guard !saved, jira?.account.cacheAccess.isRemoved == false, open.editingComment == nil || open.edit == draft
             else { return }
             Drafts.shared.update(t) {
                 ($0.editingComment, $0.edit, $0.editMentions, $0.editOriginal) = (c.id, draft, mentions, original)
+                $0.editBase = edit.base
             }
             if !store.paused, store.key == t.key, store.account == t.accountID { unstash(refused: true) }
         }

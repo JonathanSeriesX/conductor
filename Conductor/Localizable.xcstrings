@@ -39367,6 +39367,100 @@
         }
       }
     },
+    "See Jira's version…" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "عرض نسخة Jira…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version in Jira ansehen…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver la versión de Jira…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voir la version de Jira…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jira का संस्करण देखें…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vedi la versione di Jira…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jiraのバージョンを見る…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jira 버전 보기…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zobacz wersję w Jira…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver a versão do Jira…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Посмотреть версию в Jira…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jira'daki sürümü gör…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переглянути версію в Jira…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 Jira 中的版本…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢視 Jira 中的版本…"
+          }
+        }
+      }
+    },
     "Send Again" : {
       "localizations" : {
         "ar" : {
@@ -45501,6 +45595,100 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本月"
+          }
+        }
+      }
+    },
+    "This part was changed in Jira while you were editing it. Your text is still in the editor: saving it again replaces that part of Jira's version." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تغيّر هذا الجزء في Jira أثناء تحريرك له. لا يزال نصّك في المحرر: يؤدي حفظه مرة أخرى إلى استبدال هذا الجزء من نسخة Jira."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Teil wurde in Jira geändert, während Sie ihn bearbeitet haben. Ihr Text ist noch im Editor: Wenn Sie ihn erneut speichern, ersetzt er diesen Teil der Version in Jira."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta parte cambió en Jira mientras la editabas. Tu texto sigue en el editor: si lo guardas de nuevo, reemplazará esa parte de la versión de Jira."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette partie a été modifiée dans Jira pendant que vous la modifiiez. Votre texte est toujours dans l’éditeur : l’enregistrer à nouveau remplace cette partie de la version de Jira."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जब आप इस हिस्से को संपादित कर रहे थे, तब यह Jira में बदल गया। आपका टेक्स्ट अब भी एडिटर में है: इसे दोबारा सहेजने पर Jira के संस्करण का वह हिस्सा बदल जाएगा।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questa parte è stata modificata in Jira mentre la stavi modificando. Il tuo testo è ancora nell’editor: salvandolo di nuovo, sostituirà quella parte della versione di Jira."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この部分は、編集中にJiraで変更されました。入力したテキストはエディタに残っています。もう一度保存すると、Jiraのバージョンのその部分が置き換えられます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "편집하는 동안 Jira에서 이 부분이 변경되었습니다. 입력한 텍스트는 편집기에 그대로 있습니다. 다시 저장하면 Jira 버전의 해당 부분이 대치됩니다."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ta część została zmieniona w Jira podczas Twojej edycji. Twój tekst jest nadal w edytorze: ponowne zachowanie zastąpi tę część wersji z Jira."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta parte foi alterada no Jira enquanto você a editava. Seu texto ainda está no editor: salvá-lo novamente substitui essa parte da versão do Jira."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта часть изменилась в Jira, пока вы её редактировали. Ваш текст остался в редакторе: при повторном сохранении он заменит эту часть версии в Jira."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Siz düzenlerken bu bölüm Jira'da değiştirildi. Metniniz hâlâ düzenleyicide: yeniden kaydetmek, Jira'daki sürümün bu bölümünü değiştirir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цю частину змінено в Jira, поки ви її редагували. Ваш текст залишився в редакторі: повторне збереження замінить цю частину версії в Jira."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在你编辑时，此部分已在 Jira 中更改。你的文本仍在编辑器中：再次保存会替换 Jira 版本中的这一部分。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在你編輯時，此部分已在 Jira 中更改。你的文字仍在編輯器中：再次儲存會取代 Jira 版本中的這個部分。"
           }
         }
       }

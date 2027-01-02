@@ -97,11 +97,14 @@ struct IssueDraft: Codable, Equatable {
     var descriptionMentions: [String: String] = [:]
     /// What the editor opened with, so an untouched draft is never written back.
     var descriptionOriginal = ""
+    /// The document behind that, which the edit goes back into. Missing from older drafts.
+    var descriptionBase: ADFNode?
     /// The comment whose editor is open, with its text.
     var editingComment: String?
     var edit = ""
     var editMentions: [String: String] = [:]
     var editOriginal = ""
+    var editBase: ADFNode?
     /// A title Jira refused once the page had moved on, for the way back.
     var summary: String?
     var isEmpty: Bool {

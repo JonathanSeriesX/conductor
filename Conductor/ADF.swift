@@ -85,6 +85,9 @@ struct ADFNode: Codable, Hashable, Sendable {
     /// Whether the document names a file by its Media Services id alone (see `JiraClient.namingFiles`).
     var hasUnnamedFiles: Bool { unnamedFile != nil || (content ?? []).contains(where: \.hasUnnamedFiles) }
 
+    /// Marks a name the app gave a file, which is not Jira's to get back (see `asSent`).
+    static let givenName = "conductorName"
+
     private var unnamedFile: String? {
         (type == "media" || type == "mediaInline") && attr("type") == "file" && attr("alt") == nil ? attr("id") : nil
     }
@@ -92,15 +95,20 @@ struct ADFNode: Codable, Hashable, Sendable {
     /// Each file named by id alone gets its name from `names` (by Media Services id) as `alt`, as a picture has it.
     func namingFiles(_ names: [String: String]) -> ADFNode {
         var n = self
-        if let id = unnamedFile, let name = names[id] { n.attrs?["alt"] = .string(name) }
+        if let id = unnamedFile, let name = names[id] {
+            n.attrs?["alt"] = .string(name)
+            n.attrs?[Self.givenName] = .bool(true)
+        }
         n.content = content?.map { $0.namingFiles(names) }
         return n
     }
 
-    /// Jira Server sends a description or comment as wiki-markup text, not a document.
+    /// Jira Server sends a description or comment as wiki-markup text, not a document. The document keeps that text, for
+    /// an edit to go back into (see `editing`).
     init(from decoder: Decoder) throws {
         if let s = try? decoder.singleValueContainer().decode(String.self) {
             self = .document(wiki: s)
+            attrs = ["wiki": .string(s)]
             return
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)

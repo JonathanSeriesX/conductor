@@ -14,6 +14,8 @@ private final class PartsStub: StubProtocol {
     static let thread = Mutex<String?>(nil)
     /// The issue itself, likewise.
     static let issue = Mutex<String?>(nil)
+    /// What its comment 9 says there.
+    static let comment = Mutex("Hello")
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "parts.atlassian.net" }
     override func startLoading() {
         if request.httpMethod == "GET", request.url?.path().hasSuffix("/issue/QA-1/comment") == true,
@@ -26,6 +28,18 @@ private final class PartsStub: StubProtocol {
             let issue = Self.issue.withLock({ $0 })
         {
             answer(issue)
+            return
+        }
+        // A save looks at Jira's copy first.
+        if request.httpMethod == "GET", request.url?.path().hasSuffix("/issue/QA-1/comment/9") == true {
+            let text = Self.comment.withLock { $0 }
+            answer(
+                #"{"id":"9","created":"2026-10-05T09:56:55.551+0300","updated":"2026-10-05T09:56:55.551+0300","body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"\#(text)"}]}]}}"#
+            )
+            return
+        }
+        if request.httpMethod == "GET", request.url?.query() == "fields=description" {
+            answer(issueJSON())
             return
         }
         guard let method = request.httpMethod, method != "GET", let path = request.url?.path(),
@@ -117,6 +131,7 @@ extension NSWorkspace {
         PartsStub.refuses.withLock { $0 = false }
         PartsStub.thread.withLock { $0 = nil }
         PartsStub.issue.withLock { $0 = nil }
+        PartsStub.comment.withLock { $0 = "Hello" }
     }
 
     override func tearDown() async throws {
@@ -838,6 +853,28 @@ extension NSWorkspace {
         thread.onEdit(try XCTUnwrap(thread.comments.first))
         let sent = try await commandReturn("Edited", in: focusedInlineEditor(w, "Hello"), of: w)
         XCTAssertEqual(sent, ["PUT issue/QA-1/comment/9"])
+    }
+
+    /// Someone changed the same words in Jira meanwhile: the edit is back in its editor over their version, and only a
+    /// second save, once the reader knows, replaces that (CON-527).
+    func testAnEditOfWhatChangedInJiraIsHeldBackOnce() async throws {
+        PartsStub.comment.withLock { $0 = "Hello there" }
+        let w = try await open()
+        let thread = try XCTUnwrap(views(w.contentView, CommentThreadView.self).first)
+        thread.onEdit(try XCTUnwrap(thread.comments.first))
+        let editor = try await focusedInlineEditor(w, "Hello")
+        editor.insertText(" edited", replacementRange: editor.selectedRange())
+        await send(in: w)
+        await waitFor("nothing said of it") { w.attachedSheet != nil }
+        XCTAssertEqual(PartsStub.writes.withLock { $0.map(\.line) }, [])
+        w.attachedSheet.map { w.endSheet($0) }
+        await waitFor("the edit is gone") { inlineEditor(w)?.string == "Hello edited" }
+        XCTAssertEqual(thread.comments.first?.body.plainText, "Hello there")
+        try await focus(inlineEditor(w), in: w)
+        await send(in: w)
+        await waitFor("held back again") { PartsStub.writes.withLock { !$0.isEmpty } }
+        XCTAssertEqual(PartsStub.writes.withLock { $0.map(\.line) }, ["PUT issue/QA-1/comment/9"])
+        XCTAssertTrue(PartsStub.writes.withLock { $0[0].body.contains("Hello edited") })
     }
 
     func testCommandReturnSavesTheDescription() async throws {

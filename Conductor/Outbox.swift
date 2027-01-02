@@ -88,6 +88,7 @@ extension ADFNode {
     private var comparable: Self {
         var node = self
         node.attrs?["localId"] = nil
+        node.attrs?["wiki"] = nil  // which the document was read from
         if type == "mention", let id = attr("id") { node.attrs = ["id": .string(id)] }
         if node.attrs?.isEmpty == true { node.attrs = nil }
         if node.marks?.isEmpty == true { node.marks = nil }
@@ -97,7 +98,7 @@ extension ADFNode {
     }
 
     func sameSubmission(as sent: ADFNode, server: Bool) -> Bool {
-        comparable == (server ? Self.document(wiki: sent.wiki) : sent).comparable
+        comparable == (server ? Self.document(wiki: sent.attr("wiki") ?? sent.wiki) : sent).comparable
     }
 }
 

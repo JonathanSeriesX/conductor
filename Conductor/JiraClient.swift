@@ -239,17 +239,21 @@ struct JiraClient: Sendable {
 
     /// Server names people by username in queries and payloads where Cloud takes an account id.
     private var userKey: String { server ? "username" : "accountId" }
-    /// Server has no ADF: a description, comment or work-log note goes as wiki markup.
+    /// Server has no ADF: a description, comment or work-log note goes as wiki markup, its own where it came with some.
     private func text(_ fields: [String: JSONValue]) -> [String: JSONValue] {
-        guard server, let d = fields["description"], d.object != nil, let data = try? JSONEncoder().encode(d),
+        guard let d = fields["description"], d.object != nil, let data = try? JSONEncoder().encode(d),
             let doc = try? JSONDecoder().decode(ADFNode.self, from: data)
         else { return fields }
         var f = fields
-        f["description"] = .string(doc.wiki)
+        f["description"] = text(doc)
         return f
     }
     private func text(_ body: ADFNode) -> JSONValue {
-        server ? .string(body.wiki) : (try? JSONValue(body)) ?? .null
+        if server { return .string(body.attr("wiki") ?? body.wiki) }
+        var body = body.asSent
+        body.attrs?["wiki"] = nil  // a Server document put back or cloned here
+        if body.attrs?.isEmpty == true { body.attrs = nil }
+        return (try? JSONValue(body)) ?? .null
     }
 
     /// The fields that make `key` the parent (nil: none). A Server issue names its epic in a custom field; only a
@@ -1134,6 +1138,12 @@ struct JiraClient: Sendable {
         _ = try await request("issue/\(key)/comment/\(id)", method: "PUT", body: Body(body: text(body)))
     }
 
+    /// Saves an edit into the comment as Jira has it by now. Throws `EditConflict` where that got a change to the same part.
+    func updateComment(_ key: String, id: String, _ edit: DocumentEdit) async throws {
+        let now: Comment = try await get("issue/\(key)/comment/\(id)")
+        try await updateComment(key, id: id, body: edit.merged(into: now.body))
+    }
+
     func deleteComment(_ key: String, id: String) async throws {
         _ = try await request("issue/\(key)/comment/\(id)", method: "DELETE")
     }
@@ -1232,6 +1242,16 @@ struct JiraClient: Sendable {
     func editIssue(_ key: String, fields: [String: JSONValue]) async throws {
         struct Body: Encodable { let fields: [String: JSONValue] }
         _ = try await request("issue/\(key)", method: "PUT", body: Body(fields: text(fields)))
+    }
+
+    /// As `updateComment`, for the description.
+    func editDescription(_ key: String, _ edit: DocumentEdit) async throws {
+        struct Now: Decodable {
+            struct Fields: Decodable { let description: ADFNode? }
+            let fields: Fields
+        }
+        let now: Now = try await get("issue/\(key)", query: ["fields": "description"])
+        try await editIssue(key, fields: ["description": JSONValue(edit.merged(into: now.fields.description))])
     }
 
     /// Deletes the issue and its subtasks, which Jira otherwise refuses for a parent.
