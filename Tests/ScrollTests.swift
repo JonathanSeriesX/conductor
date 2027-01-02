@@ -883,8 +883,8 @@ final class CommentPictureTests: XCTestCase {
         try await load([3, 10], reading: 40)
 
         // The cache alone keeps the pictures of the comments nobody scrolled to.
-        weak var unseen = state.account.images.image(for: site.appending(path: "2"))
-        weak var seen = state.account.images.image(for: site.appending(path: "16"))
+        weak let unseen = state.account.images.image(for: site.appending(path: "2"))
+        weak let seen = state.account.images.image(for: site.appending(path: "16"))
         XCTAssertNotNil(seen)
         state.account.images.invalidate()
         await waitFor("the thread keeps a picture out of its window") { unseen == nil }
