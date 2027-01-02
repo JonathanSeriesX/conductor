@@ -2215,6 +2215,16 @@ struct IssueListView: View {
         return tv.isFieldEditor && tv.delegate is NSSearchField
     }
 
+    /// A pick closes the strip, by keyboard or mouse, and only a change made in the field opens it again: a space typed
+    /// and taken back does, and leaves the text as it was (CON-540). Not once the user has gone on.
+    static func reopenStrip(_ responder: NSResponder?, for text: String) {
+        guard searchFieldEditing(responder), let editor = responder as? NSTextView, editor.string == text,
+            editor.selectedRange().length == 0, !editor.hasMarkedText()
+        else { return }
+        editor.insertText(" ", replacementRange: editor.selectedRange())
+        editor.deleteBackward(nil)
+    }
+
     /// The clause being typed, and the query before it: what follows the last AND or OR outside quotes.
     nonisolated static func lastClause(_ query: String) -> (done: String, clause: String) {
         guard let m = query.prefixMatch(of: /(?:[^"]|"[^"]*")*\s(?:and|or)\s+/.ignoresCase()) else {
@@ -2327,6 +2337,7 @@ struct IssueListView: View {
         }
         guard !q.isEmpty else { return }
         let fields = state?.jqlFields ?? []
+        let picked = !filters.isKey && matches.contains { $0.completion == q }
         var rows: [(display: String, completion: String)] = []
         switch Self.completion(for: q, fields: fields) {
         case .issues(let prefix, let head):
@@ -2361,6 +2372,10 @@ struct IssueListView: View {
         }
         // Tuples are not Equatable, so SwiftUI cannot tell [] from []; a write here redraws the list per keystroke.
         if !(rows.isEmpty && matches.isEmpty) { matches = rows }
+        // A turn later: on macOS 27 the field has the picked text only then.
+        if picked, !rows.isEmpty {
+            DispatchQueue.main.async { Self.reopenStrip(NSApp.keyWindow?.firstResponder, for: q) }
+        }
     }
 }
 

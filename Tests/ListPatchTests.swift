@@ -205,6 +205,40 @@ extension ListPatchTests {
         XCTAssertFalse(IssueListView.searchFieldEditing(editor))
     }
 
+    /// CON-540: after a pick the field hears a change, so that the next rows show, and its text and caret are the same.
+    /// Text the user has changed, selected or left since is left alone.
+    @MainActor func testAPickReopensTheStripAndLeavesTheText() throws {
+        final class Heard: NSObject, NSSearchFieldDelegate {
+            var texts: [String] = []
+            func controlTextDidChange(_ n: Notification) { texts.append((n.object as! NSTextField).stringValue) }
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 60), styleMask: [], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let (field, heard) = (NSSearchField(frame: NSRect(x: 10, y: 10, width: 200, height: 24)), Heard())
+        field.delegate = heard
+        window.contentView?.addSubview(field)
+        let text = #"status = "In Progress" "#
+        field.stringValue = text
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let end = NSRange(location: text.utf16.count, length: 0)
+        editor.setSelectedRange(end)
+        IssueListView.reopenStrip(window.firstResponder, for: text)
+        XCTAssertEqual(heard.texts, [text + " ", text])
+        XCTAssertEqual(editor.string, text)
+        XCTAssertEqual(editor.selectedRange(), end)
+
+        IssueListView.reopenStrip(window.firstResponder, for: "status = ")
+        editor.selectAll(nil)
+        IssueListView.reopenStrip(window.firstResponder, for: text)
+        window.makeFirstResponder(nil)
+        IssueListView.reopenStrip(window.firstResponder, for: text)
+        XCTAssertEqual(heard.texts.count, 2)
+        XCTAssertEqual(field.stringValue, text)
+    }
+
     /// CON-505: the clause being typed completes, whatever comes before it; an "and" inside quotes is part of a value.
     func testCompletionReadsTheLastClause() {
         func parts(_ query: String) -> [String] {
