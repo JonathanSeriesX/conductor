@@ -2784,7 +2784,7 @@ struct ListRowView: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             Text(verbatim: row.issue.spokenLabel(site: site ? row.state.title : nil))
-                + (draftCount > 0 ? Text(verbatim: ", ") + Text("Drafts") : Text(""))
+                + (draftCount > 0 ? Text(verbatim: ", ") + Text("\(draftCount) drafts") : Text(""))
         )
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { IssueWindows.open(row.target) }

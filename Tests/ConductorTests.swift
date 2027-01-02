@@ -1798,32 +1798,174 @@ final class LocalizationTests: XCTestCase {
         "ar", "de", "es", "fr", "hi", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "uk", "zh-Hans", "zh-Hant",
     ]
 
-    /// Every string in the catalog is translated into every shipped language, keeping the English placeholders.
-    func testCatalogIsCompleteInEveryLanguage() throws {
+    private func catalog() throws -> [String: [String: Any]] {
         let url = URL(filePath: #filePath).deletingLastPathComponent().appending(
             path: "../Conductor/Localizable.xcstrings")
         let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let strings = try XCTUnwrap(catalog["strings"] as? [String: [String: Any]])
+        return try XCTUnwrap(catalog["strings"] as? [String: [String: Any]])
+    }
+
+    private func text(_ l: [String: Any]?) -> String? { (l?["stringUnit"] as? [String: Any])?["value"] as? String }
+
+    private func plural(_ l: [String: Any]?) -> [String: String] {
+        ((l?["variations"] as? [String: Any])?["plural"] as? [String: [String: Any]] ?? [:]).compactMapValues(text)
+    }
+
+    /// Every string in the catalog is translated into every shipped language, keeping the English placeholders.
+    func testCatalogIsCompleteInEveryLanguage() throws {
+        let strings = try catalog()
         func placeholders(_ s: String) -> [String] {
             s.matches(of: /%(?:\d+\$)?(lld|@)/).map { String($0.1) }.sorted()
         }
-        /// The value, or every plural form of it.
-        func forms(_ l: [String: Any]?) -> [String] {
-            if let unit = l?["stringUnit"] as? [String: Any] { return [unit["value"] as? String ?? ""] }
-            let plural = (l?["variations"] as? [String: Any])?["plural"] as? [String: [String: [String: Any]]] ?? [:]
-            return plural.values.compactMap { $0["stringUnit"]?["value"] as? String }
+        /// The value, or every plural form of it. A phrase with two counts has the forms of each in its place. Arabic
+        /// says one and two with the noun alone ("رابطان", two links), so those forms need not hold the number.
+        func forms(_ l: [String: Any]?, _ lang: String) -> [String] {
+            func all(_ l: [String: Any]?, _ count: String) -> [String] {
+                plural(l).map { category, form in
+                    lang == "ar" && ["one", "two"].contains(category) && !form.contains("%") ? form + count : form
+                }
+            }
+            guard var values = text(l).map({ [$0] }) else { return all(l, "%lld") }
+            for (name, count) in l?["substitutions"] as? [String: [String: Any]] ?? [:] {
+                values = values.flatMap { v in
+                    all(count, "%arg").map {
+                        v.replacing("%#@\(name)@", with: $0.replacing("%arg", with: "%\(count["argNum"] ?? 1)$lld"))
+                    }
+                }
+            }
+            return values
         }
         for (key, entry) in strings where entry["shouldTranslate"] as? Bool != false {
-            let localizations = entry["localizations"] as? [String: Any]
-            let english = forms(localizations?["en"] as? [String: Any]).first ?? key
+            let localizations = entry["localizations"] as? [String: [String: Any]]
+            let english = forms(localizations?["en"], "en").first ?? key
             for lang in Self.languages {
-                let values = forms(localizations?[lang] as? [String: Any])
+                let values = forms(localizations?[lang], lang)
                 XCTAssertFalse(values.isEmpty, "\(lang) has no translation for \"\(key)\"")
                 for v in values {
                     XCTAssertEqual(placeholders(v), placeholders(english), "\(lang): \"\(key)\" → \"\(v)\"")
                 }
             }
         }
+    }
+
+    /// CON-585: one form for every count cannot agree with it: "Copied links: 6", "Copy links (6)".
+    func testAWordBesideACountHasEveryPluralForm() throws {
+        // No word to agree with: an error code, a limit, "3 of 5", an abbreviation.
+        let numberAlone: Set = [
+            "%lldd", "%lld of %lld done", "Downloading issues… %lld of %lld", "Jira returned HTTP %lld",
+            "Couldn't read the Keychain (error %lld).", "WIP limit %lld", "WIP limit %lld, exceeded",
+            "A summary can be 255 characters at most; this one is %lld.",
+        ]
+        // The selection preview's rewording in CON-577 takes these out of the catalog, and out of here.
+        let reworded: Set = ["%lld Issues Selected", "%lld more issues", "%lld+ issues"]
+        let slavic: Set = ["one", "few", "many", "other"]
+        let categories = ["ru": slavic, "uk": slavic, "pl": slavic, "ar": slavic.union(["zero", "two"])]
+        for (key, entry) in try catalog()
+        where key.contains("%lld") && entry["shouldTranslate"] as? Bool != false
+            && !numberAlone.union(reworded).contains(key)
+        {
+            let localizations = entry["localizations"] as? [String: [String: Any]]
+            for (lang, expected) in categories {
+                let l = localizations?[lang]
+                let counts = (l?["substitutions"] as? [String: [String: Any]]).map { Array($0.values) } ?? [l ?? [:]]
+                for count in counts {
+                    XCTAssertEqual(Set(plural(count).keys), expected, "\(lang): \"\(key)\"")
+                }
+            }
+        }
+    }
+
+    private func say(_ lang: String, _ value: String.LocalizationValue) throws -> String {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj"))
+        return String(localized: value, bundle: try XCTUnwrap(Bundle(path: path)), locale: Locale(identifier: lang))
+    }
+
+    /// CON-585: what the app says for a count, from its own bundle. "#" is the number, "|" parts the plural forms.
+    func testCountsAgreeWithTheirWords() throws {
+        let phrases: [String: (Int) -> String.LocalizationValue] = [
+            "copy": { "Copy \($0) Links" }, "copied": { "Copied \($0) Links" }, "comments": { "\($0) comments" },
+            "outbox": { "\($0) items are waiting in the Outbox." }, "days": { "Not updated for \($0) days" },
+            "hidden": { "Show \($0) Hidden Sidebar Items" },
+        ]
+        let slavic = [[1, 21, 101], [2, 3, 4, 22], [0, 5, 6, 11, 12, 13, 14, 25, 111]]
+        let counts = [
+            "ru": slavic, "uk": slavic, "pl": [[1], [2, 3, 4, 22], [0, 5, 6, 11, 12, 13, 14, 21, 25, 101, 111]],
+            "ar": [[1], [2], [3, 5, 6, 10, 103], [11, 12, 13, 14, 21, 22, 25, 99], [0, 100, 101, 102]],
+        ]
+        let expected = """
+            ru copy|Скопировать # ссылку|Скопировать # ссылки|Скопировать # ссылок
+            ru copied|Скопирована # ссылка|Скопировано # ссылки|Скопировано # ссылок
+            ru comments|# комментарий|# комментария|# комментариев
+            ru outbox|В исходящих ждёт # элемент.|В исходящих ждут # элемента.|В исходящих ждут # элементов.
+            ru days|Без обновлений # день|Без обновлений # дня|Без обновлений # дней
+            uk copy|Скопіювати # посилання|Скопіювати # посилання|Скопіювати # посилань
+            uk copied|Скопійовано # посилання|Скопійовано # посилання|Скопійовано # посилань
+            uk comments|# коментар|# коментарі|# коментарів
+            uk outbox|У вихідних чекає # елемент.|У вихідних чекають # елементи.|У вихідних чекають # елементів.
+            uk days|Не оновлювалася # день|Не оновлювалася # дні|Не оновлювалася # днів
+            pl copy|Kopiuj # łącze|Kopiuj # łącza|Kopiuj # łączy
+            pl copied|Skopiowano # łącze|Skopiowano # łącza|Skopiowano # łączy
+            pl comments|# komentarz|# komentarze|# komentarzy
+            pl hidden|Pokaż # ukryty element paska bocznego|Pokaż # ukryte elementy paska bocznego|Pokaż # ukrytych elementów paska bocznego
+            pl days|Bez aktualizacji od # dnia|Bez aktualizacji od # dni|Bez aktualizacji od # dni
+            ar copy|نسخ رابط واحد|نسخ رابطين|نسخ # روابط|نسخ # رابطًا|نسخ # رابط
+            ar copied|تم نسخ رابط واحد|تم نسخ رابطين|تم نسخ # روابط|تم نسخ # رابطًا|تم نسخ # رابط
+            ar comments|تعليق واحد|تعليقان|# تعليقات|# تعليقًا|# تعليق
+            ar days|لم تُحدَّث منذ يوم واحد|لم تُحدَّث منذ يومين|لم تُحدَّث منذ # أيام|لم تُحدَّث منذ # يومًا|لم تُحدَّث منذ # يوم
+            en copy|Copy # Link|Copy # Links
+            en copied|Copied # Link|Copied # Links
+            de copy|# Link kopieren|# Links kopieren
+            de copied|# Link kopiert|# Links kopiert
+            es copy|Copiar # enlace|Copiar # enlaces
+            es copied|# enlace copiado|# enlaces copiados
+            fr copy|Copier # lien|Copier # liens
+            fr copied|# lien copié|# liens copiés
+            hi copied|# लिंक कॉपी किया गया|# लिंक कॉपी किए गए
+            hi hidden|साइडबार का # छिपा आइटम दिखाएँ|साइडबार के # छिपे आइटम दिखाएँ
+            it copied|# link copiato|# link copiati
+            pt-BR copy|Copiar # Link|Copiar # Links
+            pt-BR copied|# Link Copiado|# Links Copiados
+            tr copied|# Bağlantı Kopyalandı|# Bağlantı Kopyalandı
+            ja copied|# 件のリンクをコピーしました|# 件のリンクをコピーしました
+            ko copied|링크 #개 복사됨|링크 #개 복사됨
+            zh-Hans copied|已拷贝 # 个链接|已拷贝 # 个链接
+            zh-Hant copied|已拷貝 # 個連結|已拷貝 # 個連結
+            """
+        for line in expected.split(separator: "\n") {
+            let forms = line.split(separator: "|").map(String.init)
+            let name = forms[0].split(separator: " ").map(String.init)
+            let phrase = try XCTUnwrap(phrases[name[1]])
+            for (form, counts) in zip(forms.dropFirst(), counts[name[0]] ?? [[1], [2, 5, 11, 21]]) {
+                for n in counts {
+                    XCTAssertEqual(try say(name[0], phrase(n)), form.replacing("#", with: "\(n)"), "\(name) \(n)")
+                }
+            }
+        }
+    }
+
+    /// CON-585: two counts in one phrase, and each has its own word to agree with.
+    func testSubtaskProgressAgreesWithBothCounts() throws {
+        let counts = [(1, 1), (1, 5), (2, 2), (5, 11), (22, 101)]
+        let expected = """
+            en|1 of 1 subtask done|1 of 5 subtasks done|2 of 2 subtasks done|5 of 11 subtasks done|22 of 101 subtasks done
+            ru|Выполнена 1 из 1 подзадачи|Выполнена 1 из 5 подзадач|Выполнено 2 из 2 подзадач|Выполнено 5 из 11 подзадач|Выполнено 22 из 101 подзадачи
+            uk|Виконано 1 з 1 підзадачі|Виконано 1 з 5 підзадач|Виконано 2 з 2 підзадач|Виконано 5 з 11 підзадач|Виконано 22 з 101 підзадачі
+            pl|Ukończono 1 z 1 podzadania|Ukończono 1 z 5 podzadań|Ukończono 2 z 2 podzadań|Ukończono 5 z 11 podzadań|Ukończono 22 z 101 podzadań
+            ar|تم إنجاز 1 من أصل مهمة فرعية واحدة|تم إنجاز 1 من أصل 5 مهام فرعية|تم إنجاز 2 من أصل مهمتين فرعيتين|تم إنجاز 5 من أصل 11 مهمة فرعية|تم إنجاز 22 من أصل 101 مهمة فرعية
+            de|1 von 1 Unteraufgabe erledigt|1 von 5 Unteraufgaben erledigt|2 von 2 Unteraufgaben erledigt
+            es|1 subtarea completada de 1|1 subtarea completada de 5|2 subtareas completadas de 2
+            fr|1 sous-tâche terminée sur 1|1 sous-tâche terminée sur 5|2 sous-tâches terminées sur 2
+            it|1 sottotask completato su 1|1 sottotask completato su 5|2 sottotask completati su 2
+            """
+        for line in expected.split(separator: "\n") {
+            let phrases = line.split(separator: "|").map(String.init)
+            for (phrase, (done, total)) in zip(phrases.dropFirst(), counts) {
+                XCTAssertEqual(try say(phrases[0], "\(done) of \(total) subtasks done"), phrase)
+            }
+        }
+        XCTAssertEqual(try say("ru", "\(1) of \(5) done"), "Готова 1 из 5")
+        XCTAssertEqual(try say("ru", "\(3) of \(5) done"), "Готово 3 из 5")
+        XCTAssertEqual(try say("es", "\(1) of \(5) done"), "1 completada de 5")
     }
 
     func testAppShipsEveryLanguage() {
