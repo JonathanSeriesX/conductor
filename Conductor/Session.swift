@@ -1776,11 +1776,19 @@ final class Session {
     func reconnect(automatic: Bool = false) async {
         let offline = Connectivity.shared.isOffline
         func eligible(_ account: Account) -> Bool {
-            !automatic || (account.oauth == nil || NSApp.isActive) && !Quota.shared.holds(account.id)
+            guard automatic else { return true }
+            // A refused token waits for a new one, or for Retry. Only an answer of its site ends Working Offline, so
+            // while that is down it is asked all the same.
+            let error = state(account.id)?.error ?? unreachable[account.id]
+            return (account.oauth == nil || NSApp.isActive) && !Quota.shared.holds(account.id)
+                && (error?.isRejectedSignIn != true
+                    || Connectivity.shared.offlineHosts.contains(account.site.host() ?? ""))
         }
         // Out of quota, one answer is all it takes: the rest follows that (`quotaChanged`).
         let paused = Set(Quota.shared.pauses.keys)
-        for st in states where paused.contains(st.id) && eligible(st.account) { _ = try? await st.client.myself() }
+        for st in states where paused.contains(st.id) && eligible(st.account) {
+            do { _ = try await st.client.myself() } catch { if error.isRejectedSignIn { st.error = error } }
+        }
         // A site whose read failed after its check passed counts too: nothing else asks it again, so its flag, and
         // Working Offline, stayed up for good once it was back.
         let failed = Set(
@@ -1795,7 +1803,6 @@ final class Session {
         for t in tasks { await t.value }
         var reloaded = false
         for account in accounts where unreachable[account.id] != nil && eligible(account) {
-            if automatic, unreachable[account.id]?.isRejectedSignIn == true { continue }
             await retry(account, automatic: automatic)
             if state(account.id) != nil { reloaded = true }
         }
@@ -1841,7 +1848,7 @@ final class Session {
                 for st in states
                 where (st.account.oauth == nil || NSApp.isActive) && !Quota.shared.holds(st.id) { st.refreshPeople() }
                 if Connectivity.shared.isOffline || !Quota.shared.pauses.isEmpty
-                    || states.contains(where: { $0.error != nil })
+                    || states.contains(where: { $0.error?.isRejectedSignIn == false })
                     || unreachable.values.contains(where: { !$0.isRejectedSignIn })
                 {
                     await reconnect(automatic: true)

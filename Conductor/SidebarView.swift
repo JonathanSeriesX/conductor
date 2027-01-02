@@ -611,6 +611,12 @@ struct SidebarView: View {
                         dropFrames.headers[st.id] = $0
                     }
                     .contextMenu {
+                        // Nothing tries a refused token again by itself, and it may have been a passing refusal.
+                        if st.mark?.isRejectedSignIn == true {
+                            Button("Retry", systemImage: "arrow.clockwise") {
+                                Task { await session.retry(st.account) }
+                            }
+                        }
                         Button("Edit Account…", systemImage: "pencil") { editingAccount = st }
                         Button("Refresh Projects", systemImage: "arrow.clockwise") {
                             Task {

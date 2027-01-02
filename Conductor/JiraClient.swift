@@ -364,6 +364,11 @@ struct JiraClient: Sendable {
             if server, http?.value(forHTTPHeaderField: "X-AUSERNAME") == "anonymous" {
                 throw JiraError(status: 401, data: Data(), server: true)
             }
+            // A captive portal or a proxy's own sign-in, in Jira's place or where it redirected to, says nothing of the
+            // token (CON-552). Cloud's own refusal may come as HTML too.
+            if status == 401, http?.url?.host() != req.url?.host() || server && http?.mimeType == "text/html" {
+                throw URLError(.badServerResponse)
+            }
             if (200..<300).contains(status) {
                 // GraphQL has limits of its own: its answer says nothing of Jira's quota.
                 if path != "graphql" { await Quota.shared.answered(account.id, sent: sent) }

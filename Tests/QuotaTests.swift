@@ -244,6 +244,28 @@ private final class QuotaStub: StubProtocol {
         XCTAssertTrue(QuotaStub.asked(home).isEmpty, "the other account is left alone")
     }
 
+    /// CON-552: a token refused as the pause ends is not asked for again every 20 s either.
+    func testATokenRefusedOnceTheTimeIsPastIsNotTriedAgain() async throws {
+        let session = Session(accounts: [work])
+        defer { session.remove(work) }
+        await session.restore()
+        let state = try XCTUnwrap(session.state(work.id))
+        await waitFor("the catch-up of the launch is not over") {
+            QuotaStub.asked(self.work).contains("GET issueLinkType") && state.warmProgress == nil
+        }
+        Quota.shared.refused(work.id, until: .now + 0.05)
+        try await Task.sleep(for: .milliseconds(60))
+        QuotaStub.set(work, (401, [:]))
+        for _ in 0..<2 {
+            await session.reconnect(automatic: true)
+            XCTAssertEqual(QuotaStub.asked(work).count { $0 == "GET myself" }, 1)
+            XCTAssertEqual(state.mark?.isRejectedSignIn, true)
+        }
+        QuotaStub.set(work)
+        await session.reconnect()  // Retry
+        await waitFor { state.mark == nil && Quota.shared.pauses[self.work.id] == nil }
+    }
+
     /// Refresh, or opening a list, asks all the same. A refusal leaves the rows and shows no alert.
     func testARefreshByTheUserGoesOutAndKeepsTheRows() async throws {
         QuotaStub.set(work, timed)

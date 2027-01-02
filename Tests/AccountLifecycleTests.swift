@@ -34,6 +34,8 @@ private final class AccountLifecycleStub: StubProtocol {
 
     static func hold(_ route: Route) { fixture.withLock { _ = $0.holds.insert(route) } }
     static func saw(_ route: Route) -> Bool { fixture.withLock { $0.requests.contains(route) } }
+    /// Whether it was asked for since the last call.
+    static func takeSeen(_ route: Route) -> Bool { fixture.withLock { $0.requests.remove(route) != nil } }
     static func isWaiting(_ route: Route) -> Bool { fixture.withLock { $0.waiting[route] != nil } }
     /// Whose first page of project LATE's list was asked for since the last call, by token.
     static func takeLists() -> [String] {
@@ -55,6 +57,18 @@ private final class AccountLifecycleStub: StubProtocol {
         if let waiting = take(route) {
             waiting.client?.urlProtocol(waiting, didFailWithError: URLError(code))
         }
+    }
+
+    /// Something else than the stub's Jira answers, from where it redirected to if that is given.
+    static func answer(
+        _ route: Route, _ body: String, status: Int, from url: URL? = nil, headers: [String: String] = [:]
+    ) {
+        guard let waiting = take(route), let client = waiting.client else { return }
+        let response = HTTPURLResponse(
+            url: url ?? waiting.request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+        client.urlProtocol(waiting, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(waiting, didLoad: Data(body.utf8))
+        client.urlProtocolDidFinishLoading(waiting)
     }
 
     private static func take(_ route: Route) -> AccountLifecycleStub? {
@@ -844,6 +858,84 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertEqual(session.reloadTick, 2)
         await session.reconnect()
         XCTAssertEqual(session.reloadTick, 2)
+    }
+
+    /// A launch with both accounts attached from their caches, `lost` with `answer` to its first check.
+    private func launched(_ accounts: [Account], held lost: Account, _ answer: (AccountLifecycleStub.Route) -> Void)
+        async -> Session
+    {
+        // Sites that other tests left offline would count here.
+        for host in Connectivity.shared.offlineHosts { Connectivity.shared.reportSuccess(host: host) }
+        for a in accounts { DiskCache.save(["name": "tester", "displayName": "Cached"], account: a, name: "me") }
+        let route = AccountLifecycleStub.Route(lost, "myself")
+        AccountLifecycleStub.hold(route)
+        let session = Session(accounts: accounts)
+        XCTAssertEqual(session.states.count, accounts.count)
+        let restore = Task { await session.restore() }
+        await waitFor { AccountLifecycleStub.isWaiting(route) }
+        answer(route)
+        await restore.value
+        return session
+    }
+
+    /// CON-552: an account attached from its cache went on signing in every 20 s with a token Jira had refused.
+    func testOnlyRetryOrANewTokenFollowsARejectedOne() async throws {
+        let (rejected, down) = (account("invalid"), account("down"))
+        let session = await launched([rejected, down], held: down) {
+            AccountLifecycleStub.answer($0, "{}", status: 503, headers: ["Retry-After": "60"])
+        }
+        let asked = AccountLifecycleStub.Route(rejected, "myself")
+        let state = try XCTUnwrap(session.state(rejected.id))
+        XCTAssertEqual(state.mark?.isRejectedSignIn, true)
+        XCTAssertEqual((session.state(down.id)?.error as? JiraError)?.status, 503)
+        XCTAssertTrue(AccountLifecycleStub.takeSeen(asked))
+
+        // Two rounds of the loop: the site that was down comes back with the first.
+        for _ in 0..<2 { await session.reconnect(automatic: true) }
+        XCTAssertFalse(AccountLifecycleStub.takeSeen(asked), "the refused token went out again")
+        XCTAssertEqual(state.mark?.isRejectedSignIn, true)
+        XCTAssertNil(session.state(down.id)?.error)
+        XCTAssertEqual(session.reloadTick, 1)
+
+        await session.reconnect()  // Retry in an empty list
+        XCTAssertTrue(AccountLifecycleStub.takeSeen(asked))
+        await session.retry(rejected)  // and in the sidebar's menu
+        XCTAssertTrue(AccountLifecycleStub.takeSeen(asked))
+
+        // Its site stops answering: only an answer ends Working Offline, so it is asked until there is one.
+        let host = try XCTUnwrap(rejected.site.host())
+        Connectivity.shared.report(URLError(.timedOut), host: host)
+        await session.reconnect(automatic: true)
+        XCTAssertTrue(AccountLifecycleStub.takeSeen(asked))
+        XCTAssertFalse(Connectivity.shared.offlineHosts.contains(host))
+        await session.reconnect(automatic: true)
+        XCTAssertFalse(AccountLifecycleStub.takeSeen(asked))
+
+        var fresh = rejected
+        fresh.token = "valid"
+        let repaired = try await session.add(fresh)
+        XCTAssertTrue(repaired === state)
+        XCTAssertNil(state.mark)
+    }
+
+    /// CON-552: what a captive portal or a proxy answers in Jira's place is no word on the token.
+    func testAPortalInFrontOfJiraRejectsNoToken() async throws {
+        let html = ["Content-Type": "text/html; charset=utf-8"]
+        for (status, url) in [
+            (200, nil), (401, nil), (200, "http://portal.invalid/login"), (401, "http://portal.invalid/login"),
+        ] {
+            let caught = account("valid")
+            let session = await launched([caught], held: caught) {
+                AccountLifecycleStub.answer(
+                    $0, "<html>Sign in to this Wi-Fi</html>", status: status, from: url.flatMap(URL.init),
+                    headers: html)
+            }
+            let what = "\(status) \(url ?? "in place")"
+            XCTAssertEqual(session.state(caught.id)?.mark?.isRejectedSignIn, false, what)
+            await session.reconnect(automatic: true)
+            XCTAssertNil(session.state(caught.id)?.mark, what)
+            XCTAssertEqual(session.reloadTick, 1, what)
+        }
     }
 
     /// The main window on project LATE's list, across every account.
