@@ -1775,6 +1775,88 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
+    /// What SwiftUI hands down around an editor, changed without a look at the editor itself.
+    @MainActor @Observable fileprivate final class Surroundings {
+        var scale: CGFloat = 2
+        var scheme = ColorScheme.light
+        var state = ControlActiveState.key
+        static let changes: [(Surroundings) -> Void] = [
+            { $0.scale += 0.2 }, { $0.scheme = $0.scheme == .light ? .dark : .light },
+            { $0.state = $0.state == .key ? .inactive : .key },
+        ]
+    }
+    private struct Surrounded<Content: View>: View {
+        let around: Surroundings
+        let content: Content
+        var body: some View {
+            content.environment(\.displayScale, around.scale).environment(\.colorScheme, around.scheme)
+                .environment(\.controlActiveState, around.state)
+        }
+    }
+
+    /// A zoom, another appearance or the window's key state had SwiftUI write the text it knew into the text view: the one
+    /// from before the last mark, name or save. The next key made it the draft (CON-641).
+    @MainActor func testAChangeOfSurroundingsLeavesTheTextCaretAndUndoAlone() async throws {
+        let target = IssueTarget(accountID: UUID(), key: "QA-1")
+        defer { Drafts.shared.update(target) { $0 = IssueDraft() } }
+        for (start, comment) in [("", false), ("Jira's text\n\n", false), ("", true)] {
+            let (owner, around, screen, other) = (Owner(start), Surroundings(), Screen(), Screen())
+            defer { for s in [screen, other] { s.window.close() } }
+            if comment {  // the draft is in another window too, which changes with this one
+                for s in [other, screen] { s.show(Surrounded(around: around, content: CommentBox(target: target))) }
+            } else {
+                screen.show(Surrounded(around: around, content: owner.composer))
+            }
+            let tv = try screen.editor()
+            let undo = try XCTUnwrap(tv.undoManager)
+            var text = start
+            func intact(_ what: String, _ caret: Int, _ length: Int = 0, line: UInt = #line) {
+                for s in [other, screen] { s.turn() }
+                XCTAssertEqual(tv.string, text, what, line: line)
+                XCTAssertEqual(tv.selectedRange(), NSRange(location: caret, length: length), what, line: line)
+            }
+            func kept(_ what: String, line: UInt = #line) {
+                XCTAssertEqual(comment ? Drafts.shared[target].comment : owner.kept, text, what, line: line)
+            }
+            for (i, change) in Surroundings.changes.enumerated() {
+                let what = "\(start) comment \(comment) change \(i)"
+                let at = text.utf16.count
+                asItsOwnEvent(undo) { tv.insertText("new", replacementRange: tv.selectedRange()) }
+                text += "new"
+                change(around)
+                intact("typing, \(what)", at + 3)
+                tv.setSelectedRange(NSRange(location: at, length: 3))
+                await waitFor("no editor takes ⌘B") { press("b", 11, .command, in: screen.window) }
+                text = text.dropLast(3) + "**new**"
+                intact("⌘B, \(what)", at + 2, 3)
+                change(around)
+                intact("marks, \(what)", at + 2, 3)
+                kept(what)
+                // No edit tells of what an input method is still composing.
+                let (end, nowhere) = (text.utf16.count, NSRange(location: NSNotFound, length: 0))
+                tv.setSelectedRange(NSRange(location: end, length: 0))
+                tv.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: nowhere)
+                text += "に"
+                change(around)
+                intact("composing, \(what)", end + 1)
+                XCTAssertEqual(tv.markedRange(), NSRange(location: end, length: 1), what)
+                tv.insertText("日", replacementRange: nowhere)
+                text = text.dropLast() + "日"
+                change(around)
+                intact("composed, \(what)", end + 1)
+                kept(what)
+                Composer.handOverTyping()
+                change(around)
+                intact("handed over, \(what)", end + 1)
+                if !comment { XCTAssertEqual(owner.text, text, what) }
+            }
+            while undo.canUndo { undo.undo() }
+            XCTAssertEqual(tv.string, start)
+            while undo.canRedo { undo.redo() }
+            XCTAssertEqual(tv.string, text)
+        }
+    }
+
     @MainActor func testUndoRestoresTheDraftsExactUnicode() throws {
         let composed = "café"
         let decomposed = "cafe\u{301}"

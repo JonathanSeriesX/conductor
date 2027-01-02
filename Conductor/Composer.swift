@@ -108,6 +108,9 @@ struct Composer: View {
         /// The text view's text while it is ahead of the owner's, and the owner's it was typed over: once the owner's is
         /// another, the owner's counts. Held, as a text view on its way out of the page may have the owner's again.
         var ahead: (text: String, over: String)?
+        /// The text as it reads on screen, for the `Editor` that is kept: while SwiftUI updates, the `Composer` that made it
+        /// still has the owner's text of that time.
+        var latest = ""
         /// The name being typed after an "@", and the search for it.
         var query = ""
         var search: Task<Void, Never>?
@@ -131,6 +134,9 @@ struct Composer: View {
         /// The text view shows `draft` itself: nothing SwiftUI has for it counts.
         var isJoined: Bool { draft != nil && observedEditor?.textContentStorage === draft?.content }
         private weak var observedEditor: NSTextView?
+        /// The text view's own text, where SwiftUI has no say in it: the draft's, or one with a word that an input method
+        /// is still composing, of which no edit has told yet.
+        var own: String? { observedEditor.flatMap { isJoined || $0.hasMarkedText() ? Composer.text(of: $0) : nil } }
         override func setFrameSize(_ size: NSSize) {
             let was = frame.width
             super.setFrameSize(size)
@@ -332,6 +338,7 @@ struct Composer: View {
         // Before anything else: a page made anew for the same issue the next moment takes the owner's text with it.
         keep(written)
         let typed = typed
+        typed.latest = written
         if draft != nil {
             // `draft` has it, or `keep` gave it that of a text view which could not join.
         } else if typed.ahead == nil || typed.ahead?.over != text {
@@ -614,11 +621,12 @@ struct Composer: View {
     var editorText: Binding<String> {
         Binding(
             // The box's draft: SwiftUI can still have this from the draft before.
-            get: { typed.box?.draft?.latest ?? current },
+            get: { typed.box?.own ?? typed.box?.draft?.latest ?? typed.latest },
             set: { value in
                 guard typed.box?.isJoined != true else { return }  // the draft has it
                 let value = Self.native(value)
                 typed.ahead = nil
+                typed.latest = value
                 text = value
                 listen()
             })
@@ -630,8 +638,12 @@ struct Composer: View {
     private struct Editor: View, @MainActor Equatable {
         let binding: Binding<String>
         let update: AnyObject
+        @Environment(\.editorSurroundings) private var surroundings
         static func == (a: Self, b: Self) -> Bool { a.update === b.update }
-        var body: some View { TextEditor(text: binding).font(.body).scrollContentBackground(.hidden) }
+        var body: some View {
+            let _ = surroundings
+            TextEditor(text: binding).font(.body).scrollContentBackground(.hidden)
+        }
     }
 
     private func update(for shown: String) -> AnyObject {
@@ -648,6 +660,7 @@ struct Composer: View {
         // so it never takes part in layout. Past maxHeight the editor scrolls on its own.
         let _ = looks
         let shown = current
+        let _ = (typed.latest = shown)
         let full = Self.fillsBox(shown, maxHeight: maxHeight)
         Text(full || shown.isEmpty ? " " : shown).font(.body)
             .lineLimit(Self.sizingLines(maxHeight))
@@ -659,6 +672,10 @@ struct Composer: View {
             .overlay {
                 Editor(binding: editorText, update: update(for: shown))
                     .equatable()
+                    // Runs when anything around it changes: the zoom, the appearance, the window's key state. TextEditor
+                    // then writes its text into the text view, on macOS 27 without asking for it again: what was typed
+                    // since was gone (CON-641). A new value here has `Editor` ask.
+                    .transformEnvironment(\.editorSurroundings) { $0 = NSObject() }
                     .focused(focus ?? $ownFocus)
                     .accessibilityLabel(Text(placeholder))
             }
@@ -797,6 +814,11 @@ struct Composer: View {
         // The caret goes past the name.
         replace(r, with: inserted, selecting: inserted.count..<inserted.count)
     }
+}
+
+extension EnvironmentValues {
+    /// Another one whenever anything else here changes: see `Composer.editor`.
+    @Entry fileprivate var editorSurroundings: NSObject?
 }
 
 /// An image on the general pasteboard with no text alongside, as PNG with a dated name.
