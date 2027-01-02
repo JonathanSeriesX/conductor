@@ -626,7 +626,7 @@ struct SidebarView: View {
                         dropFrames.headers[st.id] = $0
                     }
                     .contextMenu {
-                        // Nothing tries a refused token again by itself, and it may have been a passing refusal.
+                        // No round of the account's tries a refused token again, and the refusal may have passed.
                         if st.mark?.isRejectedSignIn == true {
                             Button("Retry", systemImage: "arrow.clockwise") {
                                 Task { await session.retry(st.account) }

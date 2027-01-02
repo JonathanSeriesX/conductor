@@ -30,7 +30,8 @@ private final class AccountLifecycleStub: StubProtocol {
         var waiting: [Route: Unchecked<AccountLifecycleStub>] = [:]
         var lists: [String] = []
         var down: Set<String> = []
-        var lost: Set<Route> = []
+        var lost: [Route: Double] = [:]
+        var refused: Set<Route> = []
     }
     private static let fixture = Mutex(Fixture())
 
@@ -68,8 +69,14 @@ private final class AccountLifecycleStub: StubProtocol {
         fixture.withLock { if down { $0.down.insert(host) } else { $0.down.remove(host) } }
     }
 
-    /// This never gets through. The rest of its site answers, as far away as a real one.
-    static func lose(_ route: Route) { fixture.withLock { _ = $0.lost.insert(route) } }
+    /// This does not get through, as it turns out `after` so long; nil lets it again. The rest of its site answers, as
+    /// far away as a real one.
+    static func lose(_ route: Route, after delay: Double?) { fixture.withLock { $0.lost[route] = delay } }
+
+    /// Jira refuses the token here, or everywhere at the site for the endpoint "*".
+    static func refuse(_ route: Route, _ refused: Bool = true) {
+        fixture.withLock { if refused { $0.refused.insert(route) } else { $0.refused.remove(route) } }
+    }
 
     /// Something else than the stub's Jira answers, from where it redirected to if that is given.
     static func answer(
@@ -96,12 +103,15 @@ private final class AccountLifecycleStub: StubProtocol {
 
     override func startLoading() {
         let route = Route(request)
-        let unreachable = Self.fixture.withLock {
+        let late = Unchecked(value: self)
+        let lost = Self.fixture.withLock {
             $0.requests[route, default: 0] += 1
-            return $0.down.contains(route.host) || $0.lost.contains(route)
+            return $0.down.contains(route.host) ? 0 : $0.lost[route]
         }
-        if unreachable {
-            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+        if let lost {
+            DispatchQueue.global().asyncAfter(deadline: .now() + lost) {
+                late.value.client?.urlProtocol(late.value, didFailWithError: URLError(.cannotConnectToHost))
+            }
             return
         }
         let held = Self.fixture.withLock {
@@ -113,8 +123,16 @@ private final class AccountLifecycleStub: StubProtocol {
             return true
         }
         guard !held else { return }
-        if Self.fixture.withLock({ $0.lost.contains { $0.host == route.host } }) {
-            let late = Unchecked(value: self)
+        let (refused, far) = Self.fixture.withLock { f in
+            (
+                [route.endpoint, "*"].contains { e in
+                    f.refused.contains { $0.host == route.host && $0.token == route.token && $0.endpoint == e }
+                }, f.lost.keys.contains { $0.host == route.host }
+            )
+        }
+        if refused {
+            answer("{}", status: 401)
+        } else if far {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { late.value.answer(route) }
         } else {
             answer(route)
@@ -162,7 +180,8 @@ private final class AccountLifecycleStub: StubProtocol {
         default:
             (status, body) = (403, "{}")
         }
-        answer(body, status: status)
+        // Jira names the user whose token it took.
+        answer(body, status: status, headers: route.token == "invalid" ? nil : ["X-AUSERNAME": "tester"])
     }
 }
 
@@ -917,8 +936,12 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertEqual((session.state(down.id)?.error as? JiraError)?.status, 503)
         XCTAssertTrue(AccountLifecycleStub.takeSeen(asked))
 
-        // Two rounds of the loop: the site that was down comes back with the first.
-        for _ in 0..<2 { await session.reconnect(automatic: true) }
+        // Two rounds of the loop: the site that was down comes back with the first. Jira answers some requests whoever
+        // asks, and that is no word on the token.
+        for _ in 0..<2 {
+            _ = try await state.client.issue("LATE-9")
+            await session.reconnect(automatic: true)
+        }
         XCTAssertFalse(AccountLifecycleStub.takeSeen(asked), "the refused token went out again")
         XCTAssertEqual(state.mark?.isRejectedSignIn, true)
         XCTAssertNil(session.state(down.id)?.error)
@@ -943,6 +966,53 @@ private final class AccountLifecycleStub: StubProtocol {
         let repaired = try await session.add(fresh)
         XCTAssertTrue(repaired === state)
         XCTAssertNil(state.mark)
+    }
+
+    /// CON-552: a refusal that passed left its mark for the rest of the run, over lists that loaded with the same token.
+    func testATokenThatJiraTakesAgainIsCheckedOnce() async throws {
+        let user = account("valid")
+        let (everywhere, check) = (AccountLifecycleStub.Route(user, "*"), AccountLifecycleStub.Route(user, "myself"))
+        AccountLifecycleStub.refuse(everywhere)
+        let session = await launched([user], held: user) { AccountLifecycleStub.answer($0, "{}", status: 401) }
+        let state = try XCTUnwrap(session.state(user.id))
+        _ = AccountLifecycleStub.takeSeen(check)
+        /// What a list or a page asks for.
+        func ask() async { _ = try? await state.client.issue("LATE-9") }
+        for _ in 0..<2 {
+            await ask()
+            await session.reconnect(automatic: true)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(AccountLifecycleStub.count(check), 0, "the refused token went out again")
+        XCTAssertEqual(state.mark?.isRejectedSignIn, true)
+
+        AccountLifecycleStub.refuse(everywhere, false)
+        for _ in 0..<3 { await ask() }
+        await waitFor("the mark stays") { state.mark == nil && session.reloadTick == 1 }
+        XCTAssertEqual(state.projects.map(\.key), ["QA"])
+        await ask()
+        await session.reconnect(automatic: true)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(AccountLifecycleStub.count(check), 1)
+        XCTAssertEqual(session.reloadTick, 1)
+    }
+
+    /// CON-552: that check can be refused in its turn, by one of several servers. Its own answers ask for no other.
+    func testACheckRefusedAgainWaitsForTheNextAnswer() async throws {
+        let user = account("valid")
+        let check = AccountLifecycleStub.Route(user, "myself")
+        AccountLifecycleStub.refuse(check)
+        let session = await launched([user], held: user) { AccountLifecycleStub.answer($0, "{}", status: 401) }
+        let state = try XCTUnwrap(session.state(user.id))
+        _ = AccountLifecycleStub.takeSeen(check)
+        for n in 1...2 {
+            _ = try await state.client.issue("LATE-9")
+            await waitFor("no check") { AccountLifecycleStub.count(check) == n }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(AccountLifecycleStub.count(check), n)
+            XCTAssertEqual(state.mark?.isRejectedSignIn, true)
+        }
+        XCTAssertEqual(session.reloadTick, 0)
     }
 
     /// CON-552: what a captive portal or a proxy answers in Jira's place is no word on the token.
@@ -1003,7 +1073,7 @@ private final class AccountLifecycleStub: StubProtocol {
         let session = await launched([user], held: user) { AccountLifecycleStub.release($0) }
         let target = IssueTarget(accountID: user.id, key: "LATE-9")
         let route = AccountLifecycleStub.Route(user, target.key)
-        AccountLifecycleStub.lose(route)
+        AccountLifecycleStub.lose(route, after: 0)
         let window = SpokenWindow(
             IssueWindow(target: .constant(target), store: IssueDetailStore()).environment(session)
                 .frame(width: 700, height: 600))

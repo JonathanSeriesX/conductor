@@ -281,7 +281,9 @@ final class AccountState: Identifiable {
     var jqlFields: [JQLAutocomplete.Field] = []
     /// Set when the last network check failed; the cached catalog stays usable. A 401 (`isRejectedSignIn`) asks for
     /// a new token rather than a retry.
-    var error: (any Error)?
+    var error: (any Error)? {
+        didSet { Connectivity.shared.mark(account, refused: error?.isRejectedSignIn == true) }
+    }
     /// What the sidebar's mark shows of `error`: a transport failure only while its site still isn't answering
     /// (`Connectivity`), so the first request that gets through ends the mark as it ends Working Offline. Kept until
     /// the next check passed, it said "disconnected" over lists that loaded fine (CON-287). A used-up quota is the
@@ -1779,8 +1781,8 @@ final class Session {
         let offline = Connectivity.shared.isOffline
         func eligible(_ account: Account) -> Bool {
             guard automatic else { return true }
-            // A refused token waits for a new one, or for Retry. Only an answer of its site ends Working Offline, so
-            // while that is down it is asked all the same.
+            // A refused token waits for a new one, for Retry, or for Jira to take it again (`Connectivity.signedIn`).
+            // Only an answer of its site ends Working Offline, so while that is down it is asked all the same.
             let error = state(account.id)?.error ?? unreachable[account.id]
             return (account.oauth == nil || NSApp.isActive) && !Quota.shared.holds(account.id)
                 && (error?.isRejectedSignIn != true
@@ -1839,11 +1841,16 @@ final class Session {
     /// fresh.
     @ObservationIgnored private var online: AnyCancellable?
     @ObservationIgnored private var quota: AnyCancellable?
+    @ObservationIgnored private var signedIn: AnyCancellable?
     private func watchConnectivity() {
         online = Connectivity.shared.reconnected.sink { [weak self] host in
             if let self { Outbox.shared.resume(in: self, host: host) }
         }
         quota = Quota.shared.changed.sink { [weak self] in self?.quotaChanged($0) }
+        signedIn = Connectivity.shared.signedIn.sink { [weak self] account in
+            guard let self, state(account.id)?.error?.isRejectedSignIn == true else { return }
+            Task { await self.retry(account, automatic: true) }
+        }
         Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
@@ -2329,6 +2336,26 @@ final class Connectivity {
         if replies.withLock({ $0[host]?.offline != true }), failures.removeValue(forKey: host) != nil {
             reconnected.send(host)
         }
+    }
+
+    /// The accounts marked for a refused token, each since when: a site on its way up may refuse one it takes a moment
+    /// later, and nothing automatic asks with it again (CON-552).
+    private nonisolated let refusals = Mutex<[UUID: (account: Account, since: ContinuousClock.Instant)]>([:])
+    /// Jira took the token of a marked account. Said once, until it is refused again.
+    let signedIn = PassthroughSubject<Account, Never>()
+
+    func mark(_ account: Account, refused: Bool) {
+        refusals.withLock { $0[account.id] = refused ? (account, .now) : nil }
+    }
+
+    /// `sent`: an answer to a request from before the refusal is no news.
+    nonisolated func accepted(_ account: Account, sent: ContinuousClock.Instant) async {
+        let news = refusals.withLock {
+            guard let refusal = $0[account.id], refusal.account == account, refusal.since <= sent else { return false }
+            $0[account.id] = nil
+            return true
+        }
+        if news { await MainActor.run { signedIn.send(account) } }
     }
 }
 

@@ -372,6 +372,11 @@ struct JiraClient: Sendable {
             if (200..<300).contains(status) {
                 // GraphQL has limits of its own: its answer says nothing of Jira's quota.
                 if path != "graphql" { await Quota.shared.answered(account.id, sent: sent) }
+                // Jira names the user whose token it took. Some requests it answers whoever asks.
+                let users = ["X-AUSERNAME", "X-AACCOUNTID"]
+                if account.oauth != nil || users.contains(where: { http?.value(forHTTPHeaderField: $0) != nil }) {
+                    await Connectivity.shared.accepted(account, sent: sent)
+                }
                 return data
             }
             // Never retry earlier than Jira asks. Return a long cooldown to the caller instead of waiting here.
