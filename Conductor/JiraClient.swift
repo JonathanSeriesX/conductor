@@ -1316,6 +1316,7 @@ struct JiraClient: Sendable {
     }
 
     /// Deletes the issue and its subtasks, which Jira otherwise refuses for a parent.
+    /// Only the live tests call it, to clean up after themselves: it is here because `request` stays private.
     func deleteIssue(key: String) async throws {
         _ = try await request("issue/\(key)", query: ["deleteSubtasks": "true"], method: "DELETE")
     }

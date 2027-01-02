@@ -79,18 +79,9 @@ final class BoardStore {
     /// never hold a card, and Jira's board does not draw it.
     var columns: [BoardConfiguration.Column] { config?.columnConfig.columns.filter { !$0.statuses.isEmpty } ?? [] }
 
-    /// With `fold`, subtasks whose parent is on the board disappear into the parent card's progress count.
-    func issues(in column: BoardConfiguration.Column, from list: [Issue]? = nil, fold: Bool = false) -> [Issue] {
-        let ids = Set(column.statuses.map(\.id))
-        let parents = fold ? keys : []
-        return (list ?? issues).filter { i in
-            ids.contains(moving[i.key] ?? i.fields.status.id)
-                && !(fold && i.fields.issuetype.isSubtask && i.fields.parent.map { parents.contains($0.key) } == true)
-        }
-    }
-
     /// Index the statuses once per board, shared by every lane. A status may appear in several
-    /// columns, but twice in the same column still draws just one card.
+    /// columns, but twice in the same column still draws just one card. Outside the parent lanes, subtasks whose
+    /// parent is on the board disappear into the parent card's progress count.
     func lanes(_ swimlanes: Swimlanes) -> [Swimlanes.Lane] {
         let columns = columns
         let moving = moving  // Read the observable dictionary once per layout instead of once per card.

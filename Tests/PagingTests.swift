@@ -886,16 +886,22 @@ final class PagingTests: XCTestCase {
             card("E-1"), card("A-1", parent: "E-1"), card("A-2", status: "3", parent: "E-1"),
             card("A-3", parent: "A-1", subtask: true), card("B-1", status: "9"),
         ]
+        let onBoard = Set(store.issues.map(\.key))
+        func cards(_ list: [Issue], fold: Bool) -> [[String]] {
+            columns.map { column in
+                list.filter { i in
+                    column.statuses.contains { $0.id == i.fields.status.id }
+                        && !(fold && i.fields.issuetype.isSubtask && onBoard.contains(i.fields.parent?.key ?? ""))
+                }.map(\.key)
+            }
+        }
         for s in Swimlanes.allCases {
             let laid = store.lanes(s)
             let fold = s != .parent
             let keys = laid.map { $0.columns.map { $0.map(\.key) } }
             let filtered =
                 s == .none
-                ? [store.columns.map { store.issues(in: $0, fold: true).map(\.key) }]
-                : s.lanes(store.issues).map { lane in
-                    store.columns.map { store.issues(in: $0, from: lane.issues, fold: fold).map(\.key) }
-                }
+                ? [cards(store.issues, fold: true)] : s.lanes(store.issues).map { cards($0.issues, fold: fold) }
             XCTAssertEqual(keys, filtered, "\(s)")
         }
         let parent = store.lanes(.parent)

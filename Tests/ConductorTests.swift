@@ -759,7 +759,7 @@ final class LiveBoardTests: XCTestCase {
         }
         let before = order(store)
         try requireQA(before)
-        func cards(_ n: Int) -> [Issue] { store.issues(in: store.columns[n], fold: true) }
+        func cards(_ n: Int) -> [Issue] { store.lanes(.none)[0].columns[n] }
         let from = try XCTUnwrap(store.columns.indices.first { cards($0).count >= 3 })
         let to = try XCTUnwrap(store.columns.indices.first { $0 != from && !cards($0).isEmpty })
         /// The board's own order once its index has followed, as another window would load it.
@@ -3187,12 +3187,14 @@ final class NestAndBoardColumnTests: XCTestCase {
         ]
         let column = BoardConfiguration.Column(
             name: "To Do", statuses: [.init(id: "1"), .init(id: "3")], min: nil, max: nil)
-        XCTAssertEqual(store.issues(in: column).map(\.key), ["A-1", "A-3", "A-4"])
-        XCTAssertEqual(store.issues(in: column, fold: true).map(\.key), ["A-1", "A-4"])
-        let lane = [store.issues[2], store.issues[3]]
-        XCTAssertEqual(store.issues(in: column, from: lane).map(\.key), ["A-3", "A-4"])
-        XCTAssertEqual(
-            store.issues(in: column, from: lane, fold: true).map(\.key), ["A-4"], "the parent counts from the board")
+        store.config = BoardConfiguration(type: "kanban", columnConfig: .init(columns: [column]))
+        let ada = try JSONDecoder().decode(
+            JiraUser.self, from: Data(#"{"accountId":"ada","displayName":"Ada"}"#.utf8))
+        for i in 2...3 { store.issues[i].fields.assignee = ada }
+        func cards(_ s: Swimlanes) -> [[String]] { store.lanes(s).map { $0.columns[0].map(\.key) } }
+        XCTAssertEqual(cards(.parent), [["A-3"], ["A-4"], ["A-1"]])
+        XCTAssertEqual(cards(.none), [["A-1", "A-4"]])
+        XCTAssertEqual(cards(.assignee), [["A-4"], ["A-1"]], "the parent counts from the board")
     }
 }
 

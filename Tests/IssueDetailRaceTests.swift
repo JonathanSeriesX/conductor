@@ -882,6 +882,8 @@ extension IssueDetailRaceTests {
         func column(_ s: Status) -> BoardConfiguration.Column {
             .init(name: s.name, statuses: [.init(id: s.id)], min: nil, max: nil)
         }
+        board.config = BoardConfiguration(type: "kanban", columnConfig: .init(columns: [column(a), column(b)]))
+        func cards() -> [Int] { board.lanes(.none)[0].columns.map(\.count) }
         for lastFails in [false, true] {
             board.issues = [issue]
             var starts: [Status] = []
@@ -898,7 +900,7 @@ extension IssueDetailRaceTests {
                 await gate.wait()
                 return b
             }
-            XCTAssertEqual(board.issues(in: column(b)).count, 1)
+            XCTAssertEqual(cards(), [0, 1])
             let second = board.move(issue, to: column(a), state: state, publish: publish, finish: { finishes += 1 }) {
                 old in
                 starts.append(old)
@@ -906,14 +908,14 @@ extension IssueDetailRaceTests {
                 return a
             }
             XCTAssertNotNil(second)
-            XCTAssertEqual(board.issues(in: column(a)).count, 1)
+            XCTAssertEqual(cards(), [1, 0])
             await gate.open()
             await first?.value
             await second?.value
             XCTAssertEqual(starts, [a, b])
             XCTAssertEqual(finishes, 1)
             XCTAssertEqual(board.issues.first?.fields.status, lastFails ? b : a)
-            XCTAssertEqual(board.issues(in: column(lastFails ? b : a)).count, 1)
+            XCTAssertEqual(cards(), lastFails ? [0, 1] : [1, 0])
         }
     }
 }
