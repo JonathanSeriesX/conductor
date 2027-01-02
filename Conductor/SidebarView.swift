@@ -435,6 +435,7 @@ struct SidebarView: View {
     private enum Row: Hashable {
         case list(ListFilters)
         case folder(LocalFolder)
+        var list: ListFilters? { if case .list(let f) = self { f } else { nil } }
     }
 
     init(
@@ -444,6 +445,13 @@ struct SidebarView: View {
         _filters = filters
         self.focused = focused
         _folder = folder
+    }
+    /// The row the clicks have left. One that shows only while picked stays until no second click can make a
+    /// double-click any more: gone at once, it moved the next row under the pointer (CON-536).
+    @State private var left: Left?
+    private struct Left: Equatable {
+        let row: Row
+        let clicked = Date()
     }
     @State private var collapsed: Set<UUID> = []
     /// Each account's All Projects group, open or shut, kept across launches as Mail's sidebar keeps its folders.
@@ -470,14 +478,14 @@ struct SidebarView: View {
     private func stars(_ state: AccountState) -> Set<String> { displayedStars[state.id] ?? state.starred }
 
     /// The rows an account shows, or its All Projects: all of them, or with it shut the current one alone, which goes
-    /// too once another list is picked (CON-509).
-    static func shown<R, ID: Equatable>(_ rows: [R], shut: Bool, current: ID?, by id: KeyPath<R, ID>) -> [R] {
-        shut ? rows.filter { $0[keyPath: id] == current } : rows
+    /// too once another list is picked (CON-509). `current` has the one a click has just left as well (`left`).
+    static func shown<R, ID: Equatable>(_ rows: [R], shut: Bool, current: [ID], by id: KeyPath<R, ID>) -> [R] {
+        shut ? rows.filter { current.contains($0[keyPath: id]) } : rows
     }
 
     /// The selection must name a row the list actually contains. A shut account or project group still has the current
     /// one (`shown`).
-    private var currentRow: ListFilters? {
+    private func row(for filters: ListFilters) -> ListFilters? {
         let state = filters.account.flatMap(session.state)
         if filters.account != nil ? state == nil : session.states.count < 2 { return nil }
         // A subset can share an All Accounts title. Only a preset for the same sites owns the highlight.
@@ -494,10 +502,10 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        let current = currentRow
+        let current = row(for: filters)
         let target: Row = folder.map(Row.folder) ?? .list(current ?? filters)
         ScrollViewReader { proxy in
-            sidebar(current)
+            sidebar(target)
                 .focused(focused)
                 .onChange(
                     of: Dictionary(uniqueKeysWithValues: session.states.map { ($0.id, $0.starred) }), initial: true
@@ -530,24 +538,30 @@ struct SidebarView: View {
         }
     }
 
-    private func sidebar(_ current: ListFilters?) -> some View {
+    private func sidebar(_ picked: Row) -> some View {
         let selection = Binding<Row?>(
-            get: { folder.map(Row.folder) ?? .list(current ?? filters) },
+            get: { picked },
             set: { row in
                 guard let row else { return }
+                if let type = NSApp.currentEvent?.type, [.leftMouseDown, .leftMouseUp].contains(type) {
+                    left = Left(row: left?.row ?? picked)
+                }
                 if case .list(let next) = row { filters = next }
                 if case .folder(let next) = row { folder = next } else { folder = nil }
             })
         let _ = LaunchProbe.tick("sidebar.body")
         let _ = hideDone
+        let rows = [picked, left?.row].compactMap { $0 }
+        let unsaved = rows.compactMap(\.list).first { row(for: $0) == nil }
+        let kept = rows.filter { $0 != unsaved.map(Row.list) }
         return List(selection: selection) {
             // An unsaved query gets a temporary row. Moving focus alone never replaces the query.
-            if current == nil && folder == nil {
+            if let unsaved {
                 tinted(
-                    session.title(for: filters), symbol: "line.3.horizontal.decrease.circle",
-                    color: filters.account.flatMap(session.state)?.color
+                    session.title(for: unsaved), symbol: "line.3.horizontal.decrease.circle",
+                    color: unsaved.account.flatMap(session.state)?.color
                 )
-                .tag(Row.list(filters)).id(Row.list(filters))
+                .tag(Row.list(unsaved)).id(Row.list(unsaved))
             }
             if session.states.count > 1
                 || (session.states.isEmpty
@@ -555,12 +569,12 @@ struct SidebarView: View {
             {
                 Section("All Accounts") {
                     ForEach(session.presets(account: nil)) { presetRow($0, color: nil) }
-                    localFolders()
+                    localFolders(kept)
                 }
             }
             ForEach(session.states) { st in
                 Section(isExpanded: expandedBinding(st)) {
-                    accountContent(st, current: current)
+                    accountContent(st, kept: kept)
                 } header: {
                     HStack(spacing: 4) {
                         Text(st.title)
@@ -637,7 +651,7 @@ struct SidebarView: View {
                 }
                 // After the section: the List hides everything in one that is shut.
                 if collapsed.contains(st.id) && lifted != st.id {
-                    accountContent(st, current: current, shut: true)
+                    accountContent(st, kept: kept, shut: true)
                 }
             }
             // The end of the accounts, where a dragged account lands last. Only while dragging: it takes a row's room.
@@ -696,6 +710,13 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .task(id: left) {
+            guard left != nil else { return }
+            repeat {
+                do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
+            } while NSEvent.pressedMouseButtons != 0  // the second click, not let go yet
+            left = nil
+        }
         // The part in view: the title bar sits above it and the bottom bar below.
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
@@ -793,14 +814,14 @@ struct SidebarView: View {
         expandedAllProjects[id] ?? UserDefaults.conductor.bool(forKey: "allProjectsExpanded.\(id)")
     }
 
-    @ViewBuilder private func localFolders(shut: Bool = false) -> some View {
+    @ViewBuilder private func localFolders(_ kept: [Row], shut: Bool = false) -> some View {
         let count = Drafts.shared.count
-        if count > 0 && (!shut || folder == .drafts) {
+        if count > 0 && (!shut || kept.contains(.folder(.drafts))) {
             tinted(String(localized: "Drafts"), symbol: "doc.text", color: nil)
                 .badge(count).tag(Row.folder(.drafts)).id(Row.folder(.drafts))
         }
         let pending = Outbox.shared.items.count
-        if (pending > 0 && !shut) || folder == .outbox {
+        if (pending > 0 && !shut) || kept.contains(.folder(.outbox)) {
             tinted(String(localized: "Outbox"), symbol: "tray.and.arrow.up", color: pending > 0 ? .orange : .secondary)
                 .badge(pending).tag(Row.folder(.outbox)).id(Row.folder(.outbox))
         }
@@ -808,16 +829,16 @@ struct SidebarView: View {
 
     /// An account's rows, or with it shut the one of the list on screen, as it looks in its place.
     @ViewBuilder
-    private func accountContent(_ st: AccountState, current: ListFilters?, shut: Bool = false) -> some View {
+    private func accountContent(_ st: AccountState, kept: [Row], shut: Bool = false) -> some View {
         let presets = session.presets(account: st)
-        let list = folder == nil && current?.account == st.id ? current : nil
-        let project = presets.contains { $0.filters == list } ? nil : list?.project
+        let lists = kept.compactMap(\.list).filter { $0.account == st.id }
+        let projects = lists.filter { list in !presets.contains { $0.filters == list } }.compactMap(\.project)
         let starred = stars(st)
         let others = st.projects.filter { !starred.contains($0.key) }
-        ForEach(Self.shown(presets, shut: shut, current: list, by: \.filters)) { presetRow($0, color: st.color) }
-        if session.states.count == 1 { localFolders(shut: shut) }
+        ForEach(Self.shown(presets, shut: shut, current: lists, by: \.filters)) { presetRow($0, color: st.color) }
+        if session.states.count == 1 { localFolders(kept, shut: shut) }
         ForEach(
-            Self.shown(st.projects.filter { starred.contains($0.key) }, shut: shut, current: project, by: \.key)
+            Self.shown(st.projects.filter { starred.contains($0.key) }, shut: shut, current: projects, by: \.key)
         ) { projectRow($0, st) }
         if !shut {
             DisclosureGroup(
@@ -840,7 +861,7 @@ struct SidebarView: View {
         }
         if shut || !projectsExpanded(st.id) {
             // Out of the group, so moved in by hand as far as the List moves the group's rows in.
-            ForEach(Self.shown(others, shut: true, current: project, by: \.key)) {
+            ForEach(Self.shown(others, shut: true, current: projects, by: \.key)) {
                 projectRow($0, st).padding(.leading, 12)
             }
         }
@@ -911,7 +932,10 @@ struct SidebarView: View {
     }
 
     /// The List's own chevrons animate its rows through the binding they set: not with Reduce Motion.
-    private func folding(_ change: () -> Void) { Motion.reduced ? withoutAccountAnimation(change) : change() }
+    private func folding(_ change: () -> Void) {
+        left = nil
+        Motion.reduced ? withoutAccountAnimation(change) : change()
+    }
 
     private func projectRow(_ p: Project, _ st: AccountState) -> some View {
         var row = ListFilters()

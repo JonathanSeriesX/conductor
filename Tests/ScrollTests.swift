@@ -430,7 +430,7 @@ final class ScrollTests: XCTestCase {
             account: Account(site: URL(string: "https://sidebar.invalid")!, email: "e", token: "t"))
         let presets = session.presets(account: state)
         func shown(_ current: ListFilters?, shut: Bool = true) -> [String] {
-            SidebarView.shown(presets, shut: shut, current: current, by: \.filters).map(\.id)
+            SidebarView.shown(presets, shut: shut, current: current.map { [$0] } ?? [], by: \.filters).map(\.id)
         }
         XCTAssertEqual(shown(presets[1].filters), [presets[1].id])
         XCTAssertEqual(shown(Smart.assigned.filters(account: UUID())), [], "another account's list")
@@ -440,7 +440,7 @@ final class ScrollTests: XCTestCase {
             Project(id: $0, key: $0, name: $0, projectTypeKey: nil, avatarUrls: nil, favourite: false)
         }
         XCTAssertEqual(
-            SidebarView.shown(projects, shut: true, current: "TWO", by: \.key).map(\.key), ["TWO"])
+            SidebarView.shown(projects, shut: true, current: ["TWO"], by: \.key).map(\.key), ["TWO"])
     }
 
     /// CON-509. With the list on screen in an account, a click on the account's header or on All Projects put a
@@ -590,6 +590,32 @@ final class ScrollTests: XCTestCase {
         try arrow(126, NSUpArrowFunctionKey)
         XCTAssertEqual(session.navigationRequest?.project, "TWO")
         XCTAssertEqual(table.selectedRow, group + 1)
+
+        // CON-536. The row that stands for the list alone, of a shut account or a search, goes once another is clicked,
+        // but not before a slow double-click is over: its second click landed on the row below.
+        window.setContentSize(NSSize(width: 240, height: 1200))
+        try toggle(header)
+        for filters in [project, unsaved] {
+            show(filters)
+            let shown = headers()
+            let row = try XCTUnwrap(shown.last) + 2
+            let point = NSPoint(x: 100, y: table.rect(ofRow: row).midY)
+            func click(_ n: Int) throws {
+                NSApp.postEvent(
+                    try mouse(.leftMouseDown, at: table.convert(point, to: nil), in: window, clicks: n), atStart: false)
+                XCTAssertNotNil(NSApp.nextEvent(matching: .leftMouseDown, until: nil, inMode: .default, dequeue: true))
+                table.selectRowIndexes([table.row(at: point)], byExtendingSelection: false)
+            }
+            let clicked = session.presets(account: second)[1].filters
+            try click(1)
+            settle(NSEvent.doubleClickInterval * 0.8)
+            XCTAssertEqual(session.navigationRequest, clicked)
+            XCTAssertEqual(headers(), shown)
+            try click(2)
+            settle(NSEvent.doubleClickInterval + 0.3)
+            XCTAssertEqual(session.navigationRequest, clicked)
+            XCTAssertEqual(headers(), [0, header, header + 1])
+        }
     }
 }
 
