@@ -483,6 +483,30 @@ extension NSWorkspace {
         }
     }
 
+    /// Beside the list the account's ticket went, and only VoiceOver says the name; a window of its own shows it (CON-589).
+    func testOnlyAWindowOfItsOwnShowsTheAccountsTicket() async throws {
+        let other = Account(site: URL(string: "https://other.atlassian.net")!, email: "e", token: "t")
+        session = Session(accounts: [state.account, other])
+        session.attach(state)
+        let issue = try state.client.decoder.decode(Issue.self, from: Data(issueJSON().utf8))
+        for embedded in [true, false] {
+            let store = IssueDetailStore(
+                seed: PageSeed(
+                    target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [],
+                    sprints: []))
+            let page = SpokenWindow(
+                IssueDetailView(
+                    target: target, writes: state.writes, open: { _ in }, embedded: embedded, store: store
+                )
+                .environment(session).environment(\.jira, state).frame(width: 610, height: 770))
+            defer { page.close() }
+            let copy = String(localized: "Copy \("QA-1")")
+            await waitFor("no key, embedded: \(embedded)") { page.element(copy) != nil }
+            XCTAssertEqual(page.element(copy).flatMap(page.value) ?? "", embedded ? state.title : "")
+            XCTAssertEqual(page.texts.contains(state.title), !embedded, "\(page.texts)")
+        }
+    }
+
     /// The issue in the preview column of another window, once its comment box is there.
     private func openPreview() async throws -> NSWindow {
         let seed = try XCTUnwrap(IssueDetailStore.recentSeed(target, writes: state.writes))

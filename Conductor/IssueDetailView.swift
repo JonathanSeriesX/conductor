@@ -1372,7 +1372,8 @@ private struct IssuePage: View, @MainActor Equatable {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if embedded { Crumb(issue: shown[\.heading], key: key, open: open) }  // a window carries it in its toolbar
+            // A window carries it in its toolbar.
+            if embedded { Crumb(issue: shown[\.heading], key: key, open: open, ticket: false) }
             if ui.summaryDraft != nil {
                 // The field takes the title's place exactly: the padding inside the background equals the negative
                 // padding outside it, so the text does not move. The title's text sizes the header, not the field: a
@@ -3564,11 +3565,14 @@ private struct Crumb: View {
     /// Shown while there is no issue yet.
     let key: String
     let open: (String) -> Void
+    /// The account's ticket after the key. Without it VoiceOver still says the account, with the key (CON-589).
+    var ticket = true
     /// The key was just copied; a tick shows beside it for a moment.
     @State private var copied = false
 
     var body: some View {
         let key = issue?.key ?? self.key
+        let account = session.accounts.count > 1 ? jira : nil
         HStack(spacing: 6) {
             if let p = issue?.parent {
                 Button {
@@ -3603,12 +3607,14 @@ private struct Crumb: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Copy \(key)")
+            .accessibilityValue(ticket ? "" : account?.title ?? "")
             .help("Click to copy \(key)")
-            if let jira, session.accounts.count > 1 {
-                SiteBadge(name: jira.title, color: jira.color).frame(maxWidth: 140).fixedSize().padding(.leading, 4)
+            if let account, ticket {
+                SiteBadge(name: account.title, color: account.color).frame(maxWidth: 140).fixedSize()
+                    .padding(.leading, 4)
             }
         }
-        // The tick hangs off the end of the ticket, keeping the key and toolbar still.
+        // The tick hangs off the end, keeping the key and toolbar still.
         .overlay(alignment: .trailing) {
             if copied {
                 Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.green)
