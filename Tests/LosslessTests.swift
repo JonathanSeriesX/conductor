@@ -417,6 +417,146 @@ final class LosslessTests: XCTestCase {
         }
     }
 
+    /// Blocks in one line: one that comes or goes breaks the line there, and the others stay as they were typed (CON-575).
+    func testBlocksInOneLineKeepTheirMarkup() throws {
+        // «…» is the line, ¦ where one block of it ends.
+        for sample in [
+            "h2. Top\n«See the shot ¦!shot.png|thumbnail!»",
+            "«Sends DELETE item/¦{key}¦?all=true, '[old] note' stays at SITE=http://localhost:8080»\n\nlast",
+            "h2. Top\n«Calls {{GET /item/¦{key}¦/note}} -in turn ¦{id}¦}}»\n----",
+            "* a\n\n«With ¦{noformat}raw {code} text{noformat} ¦after»\n\n\nlast",
+            "«Two  words (x) ¦{quote}lines\nof it{quote} ¦!a.png|width=9!\n¦{color:red}more{color}»",
+            "«{key} ¦[~admin] did it ¦{code:java|borderStyle=solid}int a;{code}\n¦[b]»\n\n{panel}in{panel}",
+        ] {
+            let parts = sample.split { "«»".contains($0) }.map(String.init)
+            let (above, line) = sample.hasPrefix("«") ? ("", parts[0]) : (parts[0], parts[1])
+            let pieces = line.components(separatedBy: "¦")
+            for end in ["\n", "\r\n"] {
+                func markup(_ line: [String]) -> String {
+                    (above + line.joined() + sample.split(separator: "»", omittingEmptySubsequences: false)[1])
+                        .replacingOccurrences(of: "\n", with: end)
+                }
+                let wiki = markup(pieces)
+                let base = try server(wiki)
+                let first = try server(above).content!.count
+                func wikiAfter(_ change: (inout [ADFNode]) -> Void) -> String? {
+                    var (document, mentions) = (base, [String: String]())
+                    change(&document.content!)
+                    let text = document.editorMarkdown(mentions: &mentions)
+                    let (after, lost) = base.editing(markdown: text, mentions: mentions)
+                    XCTAssertFalse(lost, text)
+                    return after.attr("wiki")
+                }
+                for i in pieces.indices {
+                    let (before, after) = (Array(pieces[..<i]), Array(pieces[(i + 1)...]))
+                    let gap = before.last?.hasSuffix("\n") == true ? "\n" : "\n\n"
+                    if i > 0 {
+                        XCTAssertEqual(
+                            wikiAfter { $0.insert(p(text("New")), at: first + i) },
+                            markup(before + [gap + "New\n\n", pieces[i]] + after))
+                    }
+                    let left =
+                        after.isEmpty
+                        ? [before.joined().trimmingCharacters(in: .whitespacesAndNewlines)] : before + [gap] + after
+                    XCTAssertEqual(wikiAfter { $0.remove(at: first + i) }, markup(i == 0 ? after : left))
+                }
+            }
+        }
+        // A panel or a quote with its tags in the line too, and one block in the place of another.
+        for (wiki, old, new, now) in [
+            (
+                "{panel:bgColor=#fff}in [a] {key} here {b}{panel}", "here", "here\n\nNew",
+                "{panel:bgColor=#fff}in [a] {key} here \n\nNew\n\n{b}{panel}"
+            ),
+            (
+                "{quote}in [a] {key} here\n\n_b_  {quote}", "here", "here\n>\n> New",
+                "{quote}in [a] {key} here\n\nNew\n\n_b_  {quote}"
+            ),
+            ("a [b] {quote}c{quote} [d]", "> c", "New", "a [b] \n\nNew\n\n[d]"),
+        ] {
+            let (document, lost) = edited(try server(wiki), replacing(old, new))
+            XCTAssertEqual(document.attr("wiki"), now)
+            XCTAssertFalse(lost, wiki)
+        }
+    }
+
+    /// The items and rows beside one that comes or goes stay as they were typed, over more lines than one too (CON-575).
+    func testItemsAndRowsKeepTheirMarkup() throws {
+        let list = ["* one [a]\nright under it", "\n* two {key} end", "\n** deep  (x)", "\n* three -b"]
+        let table = ["||Name||Of [it]||", "\n|a\nb|two {key} end|", "\n|c|d  [e]|"]
+        let new = ADFNode(type: "tableRow", content: [node("tableCell", nil, p(text("New")))])
+        func without(_ n: ADFNode, _ path: [Int]) -> ADFNode {
+            var n = n
+            if path.count == 1 {
+                n.content!.remove(at: path[0])
+            } else {
+                n.content![path[0]] = without(n.content![path[0]], Array(path.dropFirst()))
+            }
+            return n
+        }
+        func wikiAfter(_ wiki: String, _ change: (ADFNode) -> ADFNode) throws -> String? {
+            var mentions: [String: String] = [:]
+            let text = change(try server(wiki)).editorMarkdown(mentions: &mentions)
+            let (after, lost) = try server(wiki).editing(markdown: text, mentions: mentions)
+            XCTAssertFalse(lost, text)
+            return after.attr("wiki")
+        }
+        XCTAssertEqual(
+            try wikiAfter(list.joined()) { without($0, [0, 0]) }, list[1...].joined().trimmingCharacters(in: .newlines))
+        XCTAssertEqual(try wikiAfter(list.joined()) { without($0, [0, 1, 3]) }, list[0] + list[1] + list[3])
+        XCTAssertEqual(try wikiAfter(list.joined()) { without($0, [0, 2]) }, list[..<3].joined())
+        XCTAssertEqual(try wikiAfter(table.joined()) { without($0, [0, 1]) }, table[0] + table[2])
+        XCTAssertEqual(
+            try wikiAfter(table.joined()) {
+                var n = $0
+                n.content![0].content!.insert(new, at: 2)
+                return n
+            }, table[0] + table[1] + "\n|New|" + table[2])
+    }
+
+    /// Where a block can stand in its line alone, the editor says so before it writes that anew (CON-575).
+    func testMarkupThatCannotStayIsSaid() throws {
+        let wiki = "*Kept*  as typed [a]\n\n{key} - no list [b]\n\n{quote}and -this-  too{quote}"
+        for (old, new, lost) in [
+            ("{key}\n\n", "{key}\n\nNew\n\n", true), ("{key}\n\n", "", true), ("no list", "not a list", false),
+        ] {
+            var session = EditSession(base: try server(wiki))
+            var mentions: [String: String] = [:]
+            let text = try replacing(old, new)(server(wiki).editorMarkdown(mentions: &mentions))
+            let held = session.save(text, mentions: mentions, over: session.base)
+            XCTAssertEqual(held == nil, lost, new)
+            XCTAssertEqual(session.lossy, lost ? text : nil)
+            // Told, the user can save it still, and no other line is touched.
+            let edit = try XCTUnwrap(held ?? session.save(text, mentions: mentions, over: session.base))
+            let after = try XCTUnwrap(edit.merged(into: server(wiki)).attr("wiki"))
+            XCTAssertTrue(after.hasPrefix("*Kept*  as typed [a]\n\n"), after)
+            XCTAssertTrue(after.hasSuffix("\n\n{quote}and -this-  too{quote}"), after)
+        }
+        // The same words, which somebody put in one line since.
+        let base = try server("{key}\n\n\\- no list")
+        let edit = DocumentEdit(base: base, edited: edited(base, replacing("{key}", "{key}\n\nNew")).document)
+        XCTAssertEqual(try edit.merged(into: base).attr("wiki"), "{key}\n\nNew\n\n\\- no list")
+        XCTAssertThrowsError(try edit.merged(into: server("{key} - no list"))) { XCTAssertTrue($0 is EditConflict) }
+    }
+
+    /// Markup that shows nothing is in no block: it stays where it is, like an empty line.
+    func testMarkupThatShowsNothingStays() throws {
+        let wiki = "one\n\n\\\\\n\ntwo\n\n{color:red}{color}\n\nthree"
+        for (old, new) in [("three", "three\n\nfour"), ("two", "New\n\ntwo"), ("one", "once")] {
+            XCTAssertEqual(
+                edited(try server(wiki), replacing(old, new)).document.attr("wiki"),
+                wiki.replacingOccurrences(of: old, with: new))
+        }
+    }
+
+    /// An empty quote has no text an edit could be in.
+    func testAnEmptyQuoteTakesText() throws {
+        let (document, _) = edited(try server("one\n\n{quote}{quote}\n\n[two]")) {
+            $0.replacingOccurrences(of: ">", with: "> New")
+        }
+        XCTAssertEqual(document.attr("wiki"), "one\n\n{quote}New{quote}\n\n[two]")
+    }
+
     func testServerEditGoesIntoWhatJiraHasByNow() throws {
         let wiki = markup.joined(separator: "\r\n")
         let base = try server(wiki).namingMentions(["admin": "Jane Roe"])

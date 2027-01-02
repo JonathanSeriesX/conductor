@@ -19,12 +19,16 @@ struct DocumentEdit: Sendable {
         let (base, edited, over) = (base.asSent, edited.asSent, over?.asSent)
         func named(_ n: ADFNode) -> ADFNode { over.map(n.named(as: base).named) ?? n.named(as: base) }
         let current = named(current ?? .empty)
-        guard current != base else { return current.with(edited.content ?? []) }
+        guard current != base else { return current.with(edited.content ?? []).document }
+        let mineWins = over.map(named) == current
         guard
-            let content = ThreeWay(mineWins: over.map(named) == current)
+            let content = ThreeWay(mineWins: mineWins)
                 .merge(base.content ?? [], edited.content ?? [], current.content ?? [])
         else { throw EditConflict(current: current) }
-        return current.with(content)
+        let (merged, lost) = current.with(content)
+        // What the editor saw the edit do to the markup it opened with, it does not do to this.
+        if lost, !mineWins, !base.with(edited.content ?? []).lost { throw EditConflict(current: current) }
+        return merged
     }
 }
 
@@ -125,18 +129,19 @@ extension ADFNode {
         if !new.isEmpty || from > 0 || to < old.count {
             new = merger.merge(Array(old[from..<to]), as: texts[from..<to].map(read), new)
         }
-        let document = with(old[..<from] + new + old[to...])
-        return (document, merger.lost || !document.isAsWritten)
+        let (document, lost) = with(old[..<from] + new + old[to...])
+        return (document, merger.lost || lost)
     }
 
     /// The document with other blocks. Server's has its markup rewritten where the blocks differ, and only there.
-    fileprivate func with(_ blocks: [ADFNode]) -> ADFNode {
+    /// `lost`: that took more than the edit, or does not read as it.
+    fileprivate func with(_ blocks: [ADFNode]) -> (document: ADFNode, lost: Bool) {
         var node = self
         node.content = blocks
-        if let wiki = attr("wiki") {
-            node.attrs?["wiki"] = .string(WikiRewriter(names: mentionNames(and: blocks)).rewrite(wiki, as: blocks))
-        }
-        return node
+        guard let wiki = attr("wiki") else { return (node, false) }
+        var rewriter = WikiRewriter(names: mentionNames(and: blocks))
+        node.attrs?["wiki"] = .string(rewriter.rewrite(wiki, as: blocks))
+        return (node, rewriter.lost || !node.isAsWritten)
     }
 
     /// Whether the markup for Server, if any, reads as the document: it has no place for some blocks in others.
@@ -170,6 +175,7 @@ extension ADFNode {
         if type == "paragraph" || type == "heading", let last = n.content?.indices.last {
             n.content?[0].text?.trimPrefix(while: \.isWhitespace)
             while n.content?[last].text?.last?.isWhitespace == true { n.content?[last].text?.removeLast() }
+            n.content?.removeAll { $0.text == "" }
         }
         return n
     }
@@ -692,6 +698,7 @@ private struct DocumentMerger {
     /// Inline content, leaf by leaf, with the edit that made `new` of what it reads as. Nil where that edit is to
     /// something only the Markdown has.
     private mutating func patch(_ content: [[ADFNode]], _ read: [[ADFNode]], _ new: [[ADFNode]]) -> [[ADFNode]]? {
+        guard !content.isEmpty else { return nil }
         let (o, r, n) = (Run(content, names), Run(read, names), Run(new, names))
         let origins = o.matched(in: r)
         let kept = r.matched(in: n)
@@ -896,44 +903,83 @@ private struct ThreeWay {
 /// Writes blocks into the markup they came from: a block that is still there keeps its very text.
 struct WikiRewriter {
     let names: [String: String]
+    /// Markup beside the edit was written anew with it.
+    private(set) var lost = false
 
-    fileprivate func read(_ lines: some Sequence<String>) -> [ADFNode] {
-        ADFNode.document(wiki: lines.joined(separator: "\n")).namingMentions(names).content ?? []
+    fileprivate func read(_ lines: some Sequence<String>, _ newline: String = "\n") -> [ADFNode] {
+        ADFNode.document(wiki: lines.joined(separator: newline)).namingMentions(names).content ?? []
     }
 
-    func rewrite(_ wiki: String, as blocks: [ADFNode]) -> String {
-        rewrite(Self.lines(wiki), as: blocks).joined(separator: "\n")
+    mutating func rewrite(_ wiki: String, as blocks: [ADFNode]) -> String {
+        // Jira's own editor ends each line in "\r\n": new ones get that too.
+        let plain = wiki.replacingOccurrences(of: "\r\n", with: "\n")
+        if plain != wiki, plain.replacingOccurrences(of: "\n", with: "\r\n") == wiki {
+            return rewrite(plain, as: blocks).replacingOccurrences(of: "\n", with: "\r\n")
+        }
+        let lines = Self.lines(wiki)
+        return rewrite(lines, "\n", chunks(lines), as: blocks, reading: blocks.map(\.bare))
     }
 
     /// The lines each block stands in, with what they read as: together as much as all the lines do. Lines that read
-    /// otherwise on their own stay with those after them.
+    /// otherwise on their own stay with those after them, or before.
     func chunks(_ lines: [String]) -> [(lines: Range<Int>, blocks: [ADFNode])] {
-        let all = read(lines).map(\.bare)
+        chunks(lines, Self.blocks(lines), "\n")
+    }
+
+    private func chunks(
+        _ lines: [String], _ runs: [Range<Int>], _ newline: String
+    ) -> [(lines: Range<Int>, blocks: [ADFNode])] {
+        let all = read(lines, newline).map(\.bare)
         var out: [(lines: Range<Int>, blocks: [ADFNode])] = []
         var done = 0
         var open: Int?
-        for next in Self.blocks(lines) {
-            let range = (open ?? next.lowerBound)..<next.upperBound
-            let blocks = read(lines[range])
-            let end = done + blocks.count
-            if end <= all.count, blocks.map(\.bare) == Array(all[done..<end]) {
-                out.append((range, blocks))
-                (done, open) = (end, nil)
+        for next in runs {
+            func reads(_ from: Int, as start: Int) -> (lines: Range<Int>, blocks: [ADFNode])? {
+                let blocks = read(lines[from..<next.upperBound], newline)
+                let fits = start + blocks.count <= all.count && zip(blocks, all[start...]).allSatisfy { $0.bare == $1 }
+                return fits ? (from..<next.upperBound, blocks) : nil
+            }
+            let first = open ?? next.lowerBound
+            if let chunk = reads(first, as: done) {
+                // Markup that shows nothing, as a break alone, stays where it is, like an empty line.
+                if !chunk.blocks.isEmpty { out.append(chunk) }
+                (done, open) = (done + chunk.blocks.count, nil)
+            } else if let last = out.last,
+                let chunk = reads(last.lines.lowerBound, as: done - last.blocks.count)
+            {
+                out[out.count - 1] = chunk
+                (done, open) = (done - last.blocks.count + chunk.blocks.count, nil)
             } else {
-                open = range.lowerBound
+                open = first
             }
         }
         // The last lines have no more after them to stay with, so those before do.
         while done < all.count || open != nil, let last = lines.lastIndex(where: { !Self.isBlank($0) }) {
             let before = out.popLast()
             let range = (before?.lines.lowerBound ?? lines.firstIndex { !Self.isBlank($0) }!)..<last + 1
-            let blocks = read(lines[range])
+            let blocks = read(lines[range], newline)
             done -= before?.blocks.count ?? done
             guard out.isEmpty || blocks.map(\.bare) == Array(all[done...]) else { continue }
             out.append((range, blocks))
             break
         }
         return out
+    }
+
+    /// A text cut where a block can start or end in the middle of a line: at a macro, or its tag, and at a picture.
+    private static func parts(_ text: String) -> [String] {
+        // Monospace and colours stand in a paragraph's text.
+        let tags =
+            /\{\{|\{color[^{}\n]*\}|\{(code|noformat|quote|panel)(?::[^}\n]*)?\}(?s:.*?)\{\1\}|\{[^{}\n]+\}|![^\s!][^!\n]*!/
+        var parts: [String] = []
+        var start = text.startIndex
+        for tag in text.matches(of: tags.matchingSemantics(.unicodeScalar))
+        where !tag.0.hasPrefix("{{") && !tag.0.hasPrefix("{color") {
+            let end = text[tag.range.upperBound...].firstIndex { !$0.isWhitespace } ?? text.endIndex
+            parts += [String(text[start..<tag.range.lowerBound]), String(text[tag.range.lowerBound..<end])]
+            start = end
+        }
+        return parts + [String(text[start...])]
     }
 
     /// Cut at each newline alone, where "\r\n" is one character of a string.
@@ -975,42 +1021,102 @@ struct WikiRewriter {
         return out
     }
 
-    private func rewrite(_ lines: [String], as new: [ADFNode]) -> [String] { rewrite(lines, chunks(lines), as: new) }
-
-    private func rewrite(
-        _ lines: [String], _ chunks: [(lines: Range<Int>, blocks: [ADFNode])], as new: [ADFNode]
-    ) -> [String] {
-        let end = lines.first?.hasSuffix("\r") == true ? "\r" : ""
-        var out: [String] = []
-        var last: Int?
-        for slot in slots(chunks.map(\.blocks), new) {
-            var index: Int?
-            var text: [String]
-            switch slot {
-            case .same(let i): (index, text) = (i, Array(lines[chunks[i].lines]))
-            case .changed(let i, let range):
-                (index, text) = (i, rewrite(Array(lines[chunks[i].lines]), chunks[i].blocks, as: Array(new[range])))
-            case .new(let j): text = written([new[j]]).map { $0 + end }
-            }
-            // The empty lines there were, and one where the two blocks were not neighbours.
-            if let i = last, i + 1 < chunks.count,
-                index == nil || index == i + 1 || chunks[i].lines.upperBound < chunks[i + 1].lines.lowerBound
-            {
-                out += lines[chunks[i].lines.upperBound..<chunks[i + 1].lines.lowerBound]
-                if index != i + 1, chunks[i].lines.upperBound == chunks[i + 1].lines.lowerBound { out.append(end) }
-            } else if !out.isEmpty {
-                out.append(end)
-            }
-            out += text
-            last = index
+    /// The lines, or the parts of one, with each block that is still there in its very text. What stands after one goes
+    /// with it. An empty line comes between two that were no neighbours, and before or after a changed one where that
+    /// would not read as `wanted` without.
+    private mutating func rewrite(
+        _ lines: [String], _ newline: String, _ chunks: [(lines: Range<Int>, blocks: [ADFNode])], as new: [ADFNode],
+        reading wanted: [ADFNode]
+    ) -> String {
+        guard let head = chunks.first?.lines.lowerBound, let tail = chunks.last?.lines.upperBound else {
+            return ((lines.allSatisfy(Self.isBlank) ? [] : lines + [""]) + written(new)).joined(separator: "\n")
         }
-        guard let head = chunks.first?.lines.lowerBound, let tail = chunks.last?.lines.upperBound else { return out }
-        return lines[..<head] + out + lines[tail...]
+        var pieces: [(index: Int?, text: String, after: String, isChanged: Bool)] = []
+        for slot in slots(chunks.map(\.blocks), new) {
+            switch slot {
+            case .new(let j): pieces.append((nil, written([new[j]]).joined(separator: "\n"), "", false))
+            case .same(let i), .changed(let i, _):
+                var text = lines[chunks[i].lines].joined(separator: newline)
+                let blank = text.unicodeScalars.reversed().prefix { $0.properties.isWhitespace }.count
+                var after = String(text.unicodeScalars.suffix(blank))
+                text.unicodeScalars.removeLast(blank)
+                if i + 1 < chunks.count {
+                    let between = lines[chunks[i].lines.upperBound..<chunks[i + 1].lines.lowerBound]
+                    after += newline + between.map { $0 + newline }.joined()
+                }
+                guard case .changed(_, let range) = slot else {
+                    pieces.append((i, text, after, false))
+                    continue
+                }
+                text = rewrite(Self.lines(text), chunks[i].blocks, as: Array(new[range])).joined(separator: "\n")
+                pieces.append((i, text, after, true))
+            }
+        }
+        var touches = false
+        func text(apart: (before: Bool, after: Bool)) -> String {
+            var out = ""
+            for (last, next) in zip([nil] + pieces, pieces) {
+                if let last, !out.isEmpty {
+                    out += last.after
+                    let isNeighbour = next.index != nil && last.index.map { $0 + 1 } == next.index
+                    let blank = out.unicodeScalars.reversed().prefix { $0.properties.isWhitespace }.count { $0 == "\n" }
+                    if blank < 2 {
+                        touches = touches || last.isChanged || next.isChanged
+                        if !isNeighbour || apart.before && next.isChanged || apart.after && last.isChanged {
+                            out += String(repeating: "\n", count: 2 - blank)
+                        }
+                    }
+                }
+                out += next.text
+            }
+            if let last = pieces.last, last.index == chunks.count - 1 { out += last.after }
+            return (lines[..<head] + (out.isEmpty ? [] : [out]) + lines[tail...]).joined(separator: newline)
+        }
+        let first = text(apart: (false, false))
+        guard touches, read([first]).map(\.bare) != wanted else { return first }
+        return [(true, false), (false, true), (true, true)].lazy.map { text(apart: $0) }
+            .first { read([$0]).map(\.bare) == wanted } ?? first
+    }
+
+    private static func isList(_ n: ADFNode) -> Bool { ["bulletList", "orderedList"].contains(n.type) }
+
+    /// A table's rows or a list's items at every depth, each a block of its own. An item has its marker for a text.
+    private static func units(_ n: ADFNode, under marker: String = "") -> [ADFNode] {
+        guard isList(n) else {
+            return n.type == "table"
+                ? (n.content ?? []).map { ADFNode(type: n.type, attrs: n.attrs, content: [$0]) } : []
+        }
+        let marker = marker + (n.type == "orderedList" ? "#" : n.attr("wiki") ?? "*")
+        return (n.content ?? []).flatMap { item in
+            let lead = (item.content ?? []).prefix { !isList($0) }
+            var own = item
+            own.content = Array(lead)
+            let unit = ADFNode(type: n.type, text: marker, attrs: n.attrs, content: [own])
+            return (lead.isEmpty ? [] : [unit])
+                + (item.content ?? []).dropFirst(lead.count).flatMap { units($0, under: marker) }
+        }
+    }
+
+    /// The lines of a list or a table with each item or row that is still there in its very text.
+    private func rewrite(_ lines: [String], _ old: ADFNode, as new: ADFNode) -> [String]? {
+        let (was, now) = (Self.units(old), Self.units(new))
+        let marker = old.type == "table" ? /\s*\|/ : /\s*[*#\-]+\s/
+        let starts = lines.indices.filter { lines[$0].prefixMatch(of: marker) != nil }
+        guard !was.isEmpty, !now.isEmpty, starts.count == was.count, starts[0] == 0 else { return nil }
+        var kept = Dictionary(grouping: was.indices) { was[$0].bare }
+        return now.flatMap { unit in
+            if let i = kept[unit.bare]?.first {
+                kept[unit.bare]!.removeFirst()
+                return Array(lines[starts[i]..<(i + 1 < starts.count ? starts[i + 1] : lines.count)])
+            }
+            var own = written([unit])
+            if let marker = unit.text { own[0] = marker + own[0].dropFirst() }
+            return own
+        }
     }
 
     /// Lists with what their items hold besides text and lists put after them, as the lines stand.
     private static func unnested(_ blocks: [ADFNode]) -> [ADFNode] {
-        func isList(_ n: ADFNode) -> Bool { ["bulletList", "orderedList"].contains(n.type) }
         return blocks.flatMap { list -> [ADFNode] in
             guard isList(list), let items = list.content else { return [list] }
             var (out, run): ([ADFNode], [ADFNode]) = ([], [])
@@ -1032,31 +1138,42 @@ struct WikiRewriter {
     }
 
     /// One block's lines, rewritten as few as will do.
-    private func rewrite(_ lines: [String], _ old: [ADFNode], as new: [ADFNode]) -> [String] {
-        let wanted = new.map(\.bare)
-        let end = lines.first?.hasSuffix("\r") == true ? "\r" : ""
+    private mutating func rewrite(_ lines: [String], _ old: [ADFNode], as new: [ADFNode]) -> [String] {
+        let (whole, wanted, before) = (lines.joined(separator: "\n"), new.map(\.bare), lost)
+        func fits(_ text: [String]) -> Bool { read(text).map(\.bare) == wanted }
         // A panel's or a quote's tags stay, and its blocks are blocks again.
-        if old.count == 1, new.count == 1, old[0].type == new[0].type, lines.count > 2,
-            let tag = lines[0].wholeMatch(of: /\s*\{(quote|panel)(?::[^}]*)?\}\s*/)?.1,
-            lines.last!.trimmingCharacters(in: .whitespacesAndNewlines) == "{\(tag)}"
+        let box = /(?s)(\s*\{(quote|panel)(?::[^}]*)?\}(?:[ \t\r]*\n)?)(.*?)(\n?[ \t]*\{\2\}\s*)/
+        if old.count == 1, new.count == 1, old[0].type == new[0].type,
+            let m = whole.wholeMatch(of: box.matchingSemantics(.unicodeScalar))
         {
-            let body = Array(lines[1..<lines.count - 1])
+            let body = Self.lines(String(m.3))
             let title = (old[0].content ?? []).count - read(body).count  // which the page shows as the first line
             let inner = new[0].content ?? []
             if title == 0 || title == 1 && inner.first == old[0].content?.first {
-                let text = [lines[0]] + rewrite(body, as: Array(inner.dropFirst(title))) + [lines.last!]
-                if read(text).map(\.bare) == wanted { return text }
+                let inner = Array(inner.dropFirst(title))
+                let text = rewrite(body, "\n", chunks(body), as: inner, reading: inner.map(\.bare))
+                let all = Self.lines(m.1 + text + m.4)
+                if fits(all) { return all }
+                lost = before
             }
         }
-        func fits(_ text: [String]) -> Bool { read(text).map(\.bare) == wanted }
         // With no empty line after it, a list's item has all that follows in it.
-        let runs = Self.blocks(lines).map { (lines: $0, blocks: read(lines[$0])) }
+        let runs = Self.blocks(lines).map { (lines: $0, blocks: read(lines[$0])) }.filter { !$0.blocks.isEmpty }
         if runs.count > 1, runs.flatMap(\.blocks).map(\.bare) == Self.unnested(old).map(\.bare) {
-            let text = rewrite(lines, runs, as: Self.unnested(new))
+            let text = Self.lines(rewrite(lines, "\n", runs, as: Self.unnested(new), reading: wanted))
             if fits(text) { return text }
+            lost = before
+        }
+        var least: [String]?
+        let parts = old.count > 1 ? Self.parts(whole) : []
+        let pieces = chunks(parts, parts.indices.map { $0..<$0 + 1 }, "")
+        if pieces.count > 1 {
+            least = Self.lines(rewrite(parts, "", pieces, as: new, reading: wanted))
+            if fits(least!) { return least! }
+            lost = before
         }
         let (from, to) = (written(old), written(new))
-        var out = to.map { $0 + end }
+        var out = to
         if from.count == lines.count {
             // Line for line: an unchanged one keeps its text, whatever way it was typed.
             out = []
@@ -1064,21 +1181,34 @@ struct WikiRewriter {
             for (i, j) in matches(from, to) + [(from.count, to.count)] {
                 let each = i - a == j - b
                 out += (b..<j).map { n in
-                    guard each else { return to[n] + end }
+                    guard each else { return to[n] }
                     let line = lines[a + n - b]
                     return retyped(line, from[a + n - b], to[n]) { read([$0]).map(\.bare) == read([to[n]]).map(\.bare) }
-                        ?? to[n] + end
+                        ?? to[n]
                 }
                 if i < lines.count { out.append(lines[i]) }
                 (a, b) = (i + 1, j + 1)
             }
             if fits(out) { return out }
         }
-        let text = retyped(lines.joined(separator: "\n"), from.joined(separator: "\n"), to.joined(separator: "\n")) {
+        let text = retyped(whole, from.joined(separator: "\n"), to.joined(separator: "\n")) {
             fits(Self.lines($0))
         }
+        if let text { return Self.lines(text) }
+        if old.count == 1, new.count == 1, let text = rewrite(lines, old[0], as: new[0]) {
+            if fits(text) { return text }
+            least = text
+        }
+        // Written anew, and with the edit what is beside it: lines that stood there in other words, or that show nothing.
+        func shown(_ lines: [String]) -> [String] {
+            lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        let kept = matches(shown(from), shown(to)).map { shown(from)[$0.0] }
+        lost =
+            lost || matches(kept, shown(lines)).count < kept.count
+            || lines.contains { !Self.isBlank($0) && read([$0]).isEmpty }
         // Where not even the writer's own lines read as wanted, those with the fewest changes do.
-        return text.map(Self.lines) ?? (fits(to) ? to.map { $0 + end } : out)
+        return fits(to) ? to : least ?? out
     }
 
     /// `text`, which the writer puts as `old`, with the change that makes `new` of that: the same letters typed at the
