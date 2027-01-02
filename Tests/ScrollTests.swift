@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import XCTest
 
 @testable import Conductor
@@ -589,5 +590,260 @@ final class ScrollTests: XCTestCase {
         try arrow(126, NSUpArrowFunctionKey)
         XCTAssertEqual(session.navigationRequest?.project, "TWO")
         XCTAssertEqual(table.selectedRow, group + 1)
+    }
+}
+
+/// A picture that loads in a comment above the line being read must not move that line (CON-551).
+final class CommentPictureTests: XCTestCase {
+    @MainActor func testPicturesLoadWithoutMovingTheLineBeingReadInPreview() async throws {
+        try await check(embedded: true, sized: false)
+    }
+    @MainActor func testPicturesLoadWithoutMovingTheLineBeingReadInIssueWindow() async throws {
+        try await check(embedded: false, sized: false)
+    }
+    @MainActor func testServerPicturesLoadWithoutMovingTheLineBeingRead() async throws {
+        try await check(embedded: true, sized: false, site: "https://pictures.invalid")
+    }
+    @MainActor func testPicturesOfKnownSizeLoadWithoutMovingTheLineBeingRead() async throws {
+        try await check(embedded: true, sized: true)
+    }
+
+    /// Something lands above while the page is pulled past its end, from where it springs back. Taken into the position,
+    /// those points put it past the end of the grown page too, and it was never held again.
+    @MainActor func testAPagePulledPastItsEndKeepsItsPlace() async throws {
+        final class Page: NSView { override var isFlipped: Bool { true } }
+        /// Goes where a finger pulls it: AppKit puts any other scroll past the end right at the end.
+        final class Pulled: NSClipView { override func constrainBoundsRect(_ bounds: NSRect) -> NSRect { bounds } }
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 600, height: 400), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let (clip, page) = (Pulled(), Page(frame: scroll.frame))
+        scroll.contentView = clip
+        scroll.documentView = page
+        window.contentView = scroll
+        let thread = CommentThreadView(frame: scroll.frame)
+        page.addSubview(thread)
+        func show(from first: Int) {
+            let comments = (first...30).map { n in
+                Comment(
+                    id: "\(n)", author: nil, body: .document(markdown: "Comment \(n)"),
+                    created: Date(timeIntervalSince1970: Double(n)), updated: Date(timeIntervalSince1970: Double(n)),
+                    parentId: nil)
+            }
+            thread.update(
+                comments: comments, newestFirst: false, attachments: [], meID: nil, editingID: nil, replyingTo: nil,
+                editor: { _, _ in AnyView(EmptyView()) }, replier: { _, _ in AnyView(EmptyView()) })
+        }
+        /// The page takes the thread's height, as SwiftUI's layout gives it.
+        func fit() {
+            thread.setFrameSize(NSSize(width: 600, height: thread.height))
+            page.setFrameSize(thread.frame.size)
+            thread.layoutSubtreeIfNeeded()
+        }
+        show(from: 2)
+        await waitFor("no heights") {
+            fit()
+            return thread.unmeasured == 0 && page.frame.height == thread.height
+        }
+        let (height, end) = (thread.height, page.frame.height - clip.bounds.height)
+        clip.setBoundsOrigin(NSPoint(x: 0, y: end + 20))
+        XCTAssertEqual(clip.bounds.minY, end + 20)
+        show(from: 1)
+        XCTAssertGreaterThan(thread.height, height)
+        fit()
+        XCTAssertEqual(clip.bounds.minY, end + thread.height - height, accuracy: 0.5)
+    }
+
+    @MainActor private func check(
+        embedded: Bool, sized: Bool, site: String = "https://pictures.atlassian.net"
+    ) async throws {
+        PictureStub.held.withLock { $0 = [:] }
+        let order = UserDefaults.conductor.object(forKey: "commentsNewestFirst")
+        UserDefaults.conductor.set(false, forKey: "commentsNewestFirst")
+        defer { UserDefaults.conductor.set(order, forKey: "commentsNewestFirst") }
+        let site = try XCTUnwrap(URL(string: site))
+        let state = AccountState(account: Account(site: site, email: "e", token: "t"))
+        let config = state.client.mediaSession.configuration
+        config.protocolClasses = [PictureStub.self]
+        state.client.mediaSession = URLSession(configuration: config)
+        defer {
+            state.client.mediaSession.invalidateAndCancel()
+            DiskCache.remove(state.account)
+        }
+        // 25 has one over a text longer than the window.
+        let (pictures, long) = ([2, 3, 5, 10, 16, 20, 25, 36], 25)
+        var issue = try state.client.decoder.decode(Issue.self, from: Data(issueJSON().utf8))
+        issue.fields.attachment = pictures.map {
+            Attachment(
+                id: "\($0)", filename: "\($0).png", mimeType: "image/png", size: 1,
+                content: site.appending(path: "\($0)"), created: .now, author: nil)
+        }
+        let comments = (1...40).map { n in
+            let words = ADFNode.document(
+                markdown: String(
+                    repeating: "Comment \(n) says a few words. ", count: n == long ? 200 : 1 + n % 5))
+            var body = words
+            if pictures.contains(n) {
+                var attrs: [String: JSONValue] = ["type": .string("file"), "alt": .string("\(n).png")]
+                if sized { (attrs["width"], attrs["height"]) = (.number(800), .number(600)) }
+                let picture = ADFNode(type: "mediaSingle", content: [ADFNode(type: "media", attrs: attrs)])
+                body.content = [picture] + (words.content ?? [])
+            }
+            return Comment(
+                id: "\(n)", author: nil, body: body, created: Date(timeIntervalSince1970: Double(n)),
+                updated: Date(timeIntervalSince1970: Double(n)), parentId: nil)
+        }
+        issue.fields.comment = CommentPage(comments: comments, total: comments.count)
+        let target = IssueTarget(accountID: state.id, key: "QA-1")
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        store.paused = true
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        let window = NSWindow(
+            contentRect: NSRect(x: screen.minX + 40, y: screen.minY + 40, width: embedded ? 610 : 980, height: 770),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let page = IssueDetailView(
+            target: target, writes: state.writes, open: { _ in }, embedded: embedded, store: store)
+        let host = NSHostingView(rootView: page.environment(Session(accounts: [])).environment(\.jira, state))
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func views<V: NSView>(_ v: NSView, _: V.Type) -> [V] {
+            ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { views($0, V.self) }
+        }
+        await waitFor("no thread") { views(host, CommentThreadView.self).first?.comments.count == 40 }
+        let thread = try XCTUnwrap(views(host, CommentThreadView.self).first)
+        await waitFor("the pictures are not asked for") {
+            thread.unmeasured == 0 && PictureStub.held.withLock { $0.count } == pictures.count
+        }
+        let scroll = try XCTUnwrap(thread.enclosingScrollView)
+        let clip = scroll.contentView
+        func row(_ id: Int) -> CommentRowView? {
+            views(thread, CommentRowView.self).first { !$0.isHidden && $0.key?.id == "\(id)" }
+        }
+        func position(_ id: Int) -> CGFloat? {
+            row(id).map { $0.convert($0.bounds, to: clip).minY - clip.bounds.minY }
+        }
+        /// The page has taken the thread's height, and has stood still for longer than the thread waits for that.
+        func settle() async {
+            var (last, since) = (CGFloat.nan, ContinuousClock.now)
+            await waitFor("the page does not settle") {
+                host.layoutSubtreeIfNeeded()
+                let now = clip.bounds.minY + thread.frame.height
+                if now != last { (last, since) = (now, .now) }
+                return abs(thread.frame.height - thread.height) < 0.5
+                    && ContinuousClock.now - since > .milliseconds(250)
+            }
+        }
+        func scrollBy(_ distance: CGFloat) async {
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + distance))
+            scroll.reflectScrolledClipView(clip)
+            await settle()
+        }
+        /// Down to a comment further on, its top `y` under the window's.
+        func read(_ id: Int, at y: CGFloat = 0) async throws {
+            while position(id) == nil, clip.bounds.maxY < clip.documentRect.maxY { await scrollBy(500) }
+            await scrollBy(try XCTUnwrap(position(id)) - y)
+        }
+        await settle()
+        XCTAssertTrue(window.occlusionState.contains(.visible))
+
+        /// Loads the pictures and follows `id`, at the end of every pass of the run loop that reached the screen.
+        /// `step`: how far the reader scrolls in the moment between a picture's arrival and the next layout.
+        func load(_ loaded: [Int], reading id: Int, step: CGFloat = 0) async throws {
+            let what = "\(loaded) while reading \(id), preview=\(embedded), sized=\(sized)"
+            let place = try XCTUnwrap(position(id), what)
+            let height = thread.height
+            // Ahead of the layout and the drawing, which end the same pass.
+            var step = step
+            let scroller = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0) {
+                _, _ in
+                MainActor.assumeIsolated {
+                    guard step != 0, thread.height != height else { return }
+                    clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + step))
+                    step = 0
+                }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), scroller, .commonModes)
+            defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), scroller, .commonModes) }
+            let end = place - step
+            var seen: [CGFloat] = []
+            let watch = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) {
+                _, _ in
+                MainActor.assumeIsolated {
+                    // As in `checkReadingPosition`: only what the presentation layers have too was on screen (CON-477).
+                    guard let row = row(id)?.layer, let page = clip.layer, let shown = row.presentation(),
+                        let shownPage = page.presentation()
+                    else { return seen.append(.infinity) }
+                    let laid = row.convert(row.bounds, to: page).minY - page.bounds.minY
+                    let onScreen = shown.convert(shown.bounds, to: shownPage).minY - shownPage.bounds.minY
+                    if abs(laid - onScreen) < 0.5 { seen.append(position(id) ?? .infinity) }
+                }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
+            defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), watch, .commonModes) }
+            for n in loaded {  // one right after another, as they come from the disk
+                PictureStub.release(n)
+                await waitFor("\(what): no picture") {
+                    state.account.images.image(for: site.appending(path: "\(n)")) != nil
+                }
+            }
+            await settle()
+            XCTAssertEqual(step, 0, what)
+            XCTAssertGreaterThan(seen.count, 5, what)
+            XCTAssertEqual(seen.filter { abs($0 - place) > 0.5 && abs($0 - end) > 0.5 }, [], "\(what), from \(place)")
+            XCTAssertEqual(try XCTUnwrap(position(id)), end, accuracy: 0.5, what)
+            // 360 points of picture for the 140 of a box that stood for it, unless the document told its size.
+            XCTAssertEqual(thread.height - height, sized ? 0 : 220 * CGFloat(loaded.count), accuracy: 0.5, what)
+        }
+
+        // Comment 19 at the top of the window: 16 is above it, among the rows kept ready there, and 20 in view.
+        try await read(19)
+        try await load([2], reading: 19)
+        try await load([16], reading: 19)
+        let box = try XCTUnwrap(row(20)).frame.height
+        try await load([20], reading: 19)
+        XCTAssertEqual(try XCTUnwrap(row(20)).frame.height - box, sized ? 0 : 220, accuracy: 0.5)
+        if !sized { try await load([5], reading: 19, step: 10) }
+        // Inside the long comment, its own picture out of the window: the text in view, and so the row under it, stay.
+        try await read(26, at: 400)
+        XCTAssertLessThan(try XCTUnwrap(position(long)), -400)
+        try await load([long], reading: 26)
+        // At the end of the page, which has to grow before the row can keep its place.
+        await scrollBy(
+            try XCTUnwrap(scroll.documentView).frame.height - clip.bounds.height + scroll.contentInsets.bottom
+                - clip.bounds.minY)
+        try await load([3, 10], reading: 40)
+
+        // The cache alone keeps the pictures of the comments nobody scrolled to.
+        weak var unseen = state.account.images.image(for: site.appending(path: "2"))
+        weak var seen = state.account.images.image(for: site.appending(path: "16"))
+        XCTAssertNotNil(seen)
+        state.account.images.invalidate()
+        await waitFor("the thread keeps a picture out of its window") { unseen == nil }
+    }
+}
+
+/// Holds every picture until the test lets it go. A page can ask for one twice as it opens.
+private final class PictureStub: StubProtocol {
+    static let held = Mutex<[String: [Unchecked<PictureStub>]]>([:])
+    static func release(_ id: Int) {
+        for stub in held.withLock({ $0.removeValue(forKey: "\(id)") }) ?? [] { stub.value.send() }
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override func startLoading() {
+        let id = request.url!.lastPathComponent
+        Self.held.withLock { $0[id, default: []].append(Unchecked(value: self)) }
+    }
+    private func send() {
+        let picture = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 800, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        answer(picture.representation(using: .png, properties: [:])!)
     }
 }

@@ -19,9 +19,12 @@ class StubProtocol: URLProtocol {
     }
 
     func answer(_ body: String, status: Int = 200, headers: [String: String]? = nil) {
+        answer(Data(body.utf8), status: status, headers: headers)
+    }
+    func answer(_ body: Data, status: Int = 200, headers: [String: String]? = nil) {
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
 }

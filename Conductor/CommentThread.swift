@@ -273,33 +273,43 @@ private struct HostedEditor: View {
     private var offset: CGFloat?
     private var pageHeight: CGFloat = 0
 
+    /// The lowest origin of the viewport, and how far past it the reader has pulled the page. It springs back from
+    /// there, so those points are no part of the position: kept in it, the page could not hold it (CON-551).
+    private func pageEnd(_ scroll: NSScrollView) -> (y: CGFloat, past: CGFloat) {
+        let (clip, insets) = (scroll.contentView, scroll.contentInsets)
+        let y = max(-insets.top, (clip.documentView?.frame.height ?? 0) - clip.bounds.height + insets.bottom)
+        return (y, max(0, clip.bounds.minY - y))
+    }
+
     private func scrolledInPage() {
-        guard let clip = enclosingScrollView?.contentView else { return }
+        guard let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
         // A clamp at the end can briefly put the old thread entirely outside the viewport. Recycling
         // its rows then leaves a blank frame when it moves up to meet the clip, with no further scroll.
         if offset != nil, clip.documentView?.frame.height != pageHeight { return }
-        let top = convert(clip.bounds, from: clip).minY
-        let atStart = clip.bounds.minY <= -(enclosingScrollView?.contentInsets.top ?? 0) + 0.5
+        let top = convert(clip.bounds, from: clip).minY - pageEnd(scroll).past
+        let atStart = clip.bounds.minY <= -scroll.contentInsets.top + 0.5
         offset = !atStart && top >= -clip.bounds.height / 2 && top < total ? top : nil
         scrolled = CACurrentMediaTime()
         placeRows()
     }
 
-    private func keepPosition() {
-        guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+    /// False while the page is too short to hold the position.
+    @discardableResult private func keepPosition() -> Bool {
+        guard let scroll = enclosingScrollView, let document = scroll.documentView else { return true }
         pageHeight = document.frame.height
-        guard let offset, !inLiveResize, !comments.isEmpty else { return }
+        guard let offset, !inLiveResize, !comments.isEmpty else { return true }
         let clip = scroll.contentView
+        let end = pageEnd(scroll)
         let delta = offset - convert(clip.bounds, from: clip).minY
-        guard abs(delta) > 0.25 else { return }
+        guard abs(delta + end.past) > 0.25 else { return true }
         // The document can already be shorter while the thread still has its old origin. Wait for the
         // next frame change instead of overshooting the end and treating the rebound as a user scroll.
         let y = clip.bounds.minY + delta
-        guard y >= -scroll.contentInsets.top, y <= pageHeight - clip.bounds.height + scroll.contentInsets.bottom else {
-            return
-        }
-        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
+        guard y >= -scroll.contentInsets.top, y <= end.y + 1 else { return false }  // a point for what rounding takes
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: min(y, end.y)))
         scroll.reflectScrolledClipView(clip)
+        return true
     }
 
     /// The thread's height for SwiftUI's layout. SwiftUI probes several widths; the rows are measured at the width
@@ -371,8 +381,12 @@ private struct HostedEditor: View {
 
     private func rowHeight(_ c: Comment, estimate: CGFloat) -> CGFloat {
         let body = c.id == editingID ? max(editorHeight, 100) : heights[c.id]?.height ?? estimate
-        let header = buttons(on: c) || replies ? CommentRowView.buttonHeaderHeight : CommentRowView.headerHeight
-        return max(26, header + 6 + body)
+        return max(26, textTop(c) + body)
+    }
+
+    /// Where a row's text starts under its header line.
+    private func textTop(_ c: Comment) -> CGFloat {
+        (buttons(on: c) || replies ? CommentRowView.buttonHeaderHeight : CommentRowView.headerHeight) + 6
     }
 
     private var replyHeight: CGFloat { editorHeight > 0 ? editorHeight : 80 }
@@ -454,15 +468,46 @@ private struct HostedEditor: View {
         }
     }
 
-    /// Builds the comments' texts again, now that what they waited for is here.
+    /// Builds the comments' texts again, now that what they waited for is here. A picture that lands above the line
+    /// being read, in an earlier comment or in its own, leaves that line in its place (CON-551).
     private func rebuild(_ ids: Set<String>) {
+        var read: (row: Int, character: Int?, y: CGFloat)?
+        if let offset, !comments.isEmpty {
+            let y = offset + (enclosingScrollView?.contentInsets.top ?? 0)  // what the toolbar covers is not read
+            let i = index(at: y)
+            let c = comments[i]
+            read = (i, nil, tops[i])
+            if ids.contains(c.id), c.id != editingID, let text = strings[c.id]?.text {
+                let line = measurer.line(under: y - tops[i] - textTop(c), of: text, width: textWidth(i))
+                read = (i, line.character, tops[i] + line.top)
+            }
+        }
+        // The old height stands in until the row is measured again. At the average one, every row under it moved.
         for id in ids {
             strings[id] = nil
-            heights[id] = nil
+            if let h = heights[id] { heights[id] = (-1, h.height) }
         }
-        recomputeTops()
+        if let read {
+            // ponytail: in one go, a quarter of a millisecond a comment (Debug). In slices, as the idle pass does, once
+            // one picture stands in many hundreds of comments above the reader.
+            for i in 0...read.row where ids.contains(comments[i].id) {
+                _ = measure(i)
+                let id = comments[i].id
+                // Its text would keep the picture in memory: a row out of the window builds it again as it scrolls in.
+                if shown[i] == nil, let h = heights[id] { (strings[id], heights[id]) = (nil, (-1, h.height)) }
+            }
+        }
+        recomputeTops(keepingEstimate: true)
         heightChanged()
         needsLayout = true
+        guard let read, let offset else { return }
+        let top =
+            read.character.map {
+                measurer.top(of: $0, in: string(for: comments[read.row]), width: textWidth(read.row))
+            } ?? 0
+        self.offset = offset + tops[read.row] + top - read.y
+        // At the page's end the line can hold its place only once the page has grown, mid-scroll too.
+        if !keepPosition() { invalidateIntrinsicContentSize() }
     }
 
     /// A cached inline image, or nil while it loads: the comment is rebuilt once it has.
@@ -801,6 +846,28 @@ private struct HostedEditor: View {
         storage.setAttributedString(s)
         manager.ensureLayout(for: container)
         return ceil(manager.usedRect(for: container).height)
+    }
+
+    /// The first line that starts at or under `y`, by its first character, and where it starts; the text's end when
+    /// none does.
+    func line(under y: CGFloat, of s: NSAttributedString, width: CGFloat) -> (character: Int, top: CGFloat) {
+        let end = height(of: s, width: width)
+        var glyph = 0
+        while glyph < manager.numberOfGlyphs {
+            var line = NSRange()
+            let top = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line).minY
+            if top >= y { return (manager.characterIndexForGlyph(at: glyph), top) }
+            glyph = max(glyph + 1, line.upperBound)
+        }
+        return (s.length, end)
+    }
+
+    /// Where the line with that character starts; at the text's end, its height.
+    func top(of character: Int, in s: NSAttributedString, width: CGFloat) -> CGFloat {
+        let end = height(of: s, width: width)
+        guard character < s.length else { return end }
+        return manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: character), effectiveRange: nil)
+            .minY
     }
 }
 
