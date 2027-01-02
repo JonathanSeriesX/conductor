@@ -74,13 +74,15 @@ final class Quota {
 /// A strip at the bottom of a window for each account it shows that is out of quota. It has no close button: it goes
 /// when Jira answers again. At the bottom, as the sidebar's Working Offline, so nothing above it moves.
 struct QuotaBanners: View {
+    /// The Outbox itself shows what waits, and needs no button to it.
+    var inOutbox = false
     let shows: (UUID) -> Bool
     @Environment(Session.self) private var session
 
     var body: some View {
         let paused = session.accounts.filter { Quota.shared.pauses[$0.id] != nil && shows($0.id) }
         VStack(spacing: 0) {
-            ForEach(paused) { QuotaBanner(account: $0).transition(.opacity) }
+            ForEach(paused) { QuotaBanner(account: $0, inOutbox: inOutbox).transition(.opacity) }
         }
         .animation(.easeOut(duration: 0.2), value: paused.map(\.id))
     }
@@ -88,6 +90,7 @@ struct QuotaBanners: View {
 
 struct QuotaBanner: View {
     let account: Account
+    let inOutbox: Bool
     @Environment(Session.self) private var session
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var scheme
@@ -110,7 +113,7 @@ struct QuotaBanner: View {
     }
 
     var body: some View {
-        let unsent = Outbox.shared.items.filter { $0.accountID == account.id }
+        let unsent = inOutbox ? [] : Outbox.shared.items.filter { $0.accountID == account.id }
         HStack(spacing: 10) {
             // Once a minute is enough to drop a time that has passed.
             TimelineView(.everyMinute) { now in

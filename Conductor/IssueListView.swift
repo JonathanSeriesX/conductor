@@ -1434,7 +1434,7 @@ struct IssueListView: View {
         // An inset, as on the issue page and the board: in a stack, the split view took the strip's height at no
         // width for the column's least height and grew past the window.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            QuotaBanners { id in
+            QuotaBanners(inOutbox: folder?.kind == .outbox) { id in
                 guard let folder else { return filters.includes(id) }
                 return folder.kind == .outbox && Outbox.shared.items.contains { $0.accountID == id }
             }

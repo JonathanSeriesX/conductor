@@ -359,6 +359,33 @@ private final class QuotaStub: StubProtocol {
         XCTAssertEqual(session.distinctName(work), work.label)
     }
 
+    /// The Outbox itself shows what waits: its strip leaves that out, and has no button to where the user is (CON-538).
+    func testTheOutboxHasNoButtonToItself() async throws {
+        let session = Session(accounts: [work])
+        Quota.shared.refused(work.id, until: nil)
+        Outbox.shared.add(
+            OutboxItem(
+                accountID: work.id,
+                content: .message(key: "QA-1", root: nil, message: .init(text: "Waits", mentions: [:])),
+                delivery: .notSent(JiraError.quotaReason)))
+        func labels(_ element: AnyObject) -> [String] {
+            [element.accessibilityLabel?()].compactMap { $0 }
+                + (element.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject) }
+        }
+        for inOutbox in [false, true] {
+            let strip = SpokenWindow(
+                VStack {
+                    QuotaBanners(inOutbox: inOutbox) { _ in true }
+                    Button("Below the strip") {}
+                }
+                .environment(session).frame(width: 900))
+            defer { strip.close() }
+            let root = try XCTUnwrap(strip.window.contentView)
+            await waitFor("nothing shows") { labels(root).contains("Below the strip") }
+            XCTAssertEqual(labels(root).contains("Open Outbox"), !inOutbox, "\(labels(root))")
+        }
+    }
+
     /// One strip for each account the window shows, none for the rest, gone with the pause.
     func testOnlyTheWindowsOwnAccountsHaveABanner() {
         let session = Session(accounts: [work, home])
