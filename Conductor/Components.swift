@@ -1351,14 +1351,20 @@ struct Disclosure: View {
     let collapsed: Bool
     let fold: () -> Void
     var body: some View {
-        Image(systemName: "chevron.down")
-            .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            .rotationEffect(.degrees(collapsed ? -90 : 0))
-            .frame(width: 18, height: 18)
-            .accessibilityLabel(collapsed ? Text("Expand") : Text("Collapse"))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityRemoveTraits(.isImage)
-            .accessibilityAction { fold() }
+        // A button, for the keyboard: a tapped image takes no focus from Full Keyboard Access (CON-550).
+        Button(action: fold) {
+            Image(systemName: "chevron.down")
+                .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(collapsed ? -90 : 0))
+                .frame(width: 18, height: 18)
+                .contentShape(.focusEffect, .rect(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .onKeyPress(.return) {
+            fold()
+            return .handled
+        }
+        .accessibilityLabel(collapsed ? Text("Expand") : Text("Collapse"))
     }
 }
 
@@ -1814,6 +1820,10 @@ final class PageKeyView: NSView {
             return true
         }
         guard let sv = enclosingScrollView else { return false }
+        // Space presses the control that has the keyboard, as Tab gives it one with Keyboard Navigation on (CON-550).
+        if e.keyCode == 49, let fr = window?.firstResponder, fr !== self, fr !== window, !(fr is NSTextView) {
+            return false
+        }
         opening = nil
         return sv.scrollAnimated(for: e, line: 96, arrows: true)
     }
