@@ -1743,9 +1743,10 @@ extension ADFNode {
             // The disclosure chevron, the title 13 points in, and the content under it only while open; a click on
             // the line toggles it (the whole line carries the path).
             let open = expanded?.contains(ctx.path) ?? true
+            let closed = MarginBlock.rtl ? "chevron.left" : "chevron.right"
             let title = NSMutableAttributedString(
                 attachment: SymbolCell.attachment(
-                    open ? "chevron.down" : "chevron.right", tint: .secondaryLabelColor,
+                    open ? "chevron.down" : closed, tint: .secondaryLabelColor,
                     font: NSFont.systemFont(ofSize: Self.chevronSize), centred: ctx.base.font()))
             title.append(
                 NSAttributedString(
@@ -1753,8 +1754,9 @@ extension ADFNode {
                     attributes: [.font: ctx.base.font(), .foregroundColor: NSColor.labelColor]))
             title.addAttribute(.expand, value: ctx.path, range: NSRange(location: 0, length: title.length))
             var c = ctx
-            c.tabs = [NSTextTab(textAlignment: .left, location: ctx.indent + 11.5, options: [:])]
-            paragraph(title, c, before: before + 4, after: 4)  // the group's row is 24 points to the text's 16
+            c.tabs = [NSTextTab(textAlignment: .natural, location: ctx.indent + 11.5, options: [:])]
+            // The group's row is 24 points to the text's 16. Right to left, the chevron stands right of a Latin title too.
+            paragraph(title, c, before: before + 4, after: 4, direction: MarginBlock.rtl ? .rightToLeft : .natural)
             guard open else { return }
             c.tabs = ctx.tabs
             c.spacing = 8
@@ -1788,13 +1790,17 @@ extension ADFNode {
     }
 
     /// Appends `text` as one paragraph (hard breaks inside it are line separators) in `ctx`'s blocks and indents.
-    private func paragraph(_ text: NSAttributedString, _ ctx: Ctx, before: CGFloat, after: CGFloat = 0) {
+    private func paragraph(
+        _ text: NSAttributedString, _ ctx: Ctx, before: CGFloat, after: CGFloat = 0,
+        direction: NSWritingDirection = .natural
+    ) {
         let start = out.length
         out.append(text)
         out.append(
             NSAttributedString(
                 string: "\n", attributes: [.font: ctx.base.font(), .foregroundColor: NSColor.labelColor]))
         let style = NSMutableParagraphStyle()
+        style.baseWritingDirection = direction
         style.paragraphSpacingBefore = before
         // SwiftUI lays a title2 or title3 line out a point taller than TextKit, with the point under the text.
         style.paragraphSpacing = after + ctx.base.extra
@@ -2070,6 +2076,25 @@ final class CellBlock: NSTextTableBlock {
     /// The gap above the table, which the frame handed here includes.
     var top: CGFloat = 0
 
+    /// The columns, all as wide, go from the side the text starts from. TextKit puts each where the one before it ends,
+    /// always from the left, and after some Arabic words the next ones on top of each other (CON-548).
+    override func rectForLayout(
+        at startingPoint: NSPoint, in rect: NSRect, textContainer: NSTextContainer, characterRange: NSRange
+    ) -> NSRect {
+        let laid = super.rectForLayout(
+            at: startingPoint, in: rect, textContainer: textContainer, characterRange: characterRange)
+        let (left, right) = (width(for: .padding, edge: .minX), width(for: .padding, edge: .maxX))
+        let rtl = MarginBlock.rtl
+        var r = laid
+        if rtl { r.size.width = (rect.width / CGFloat(table.numberOfColumns)).rounded(.down) - left - right }
+        let cell = left + r.width + right
+        let n = CGFloat(startingColumn)
+        // Out of `rect`, as in the least width SwiftUI asks about, TextKit would try the cell again for ever.
+        guard r.width >= 1, cell * (n + 1) <= rect.width else { return laid }
+        r.origin.x = left + (rtl ? rect.maxX - cell * (n + 1) : rect.minX + cell * n)
+        return r
+    }
+
     override func drawBackground(
         withFrame frameRect: NSRect, in controlView: NSView?, characterRange: NSRange, layoutManager: NSLayoutManager
     ) {
@@ -2090,7 +2115,7 @@ final class CellBlock: NSTextTableBlock {
 /// is drawn in `box`, which leaves it out.
 class MarginBlock: NSTextBlock {
     /// The text starts on the right, as TextKit aligns it.
-    static let rtl = NSParagraphStyle.defaultWritingDirection(forLanguage: nil) == .rightToLeft
+    static var rtl: Bool { NSParagraphStyle.defaultWritingDirection(forLanguage: nil) == .rightToLeft }
     private let top: CGFloat
 
     init(topMargin: CGFloat) {
