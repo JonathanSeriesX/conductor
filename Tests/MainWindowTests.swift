@@ -86,6 +86,35 @@ import XCTest
         XCTAssertNil(try kept())
     }
 
+    /// CON-588: a command that changed while the View menu was open took Enter Full Screen out of it.
+    func testAnOpenMenuSetAnewKeepsTheSystemsCommands() throws {
+        let sidebar = #selector(NSSplitViewController.toggleSidebar(_:))
+        let menu = try XCTUnwrap(
+            NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.items.contains { $0.action == sidebar } })
+        // As AppKit adds them when the menu opens, which it does not in the test host.
+        let tabBar = NSMenuItem(
+            title: "Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:)), keyEquivalent: "")
+        let fullScreen = NSMenuItem(
+            title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "")
+        menu.insertItem(tabBar, at: 0)
+        menu.addItem(fullScreen)
+        defer { for item in [tabBar, fullScreen] where item.menu === menu { menu.removeItem(item) } }
+        let before = menu.items
+
+        // As SwiftUI sets its own commands, in the mode an open menu runs in.
+        let appKit = Bundle(for: NSMenuItem.self)
+        nonisolated(unsafe) let (open, commands) = (menu, before.filter { Bundle(for: type(of: $0)) != appKit })
+        RunLoop.main.perform(inModes: [.eventTracking]) { MainActor.assumeIsolated { open.items = commands } }
+        RunLoop.main.run(mode: .eventTracking, before: .now + 1)
+        XCTAssertEqual(menu.items, before)
+
+        let shown = menu.items.filter { !$0.isHidden }
+        XCTAssertEqual(shown.first, tabBar)
+        XCTAssertEqual(shown.last, fullScreen)
+        XCTAssertFalse(shown.contains { $0.title.isEmpty && !$0.isSeparatorItem }, "an empty row")
+        XCTAssertFalse(zip(shown, shown.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem })
+    }
+
     /// CON-470: a shortcut two menu items share runs whichever AppKit finds first.
     func testEveryMenuShortcutHasOneCommand() throws {
         func items(_ menu: NSMenu) -> [NSMenuItem] {

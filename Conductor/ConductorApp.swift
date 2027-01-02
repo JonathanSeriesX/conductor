@@ -41,6 +41,44 @@ struct ConductorApp: App {
         if let last, !last.isHidden { last.isHidden = true }
     }
 
+    /// What AppKit added to each menu of the menu bar as it opened (Enter Full Screen, the tab items), by place, and
+    /// how many items SwiftUI has there.
+    private static var systemItems: [ObjectIdentifier: (commands: Int, added: [(at: Int, item: NSMenuItem)])] = [:]
+    private static var restoring = false
+
+    /// SwiftUI sets a menu's whole list anew when one of its commands changes, in an open menu too. AppKit's items were
+    /// gone from it until the next opening, a blank row stood at the end of View, and Hide Sidebar read "Show"
+    /// (CON-588). With the last of SwiftUI's in place, the list is set once more with AppKit's where they were, which
+    /// also gives the open menu its right height. False while a list is being set.
+    /// ponytail: counts on SwiftUI having as many items there as before. True of Edit, View and Window, the menus with
+    /// AppKit's items; one whose commands come and go would need the end of the new list told some other way.
+    private static func keepSystemItems(in menu: NSMenu, added i: Int) -> Bool {
+        guard !restoring else { return false }
+        guard menu.supermenu === NSApp.mainMenu, i < menu.numberOfItems, let item = menu.item(at: i) else {
+            return true
+        }
+        func isSystem(_ item: NSMenuItem) -> Bool { Bundle(for: type(of: item)) == Bundle(for: NSMenuItem.self) }
+        let id = ObjectIdentifier(menu)
+        if isSystem(item) {
+            let added = menu.items.enumerated().filter { isSystem($0.element) }.map {
+                (at: $0.offset, item: $0.element)
+            }
+            systemItems[id] = (menu.numberOfItems - added.count, added)
+        } else if RunLoop.main.currentMode == .eventTracking, let (commands, added) = systemItems[id],
+            added.allSatisfy({ $0.item.menu == nil })
+        {
+            guard menu.numberOfItems >= commands else { return false }
+            var items = menu.items
+            // Not the windows: AppKit lists them again itself.
+            for (at, item) in added where !(item.target is NSWindow) { items.insert(item, at: min(at, items.count)) }
+            restoring = true
+            menu.items = items
+            restoring = false
+            menu.update()
+        }
+        return true
+    }
+
     // The test host has no Keychain accounts, but shares the installed app's saved window state.
     nonisolated static let hostingTests =
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -77,7 +115,11 @@ struct ConductorApp: App {
         // began: a menu that gains an item is gone over again (hiding an item changes it, adds none, so this ends).
         NotificationCenter.default.addObserver(forName: NSMenu.didAddItemNotification, object: nil, queue: .main) {
             nonisolated(unsafe) let menu = $0.object as? NSMenu  // on the main queue; NSMenu is not Sendable
-            MainActor.assumeIsolated { if let menu, menu.supermenu != nil { Self.hideDoubledSeparators(in: menu) } }
+            let i = $0.userInfo?["NSMenuItemIndex"] as? Int
+            MainActor.assumeIsolated {
+                guard let menu, menu.supermenu != nil, let i, Self.keepSystemItems(in: menu, added: i) else { return }
+                Self.hideDoubledSeparators(in: menu)
+            }
         }
         _ = Self.probe
         LaunchProbe.once("installs.done")
