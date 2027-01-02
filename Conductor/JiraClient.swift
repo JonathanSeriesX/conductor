@@ -367,7 +367,9 @@ struct JiraClient: Sendable {
                 (200..<300).contains(status) && html
                     || status == 401 && (server && html || http?.url?.host() != req.url?.host())
             {
-                let error = URLError(.cannotConnectToHost)
+                // The system words only the errors it makes itself: one made here would show its code.
+                let words = String(localized: "Couldn’t reach \(host)")
+                let error = URLError(.cannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: words])
                 await Connectivity.shared.report(error, host: host, sent: sent)
                 throw error
             }

@@ -1054,11 +1054,16 @@ private final class AccountLifecycleStub: StubProtocol {
             do {
                 try await state.client.assign("QA-1", to: "tester")
                 XCTFail("\(what): a write nobody took passed")
-            } catch { XCTAssertTrue(error.isOffline, what) }
+            } catch {
+                XCTAssertTrue(error.isOffline, what)
+                // In the alert, the Outbox and the sidebar's tooltip: words, not the code of an error made here.
+                XCTAssertEqual(error.localizedDescription, String(localized: "Couldn’t reach \(state.host)"), what)
+            }
 
             AccountLifecycleStub.release(check)
             await restore.value
             XCTAssertEqual(state.mark?.isRejectedSignIn, false, what)
+            XCTAssertEqual(state.mark?.localizedDescription, String(localized: "Couldn’t reach \(state.host)"), what)
             await session.reconnect(automatic: true)
             XCTAssertEqual(AccountLifecycleStub.count(check), 2, what)
             XCTAssertNotNil(state.mark, what)
