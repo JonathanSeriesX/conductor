@@ -125,7 +125,8 @@ extension ADFNode {
         if !new.isEmpty || from > 0 || to < old.count {
             new = merger.merge(Array(old[from..<to]), as: texts[from..<to].map(read), new)
         }
-        return (with(old[..<from] + new + old[to...]), merger.lost)
+        let document = with(old[..<from] + new + old[to...])
+        return (document, merger.lost || !document.isAsWritten)
     }
 
     /// The document with other blocks. Server's has its markup rewritten where the blocks differ, and only there.
@@ -136,6 +137,13 @@ extension ADFNode {
             node.attrs?["wiki"] = .string(WikiRewriter(names: mentionNames(and: blocks)).rewrite(wiki, as: blocks))
         }
         return node
+    }
+
+    /// Whether the markup for Server, if any, reads as the document: it has no place for some blocks in others.
+    private var isAsWritten: Bool {
+        guard let wiki = attr("wiki") else { return true }
+        return WikiRewriter(names: mentionNames(and: [])).read(WikiRewriter.lines(wiki)).map(\.bare)
+            == (content ?? []).map(\.bare)
     }
 
     /// The document less what this app put in it: see `namingFiles`. Cloud knows no markup either.
@@ -149,7 +157,8 @@ extension ADFNode {
         return n
     }
 
-    /// A copy without the ids that Jira and the Markdown reader give anew each time, to compare.
+    /// A copy to compare: without the ids that Jira and the Markdown reader give anew each time, and without the spaces at
+    /// either end of a paragraph, which neither Markdown nor markup keeps.
     fileprivate var bare: ADFNode {
         var n = self
         if attrs != nil {
@@ -158,6 +167,10 @@ extension ADFNode {
         }
         if marks?.isEmpty == true { n.marks = nil }
         n.content = content?.isEmpty == true ? nil : content?.map(\.bare)
+        if type == "paragraph" || type == "heading", let last = n.content?.indices.last {
+            n.content?[0].text?.trimPrefix(while: \.isWhitespace)
+            while n.content?[last].text?.last?.isWhitespace == true { n.content?[last].text?.removeLast() }
+        }
         return n
     }
 
@@ -884,7 +897,7 @@ private struct ThreeWay {
 struct WikiRewriter {
     let names: [String: String]
 
-    private func read(_ lines: some Sequence<String>) -> [ADFNode] {
+    fileprivate func read(_ lines: some Sequence<String>) -> [ADFNode] {
         ADFNode.document(wiki: lines.joined(separator: "\n")).namingMentions(names).content ?? []
     }
 
@@ -962,8 +975,11 @@ struct WikiRewriter {
         return out
     }
 
-    private func rewrite(_ lines: [String], as new: [ADFNode]) -> [String] {
-        let chunks = chunks(lines)
+    private func rewrite(_ lines: [String], as new: [ADFNode]) -> [String] { rewrite(lines, chunks(lines), as: new) }
+
+    private func rewrite(
+        _ lines: [String], _ chunks: [(lines: Range<Int>, blocks: [ADFNode])], as new: [ADFNode]
+    ) -> [String] {
         let end = lines.first?.hasSuffix("\r") == true ? "\r" : ""
         var out: [String] = []
         var last: Int?
@@ -992,6 +1008,25 @@ struct WikiRewriter {
         return lines[..<head] + out + lines[tail...]
     }
 
+    /// Lists with what their items hold besides text and lists put after them, as the lines stand.
+    private static func unnested(_ blocks: [ADFNode]) -> [ADFNode] {
+        func isList(_ n: ADFNode) -> Bool { ["bulletList", "orderedList"].contains(n.type) }
+        return blocks.flatMap { list -> [ADFNode] in
+            guard isList(list), let items = list.content else { return [list] }
+            var (out, run): ([ADFNode], [ADFNode]) = ([], [])
+            for var item in items {
+                let parts = unnested(item.content ?? [])
+                let end = parts.indices.dropFirst().first { !isList(parts[$0]) } ?? parts.count
+                item.content = Array(parts[..<end])
+                run.append(item)
+                guard end < parts.count else { continue }
+                out += [ADFNode(type: list.type, attrs: list.attrs, content: run)] + parts[end...]
+                run = []
+            }
+            return run.isEmpty ? out : out + [ADFNode(type: list.type, attrs: list.attrs, content: run)]
+        }
+    }
+
     private func written(_ blocks: [ADFNode]) -> [String] {
         Self.lines(ADFNode(type: "doc", content: blocks).wiki)
     }
@@ -1013,8 +1048,14 @@ struct WikiRewriter {
                 if read(text).map(\.bare) == wanted { return text }
             }
         }
-        let (from, to) = (written(old), written(new))
         func fits(_ text: [String]) -> Bool { read(text).map(\.bare) == wanted }
+        // With no empty line after it, a list's item has all that follows in it.
+        let runs = Self.blocks(lines).map { (lines: $0, blocks: read(lines[$0])) }
+        if runs.count > 1, runs.flatMap(\.blocks).map(\.bare) == Self.unnested(old).map(\.bare) {
+            let text = rewrite(lines, runs, as: Self.unnested(new))
+            if fits(text) { return text }
+        }
+        let (from, to) = (written(old), written(new))
         var out = to.map { $0 + end }
         if from.count == lines.count {
             // Line for line: an unchanged one keeps its text, whatever way it was typed.

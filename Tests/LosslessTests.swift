@@ -161,7 +161,10 @@ final class LosslessTests: XCTestCase {
         XCTAssertEqual(panel.attrs, all[5].attrs)
         XCTAssertEqual(panel.content?[0], all[5].content?[0])
         XCTAssertEqual(panel.content?[1].content?.count, 3)
-        let table = blocks(replacing("| alpha beta |", "| alpha beta |\n| delta |"))[6]
+        let table = blocks { text in
+            text.components(separatedBy: "\n").flatMap { $0.contains("alpha") ? [$0, "| delta |"] : [$0] }
+                .joined(separator: "\n")
+        }[6]
         XCTAssertEqual(table.attrs, all[6].attrs)
         XCTAssertEqual(table.content?.count, 4)
         XCTAssertEqual(table.content?.first, all[6].content?.first)
@@ -359,7 +362,7 @@ final class LosslessTests: XCTestCase {
 
     private let markup = [
         "h2. The *plan*", "Some text right under it,", "on two lines \\- with [a link|https://a.b/c|tip].", "", "",
-        "- a dash", "- another {color:#ff0000}red{color} word", "", "* star", "** deeper", "# one", "----",
+        "- a dash", "- another {color:#ff0000}red{color} word", "", "* star", "** deeper", "# one", "", "----",
         "||Name||Value||", "|alpha | {{code}} |", "|beta|!pic.png|thumbnail!|",
         "{panel:title=Mind|bgColor=#fff}", "the gap", "", "* in a panel", "{panel}",
         "{code:title=A.java|borderStyle=solid}",
@@ -401,6 +404,16 @@ final class LosslessTests: XCTestCase {
                 wiki.replacingOccurrences(of: "* in a panel", with: "* in a panel\(end)* and more"))
             XCTAssertEqual(
                 wikiAfter("## The", "New\n\n## The"), "New\(end)\(end)" + wiki, "a block of its own above all others")
+        }
+    }
+
+    /// With no empty line after it, Jira puts what follows a list's item into the item: its tags stay all the same.
+    func testWhatRunsIntoAListKeepsItsMarkup() throws {
+        let wiki = "# one\n{panel:bgColor=#fff}\nthe gap\n{panel}\n{quote}\nsaid so\n{quote}"
+        for (old, new, now) in [("gap", "gaps", "gaps"), ("gap", "**gap**", "*gap*"), ("said", "says", "says")] {
+            let (document, lost) = edited(try server(wiki), replacing(old, new))
+            XCTAssertEqual(document.attr("wiki"), wiki.replacingOccurrences(of: old, with: now))
+            XCTAssertFalse(lost)
         }
     }
 
