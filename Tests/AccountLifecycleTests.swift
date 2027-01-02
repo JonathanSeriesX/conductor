@@ -1128,6 +1128,73 @@ private final class AccountLifecycleStub: StubProtocol {
         }
     }
 
+    /// CON-542: the first letter typed in a restored draft whose account was still signing in took the account and the
+    /// project off it, and the next launch opened the text under another account.
+    func testADraftKeepsItsProjectWhileItsAccountSignsIn() async throws {
+        for picks in [false, true] {
+            let (first, late) = (account("first"), account("late"))
+            let route = AccountLifecycleStub.Route(late, "myself")
+            AccountLifecycleStub.hold(route)
+            let session = Session(accounts: [first, late])
+            let restore = Task { await session.restore() }
+            await waitFor { AccountLifecycleStub.isWaiting(route) && session.state(first.id) != nil }
+            let request = CreateRequest(accountID: late.id, projectKey: "QA")
+            Drafts.shared.set(
+                CreateDraft(request: request, accountID: late.id, projectKey: "QA", summary: "Saved", text: "Text"))
+            defer { Drafts.shared.removeCreate(request.id) }
+            let window = NSWindow(
+                contentViewController: NSHostingController(
+                    rootView: CreateIssueView(request: request, session: session).environment(session)))
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.layoutIfNeeded()
+            func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+            func all<V: NSView>(_: V.Type) -> [V] { window.contentView.map(views)?.compactMap { $0 as? V } ?? [] }
+            var project: NSPopUpButton? { all(NSPopUpButton.self).first { $0.accessibilityLabel() == "Project" } }
+            var shown: ProjectChoice? { project?.selectedItem?.representedObject as? ProjectChoice }
+            /// What the next launch reads.
+            func saved() throws -> CreateDraft? {
+                let data = try XCTUnwrap(UserDefaults.conductor.data(forKey: "createDrafts"))
+                return try JSONDecoder().decode([CreateDraft].self, from: data).first { $0.id == request.id }
+            }
+
+            XCTAssertNil(shown)
+            let summary = try XCTUnwrap(all(NSTextField.self).first { $0.stringValue == "Saved" })
+            window.makeFirstResponder(summary)
+            let editor = try XCTUnwrap(summary.currentEditor() as? NSTextView)
+            editor.insertText("Typed", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            await waitFor("not saved") { (try? saved())?.summary == "Typed" }
+            var draft = try XCTUnwrap(try saved())
+            XCTAssertEqual(draft.accountID, late.id)
+            XCTAssertEqual(draft.projectKey, "QA")
+            XCTAssertEqual(draft.text, "Text")
+
+            let owner = picks ? first : late
+            if picks {
+                let popUp = try XCTUnwrap(project)
+                popUp.select(
+                    popUp.itemArray.first { ($0.representedObject as? ProjectChoice)?.accountID == first.id })
+                popUp.sendAction(popUp.action, to: popUp.target)
+                await waitFor("the pick is not saved") { (try? saved())?.accountID == first.id }
+            }
+            AccountLifecycleStub.release(route)
+            await restore.value
+            await waitFor("no project") { shown?.accountID == owner.id }
+            try await Task.sleep(for: .milliseconds(200))  // the types of the project come behind
+            XCTAssertEqual(shown?.accountID, owner.id)
+            draft = try XCTUnwrap(try saved())
+            XCTAssertEqual(draft.accountID, owner.id)
+            XCTAssertEqual(draft.projectKey, "QA")
+            XCTAssertEqual([draft.summary, draft.text], ["Typed", "Text"])
+
+            // The next launch, both accounts in.
+            let model = CreateIssueModel(request: request, session: session)
+            XCTAssertEqual(model.choice?.accountID, owner.id)
+            XCTAssertEqual(model.project?.key, "QA")
+            XCTAssertEqual([model.summary, model.text], ["Typed", "Text"])
+        }
+    }
+
     /// CON-523: a History window restored with no cache asked for its issue's changes before the account was in, and
     /// then never again.
     func testAHistoryWindowAsksOnceItsAccountIsIn() async {

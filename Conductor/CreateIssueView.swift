@@ -32,8 +32,12 @@ final class CreateIssueModel {
             guard let id = choice?.accountID else { return }
             if let owner, owner != id { (assignee, parentKey, clonedPriority, mentions) = (nil, "", nil, [:]) }
             owner = id
+            awaited = nil
         }
     }
+    /// The project a saved draft is in while its account does not have it yet, as at a launch before the account has
+    /// signed in. What is typed meanwhile is saved there, until another project is picked (CON-542).
+    @ObservationIgnored private(set) var awaited: (accountID: UUID, projectKey: String?)?
     /// The account whose people and issues `assignee`, `mentions` and `parentKey` name, also while no project is
     /// picked: another one's site knows none of them.
     @ObservationIgnored private var owner: UUID?
@@ -80,9 +84,10 @@ final class CreateIssueModel {
             let p = st.projects.first(where: { $0.key == saved.projectKey })
         {
             choice = ProjectChoice(project: p, accountID: st.id)
-        } else if saved?.accountID != nil {
+        } else if let id = saved?.accountID {
             // The saved project is unavailable. Never open its contents under a different account.
             choice = nil
+            awaited = (id, saved?.projectKey)
         } else if let id = request.accountID, let st = session.state(id),
             let p = st.projects.first(where: { $0.key == request.projectKey })
         {
@@ -114,6 +119,14 @@ final class CreateIssueModel {
             cloned = saved.cloned
         }
         owner = saved?.accountID ?? choice?.accountID
+    }
+
+    /// The project waited for, once its account has it.
+    func arrived(in session: Session) -> ProjectChoice? {
+        guard let awaited, let st = session.state(awaited.accountID),
+            let p = st.projects.first(where: { $0.key == awaited.projectKey })
+        else { return nil }
+        return ProjectChoice(project: p, accountID: st.id)
     }
 
     /// Fields this window knows how to fill.
@@ -310,7 +323,8 @@ struct CreateIssueView: View {
     /// The form as the drafts store keeps it; written on every change, read back when the window opens.
     private var draft: CreateDraft {
         CreateDraft(
-            request: request, accountID: m.choice?.accountID, projectKey: m.project?.key, type: m.type,
+            request: request, accountID: m.choice?.accountID ?? m.awaited?.accountID,
+            projectKey: m.project?.key ?? m.awaited?.projectKey, type: m.type,
             summary: m.summary, text: m.text, mentions: m.mentions, assignee: m.assignee, priority: m.priority,
             labels: m.labels, parentKey: m.parentKey, lossyClone: m.lossyClone, cloned: m.cloned)
     }
@@ -563,9 +577,11 @@ struct CreateIssueView: View {
         .task(id: [session.isRestoring, session.isSignedIn]) {
             if !session.isRestoring, !session.isSignedIn { dismiss() }
         }
-        .onChange(of: session.accounts.map(\.id)) {
-            if m.state?.account.cacheAccess.isRemoved == true { dismiss() }
+        .onChange(of: session.accounts.map(\.id)) { old, new in
+            let awaited = m.awaited.map { old.contains($0.accountID) && !new.contains($0.accountID) } ?? false
+            if awaited || m.state?.account.cacheAccess.isRemoved == true { dismiss() }
         }
+        .onChange(of: m.arrived(in: session)) { _, choice in if let choice { m.choice = choice } }
         .background(
             WindowEventMonitor(mask: .keyDown) { e in
                 // Escape only leaves the field it is in, never the window: a key that also dismisses popovers
