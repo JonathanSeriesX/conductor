@@ -1856,13 +1856,11 @@ final class LocalizationTests: XCTestCase {
             "Couldn't read the Keychain (error %lld).", "WIP limit %lld", "WIP limit %lld, exceeded",
             "A summary can be 255 characters at most; this one is %lld.",
         ]
-        // The selection preview's rewording in CON-577 takes these out of the catalog, and out of here.
-        let reworded: Set = ["%lld Issues Selected", "%lld more issues", "%lld+ issues"]
         let slavic: Set = ["one", "few", "many", "other"]
         let categories = ["ru": slavic, "uk": slavic, "pl": slavic, "ar": slavic.union(["zero", "two"])]
         for (key, entry) in try catalog()
         where key.contains("%lld") && entry["shouldTranslate"] as? Bool != false
-            && !numberAlone.union(reworded).contains(key)
+            && !numberAlone.contains(key)
         {
             let localizations = entry["localizations"] as? [String: [String: Any]]
             for (lang, expected) in categories {
@@ -1885,7 +1883,8 @@ final class LocalizationTests: XCTestCase {
         let phrases: [String: (Int) -> String.LocalizationValue] = [
             "copy": { "Copy \($0) Links" }, "copied": { "Copied \($0) Links" }, "comments": { "\($0) comments" },
             "outbox": { "\($0) items are waiting in the Outbox." }, "days": { "Not updated for \($0) days" },
-            "hidden": { "Show \($0) Hidden Sidebar Items" },
+            "hidden": { "Show \($0) Hidden Sidebar Items" }, "selected": { "\($0) Issues Selected" },
+            "more": { "\($0) more issues" }, "plus": { "\($0)+ issues" },
         ]
         let slavic = [[1, 21, 101], [2, 3, 4, 22], [0, 5, 6, 11, 12, 13, 14, 25, 111]]
         let counts = [
@@ -1898,33 +1897,52 @@ final class LocalizationTests: XCTestCase {
             ru comments|# комментарий|# комментария|# комментариев
             ru outbox|В исходящих ждёт # элемент.|В исходящих ждут # элемента.|В исходящих ждут # элементов.
             ru days|Без обновлений # день|Без обновлений # дня|Без обновлений # дней
+            ru selected|Выбрана # задача|Выбрано # задачи|Выбрано # задач
+            ru more|Ещё # задача|Ещё # задачи|Ещё # задач
+            ru plus|#+ задача|#+ задачи|#+ задач
             uk copy|Скопіювати # посилання|Скопіювати # посилання|Скопіювати # посилань
             uk copied|Скопійовано # посилання|Скопійовано # посилання|Скопійовано # посилань
             uk comments|# коментар|# коментарі|# коментарів
             uk outbox|У вихідних чекає # елемент.|У вихідних чекають # елементи.|У вихідних чекають # елементів.
             uk days|Не оновлювалася # день|Не оновлювалася # дні|Не оновлювалася # днів
+            uk selected|Вибрано # задачу|Вибрано # задачі|Вибрано # задач
+            uk more|Ще # задача|Ще # задачі|Ще # задач
+            uk plus|#+ задача|#+ задачі|#+ задач
             pl copy|Kopiuj # łącze|Kopiuj # łącza|Kopiuj # łączy
             pl copied|Skopiowano # łącze|Skopiowano # łącza|Skopiowano # łączy
             pl comments|# komentarz|# komentarze|# komentarzy
             pl hidden|Pokaż # ukryty element paska bocznego|Pokaż # ukryte elementy paska bocznego|Pokaż # ukrytych elementów paska bocznego
             pl days|Bez aktualizacji od # dnia|Bez aktualizacji od # dni|Bez aktualizacji od # dni
+            pl selected|Zaznaczono # zgłoszenie|Zaznaczono # zgłoszenia|Zaznaczono # zgłoszeń
+            pl more|Jeszcze # zgłoszenie|Jeszcze # zgłoszenia|Jeszcze # zgłoszeń
+            pl plus|#+ zgłoszenie|#+ zgłoszenia|#+ zgłoszeń
             ar copy|نسخ رابط واحد|نسخ رابطين|نسخ # روابط|نسخ # رابطًا|نسخ # رابط
             ar copied|تم نسخ رابط واحد|تم نسخ رابطين|تم نسخ # روابط|تم نسخ # رابطًا|تم نسخ # رابط
             ar comments|تعليق واحد|تعليقان|# تعليقات|# تعليقًا|# تعليق
             ar days|لم تُحدَّث منذ يوم واحد|لم تُحدَّث منذ يومين|لم تُحدَّث منذ # أيام|لم تُحدَّث منذ # يومًا|لم تُحدَّث منذ # يوم
+            ar selected|تم تحديد مشكلة واحدة|تم تحديد مشكلتين|تم تحديد # مشكلات|تم تحديد # مشكلة|تم تحديد # مشكلة
+            ar more|مشكلة أخرى|مشكلتان أخريان|# مشكلات أخرى|# مشكلة أخرى|# مشكلة أخرى
             en copy|Copy # Link|Copy # Links
             en copied|Copied # Link|Copied # Links
+            en selected|# Issue Selected|# Issues Selected
+            en more|# more issue|# more issues
             de copy|# Link kopieren|# Links kopieren
             de copied|# Link kopiert|# Links kopiert
+            de selected|# Vorgang ausgewählt|# Vorgänge ausgewählt
+            de more|# weiterer Vorgang|# weitere Vorgänge
             es copy|Copiar # enlace|Copiar # enlaces
             es copied|# enlace copiado|# enlaces copiados
+            es selected|# incidencia seleccionada|# incidencias seleccionadas
             fr copy|Copier # lien|Copier # liens
             fr copied|# lien copié|# liens copiés
+            fr selected|# ticket sélectionné|# tickets sélectionnés
             hi copied|# लिंक कॉपी किया गया|# लिंक कॉपी किए गए
             hi hidden|साइडबार का # छिपा आइटम दिखाएँ|साइडबार के # छिपे आइटम दिखाएँ
             it copied|# link copiato|# link copiati
+            it more|# altro ticket|Altri # ticket
             pt-BR copy|Copiar # Link|Copiar # Links
             pt-BR copied|# Link Copiado|# Links Copiados
+            pt-BR selected|# item selecionado|# itens selecionados
             tr copied|# Bağlantı Kopyalandı|# Bağlantı Kopyalandı
             ja copied|# 件のリンクをコピーしました|# 件のリンクをコピーしました
             ko copied|링크 #개 복사됨|링크 #개 복사됨
