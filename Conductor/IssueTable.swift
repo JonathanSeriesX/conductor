@@ -268,6 +268,7 @@ private struct ListRowLabelStyle: LabelStyle {
         case title(String)
         case day(String)
         case badge(Status)
+        case site
         case parent(IssueRef)
 
         var body: some View {
@@ -275,6 +276,7 @@ private struct ListRowLabelStyle: LabelStyle {
             case .title(let summary): Text(summary).lineLimit(2)
             case .day(let label): Text(label).font(.caption).fixedSize()
             case .badge(let status): StatusPill(status: status).fixedSize()
+            case .site: SiteBadge(name: "M", color: .primary, tips: false).fixedSize()
             case .parent(let parent): IssueRow.parentLabel(parent).labelStyle(ListRowLabelStyle())
             }
         }
@@ -294,6 +296,7 @@ private struct ListRowLabelStyle: LabelStyle {
     private var badges = [String: CGFloat]()
     private lazy var one = size(.title("M")).height
     private lazy var two = size(.title("M\nM")).height
+    private lazy var siteHeight = size(.site).height
     private let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]
 
     init(pixels: CGFloat) {
@@ -321,8 +324,8 @@ private struct ListRowLabelStyle: LabelStyle {
         }
         let status = issue.fields.status
         if badges[status.name] == nil { badges[status.name] = size(.badge(status)).height }
-        // Two pairs of 4 pt vertical insets, the gap, and the taller of the status and avatar.
-        var base = 16 + 5 + max(18, badges[status.name]!)
+        // The account ticket can be taller than the status and avatar. A point short drops a whole summary line.
+        var base = 16 + 5 + max(18, badges[status.name]!, row.site ? siteHeight : 0)
         if let parent = row.d.parentCrumb {
             if parentHeight == nil { parentHeight = size(.parent(parent)).height }
             base += 5 + parentHeight!

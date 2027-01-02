@@ -2941,12 +2941,15 @@ final class NestAndBoardColumnTests: XCTestCase {
         ].enumerated() {
             var task = try issue("QA-\(i + 1)", parent: i.isMultiple(of: 2) ? "QA-99" : nil)
             task.fields.summary = title
-            for inset in 0...2 {
+            // A second account puts a ticket beside the status, including on rows scrolled into view (CON-539).
+            for (inset, site, selected) in [
+                (0, false, false), (1, false, false), (2, false, false), (0, true, false), (1, true, true),
+            ] {
                 let row = ListRowView(
                     d: DisplayRow(
                         row: ListRow(issue: task, state: state), continues: Array(repeating: false, count: inset)),
-                    site: false, sort: .init(field: inset == 0 ? .due : .updated, descending: true),
-                    selected: false, emphasized: false, above: false, below: false, expanded: false,
+                    site: site, sort: .init(field: inset == 0 ? .due : .updated, descending: true),
+                    selected: selected, emphasized: selected, above: false, below: false, expanded: false,
                     pending: false, stale: false, tips: false, toggle: nil)
                 let edge =
                     (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)])
@@ -2958,7 +2961,7 @@ final class NestAndBoardColumnTests: XCTestCase {
                     for width: CGFloat in [edge - 0.5, edge, edge + 0.5, 420, 425.5, 650] {
                         XCTAssertEqual(
                             sizer.height(row, width: width), visible.height(width: width), accuracy: 0.001,
-                            "\(title) at \(width), \(pixels) pixels to a point")
+                            "\(title) at \(width), \(pixels) pixels to a point, site \(site), selected \(selected)")
                     }
                 }
             }
