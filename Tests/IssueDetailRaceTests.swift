@@ -4,6 +4,72 @@ import XCTest
 
 @testable import Conductor
 
+/// A Server whose QA-1 is in an epic. An answer named in `holds` waits for the test, or for its request to be stopped.
+private final class HeldIssues: StubProtocol {
+    struct Jira {
+        var summary = "First"
+        var holds: Set<String> = []
+        var held: [(name: String, id: ObjectIdentifier, send: @Sendable () -> Void)] = []
+        var stopped: [String] = []
+    }
+    static let jira = Mutex(Jira())
+    static func hold(_ names: String...) {
+        jira.withLock { ($0.holds, $0.held, $0.stopped) = (Set(names), [], []) }
+    }
+    static var held: [String] { jira.withLock { $0.held.map(\.name) } }
+    static var stopped: [String] { jira.withLock { $0.stopped } }
+    static func release() {
+        let held = jira.withLock { j in
+            defer { (j.holds, j.held) = ([], []) }
+            return j.held
+        }
+        for answer in held { answer.send() }
+    }
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host()?.hasSuffix(".held.invalid") == true
+    }
+
+    override func startLoading() {
+        let url = request.url!
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String { query.first { $0.name == name }?.value ?? "" }
+        let summary = Self.jira.withLock { $0.summary }
+        let (name, body): (String, String)
+        if url.path().hasSuffix("/comment") {
+            name = "comments"
+            body =
+                #"{"comments":[{"id":"1","created":"2026-10-05T09:56:55.551+0300","updated":"2026-10-05T09:56:55.551+0300","body":"Hi"}],"total":1}"#
+        } else if url.path().hasSuffix("/search"), value("jql").hasPrefix("key in") {
+            (name, body) = ("epic", #"{"issues":[\#(issueJSON("QA-9", id: "9", summary: "Epic"))],"total":1}"#)
+        } else if url.path().contains("/issue/QA-"), value("fields").hasPrefix("summary,") {
+            let key = url.lastPathComponent
+            let epic = key == "QA-1" ? #","customfield_10100":"QA-9""# : ""
+            (name, body) = (
+                key,
+                issueJSON(key, id: key, summary: summary, more: #"\#(epic),"comment":{"comments":[],"total":0}"#)
+            )
+        } else if value("fields").hasPrefix("updated,") {
+            (name, body) = ("stamp", #"{"fields":{"updated":"2026-10-05T09:56:55.551+0300"}}"#)
+        } else {
+            return answer("{}", status: 404)
+        }
+        nonisolated(unsafe) let me = self
+        let waits = Self.jira.withLock { j in
+            guard j.holds.contains(name) else { return false }
+            j.held.append((name, ObjectIdentifier(self), { me.answer(body) }))
+            return true
+        }
+        if !waits { answer(body) }
+    }
+
+    override func stopLoading() {
+        Self.jira.withLock { j in
+            guard let i = j.held.firstIndex(where: { $0.id == ObjectIdentifier(self) }) else { return }
+            j.stopped.append(j.held.remove(at: i).name)
+        }
+    }
+}
+
 /// The page keeps the previous issue on screen while the next loads, and writes finish late.
 final class IssueDetailRaceTests: XCTestCase {
     let target = IssueTarget(accountID: UUID(), key: "QA-1")
@@ -590,6 +656,132 @@ extension IssueDetailRaceTests {
         apply(&row)
         finish(false)?(&row)
         XCTAssertEqual(row, before)
+    }
+}
+
+extension IssueDetailRaceTests {
+    @MainActor private func held() -> AccountState {
+        let site = URL(string: "https://\(UUID().uuidString.lowercased()).held.invalid")!
+        let state = AccountState(account: Account(site: site, email: "", token: "t"))
+        state.client.epics = EpicFields(link: "customfield_10100", name: nil, type: nil)
+        HeldIssues.jira.withLock { $0 = .init() }
+        URLProtocol.registerClass(HeldIssues.self)
+        return state
+    }
+    /// What is kept of an issue: on disk, and among the pages shown last.
+    @MainActor private func copies(_ key: String, _ state: AccountState) async -> [Issue?] {
+        await DiskCache.drained()
+        return [
+            DiskCache.load(Issue.self, account: state.account, name: "issue-\(key)"),
+            IssueDetailStore.recentSeed(IssueTarget(accountID: state.id, key: key), writes: state.writes)?.issue,
+        ]
+    }
+
+    /// Each issue passed on the way down a list went on loading to its end, for an answer that was then dropped. One
+    /// stopped can still bring an issue, less what it did not wait for: no copy of that is kept (CON-501).
+    @MainActor func testTheNextIssueStopsTheRequestsOfTheOneBefore() async throws {
+        let state = held()
+        defer {
+            URLProtocol.unregisterClass(HeldIssues.self)
+            DiskCache.remove(state.account)
+        }
+        let store = IssueDetailStore()
+        /// Leaves `key` for QA-2 while the answer `name` is out.
+        func pass(_ key: String, _ name: String) async {
+            HeldIssues.hold(name)
+            let left = Task { await store.load(state, key: key) }
+            await waitFor("\(name) not asked for") { HeldIssues.held == [name] }
+            await store.load(state, key: "QA-2")
+            await waitFor("\(name) not stopped") { HeldIssues.stopped == [name] }
+            HeldIssues.release()
+            await left.value
+            XCTAssertEqual(store.displayed?.key, "QA-2")
+            XCTAssertEqual(store.issue?.key, "QA-2")
+            XCTAssertNil(store.error)
+        }
+        for name in ["QA-1", "epic"] {
+            await pass("QA-1", name)
+            let kept = await copies("QA-1", state)
+            XCTAssertEqual(kept, [nil, nil], name)
+        }
+        // A list's copy lacks a comment: the page asks for it before it shows.
+        let short = issueJSON("QA-3", id: "3", more: #","comment":{"comments":[],"total":1}"#)
+        state.rememberRow(try state.client.decoder.decode(Issue.self, from: Data(short.utf8)))
+        await pass("QA-3", "comments")
+
+        // There and back before any answer: the page is whole, and so is what is kept of it.
+        HeldIssues.hold("QA-1", "QA-4")
+        let first = Task { await store.load(state, key: "QA-1") }
+        await waitFor { HeldIssues.held == ["QA-1"] }
+        let second = Task { await store.load(state, key: "QA-4") }
+        await waitFor { HeldIssues.held.last == "QA-4" }
+        let third = Task { await store.load(state, key: "QA-1") }
+        await waitFor { HeldIssues.held.last == "QA-1" }
+        await waitFor("both not stopped") { HeldIssues.stopped == ["QA-1", "QA-4"] }
+        HeldIssues.release()
+        for load in [first, second, third] { await load.value }
+        XCTAssertEqual(store.displayed?.key, "QA-1")
+        XCTAssertEqual(store.issue?.fields.parent?.fields.summary, "Epic")
+        let kept = await copies("QA-1", state)
+        XCTAssertEqual(kept, [store.issue, store.issue])
+
+        // Shown from memory at once, its fresh copy still on the way.
+        await store.load(state, key: "QA-2")
+        await pass("QA-1", "epic")
+        let still = await copies("QA-1", state)
+        XCTAssertEqual(still, kept)
+    }
+
+    /// Its window closed, or asked for once more, an issue on its way is still the one wanted.
+    @MainActor func testOnlyAnotherIssueStopsALoad() async throws {
+        let state = held()
+        defer {
+            URLProtocol.unregisterClass(HeldIssues.self)
+            DiskCache.remove(state.account)
+        }
+        let store = IssueDetailStore()
+        HeldIssues.hold("QA-1")
+        let load = Task { await store.load(state, key: "QA-1") }
+        await waitFor { HeldIssues.held == ["QA-1"] }
+        store.paused = true  // as `IssueWindows` closes one: the page's task ends with it
+        load.cancel()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(HeldIssues.stopped, [])
+        HeldIssues.release()
+        await load.value
+        XCTAssertEqual(store.issue?.fields.parent?.fields.summary, "Epic")
+        let kept = await copies("QA-1", state)
+        XCTAssertEqual(kept, [store.issue, store.issue])
+
+        HeldIssues.hold("QA-1")
+        let (one, two) = (Task { await store.load(state, key: "QA-1") }, Task { await store.load(state, key: "QA-1") })
+        await waitFor { HeldIssues.held == ["QA-1", "QA-1"] }
+        XCTAssertEqual(HeldIssues.stopped, [])
+        HeldIssues.release()
+        _ = await (one.value, two.value)
+    }
+
+    /// The issue a check asks for is every page's that checks it: one going on to another leaves it to the rest.
+    @MainActor func testTheNextIssueLeavesASharedCheckAlone() async throws {
+        let state = held()
+        defer {
+            URLProtocol.unregisterClass(HeldIssues.self)
+            DiskCache.remove(state.account)
+        }
+        let (preview, window) = (IssueDetailStore(), IssueDetailStore())
+        for store in [preview, window] { await store.load(state, key: "QA-1") }
+        HeldIssues.hold("QA-1")
+        HeldIssues.jira.withLock { $0.summary = "Changed" }
+        let checks = [preview, window].map { store in Task { await store.check(state, key: "QA-1", children: false) } }
+        await waitFor { HeldIssues.held == ["QA-1"] }
+        await preview.load(state, key: "QA-2")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(HeldIssues.stopped, [])
+        HeldIssues.release()
+        for check in checks { await check.value }
+        XCTAssertEqual(preview.issue?.key, "QA-2")
+        XCTAssertEqual(window.issue?.fields.summary, "Changed")
+        XCTAssertEqual(window.issue?.fields.parent?.fields.summary, "Epic")
     }
 }
 

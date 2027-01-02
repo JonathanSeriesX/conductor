@@ -144,6 +144,9 @@ final class IssueDetailStore {
     @ObservationIgnored private(set) var asking: IssueTarget?
     /// The issue the last full load brought everything of; nil from the start of one to its end.
     @ObservationIgnored private var whole: IssueTarget?
+    /// The requests for a whole issue that loads of this page have out. They outlive their load's task, so a window
+    /// closed meanwhile still keeps the answer; the load of another issue stops them.
+    @ObservationIgnored private var fetches: [(target: IssueTarget, task: Task<Issue, Error>)] = []
     private(set) var refreshing: IssueTarget?
     private(set) var manualRefreshes = 0
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
@@ -345,10 +348,19 @@ final class IssueDetailStore {
                 && state.writes.version(key) == version && check?.current != false
         }
         let target = IssueTarget(accountID: state.id, key: key)
+        // One stopped part-way can still bring an issue, without its epic or a name: `current` drops it, as any.
+        for left in fetches where left.target != target { left.task.cancel() }
+        fetches.removeAll { $0.target != target }
+        /// Not for a check's own fetch, which every page that checks the issue waits for.
+        func own(_ request: @escaping @Sendable () async throws -> Issue) -> Task<Issue, Error> {
+            let task = Task { try await request() }
+            fetches.append((target, task))
+            return task
+        }
         // The reload after a write drops the load under way: until a full one has finished, it brings the rest too.
         let full = full || whole != target
         if full { (asking, whole) = (target, nil) }
-        defer { if revision == read { asking = nil } }
+        defer { if revision == read { (asking, fetches) = (nil, []) } }
         let client = state.client
         var pending: Task<Issue, Error>?
         if !holds(state, key) || displayed != target, !preview(target, writes: state.writes) {
@@ -369,14 +381,14 @@ final class IssueDetailStore {
             if next == nil {
                 // Never opened on this Mac: wait for the whole issue rather than show the row's copy and grow it
                 // a moment later. Right once beats fast and shifting; past a second and a half, the row's copy.
-                let fetch = Task { try await client.issue(key) }
+                let fetch = own { try await client.issue(key) }
                 pending = fetch
                 next = await Self.first(of: fetch, within: .milliseconds(1500))
                 guard current() else { return }
             } else if let n = next, !n.isComplete {
                 // A prefetched copy carries Jira's first 20 comments: the rest first, so the thread shows whole
                 // rather than growing under the reader. Offline or slow, the copy as it is after three seconds.
-                let complete = Task { try await client.completing(n) }
+                let complete = own { try await client.completing(n) }
                 next = await Self.first(of: complete, within: .seconds(3)) ?? n
                 guard current() else { return }
             }
@@ -411,7 +423,7 @@ final class IssueDetailStore {
             LaunchProbe.once("issue.shown")
         }
         do {
-            let i = pending ?? check?.issue ?? Task { try await client.issue(key) }
+            let i = pending ?? check?.issue ?? own { try await client.issue(key) }
             async let t = if let check { try await check.transitions.value } else { try await client.transitions(key) }
             async let m = if let check { try await check.editMeta.value } else { try await client.editMeta(key) }
             async let kids: [Issue]? =
