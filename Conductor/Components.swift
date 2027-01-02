@@ -757,9 +757,9 @@ extension Text {
 }
 
 extension View {
-    func errorAlert(_ error: Binding<String?>) -> some View {
+    func errorAlert(_ error: Binding<String?>, title: String? = nil) -> some View {
         alert(
-            "Something went wrong",
+            title ?? String(localized: "Something went wrong"),
             isPresented: Binding(get: { error.wrappedValue != nil }, set: { if !$0 { error.wrappedValue = nil } })
         ) {
             Button("OK") { error.wrappedValue = nil }

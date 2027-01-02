@@ -68,7 +68,9 @@ final class IssueDetailStore {
     var children: [Issue] = []
     /// The filled custom fields the page has no row for (see `MoreFieldsCard`).
     var moreFields: [MoreField] = []
-    var error: String?
+    var error: String? { didSet { if error != nil { errorTitle = nil } } }
+    /// The title of `error`'s alert, where it has one of its own.
+    private(set) var errorTitle: String?
     /// The field changes immediately. Keep toolbar work out of that frame and avoid flashing the spinner
     /// on a quick write. Overlapping writes share one wait and only the last one puts the arrow back.
     @ObservationIgnored private var progress: Task<Void, Never>?
@@ -672,10 +674,12 @@ final class IssueDetailStore {
         // Isolated, as Foundation isolates an argument in an Arabic string: a line that began with the key's Latin letters
         // ran left to right, the words of its Arabic reason out of order (CON-511).
         let named = "\u{2068}\(target.key)\u{2069} — \(error.localizedDescription)"
+        let title = (error as? EditConflict)?.title
         if paused {
-            IssueWindows.report(named)
+            IssueWindows.report(named, title: title)
         } else {
             self.error = displayed == target ? error.localizedDescription : named
+            errorTitle = title
         }
     }
 
@@ -1056,7 +1060,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     .onChange(of: page.editedComment) { page.checkConflicts() }
             }
         )
-        .errorAlert(Bindable(store).error)
+        .errorAlert(Bindable(store).error, title: store.errorTitle)
         // As it closes, Quick Look clears the file through the first binding it was given, and an issue window gets a
         // new store for each opening: bound to that, the file stayed set and did not open again (CON-507).
         .quickLookPreview(Binding(get: { store.previewURL }, set: { ui.previewing?.previewURL = $0 }))

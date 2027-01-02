@@ -35,6 +35,8 @@ struct DocumentEdit: Sendable {
 /// Jira's copy got a change to the very part the edit is in.
 struct EditConflict: LocalizedError {
     let current: ADFNode
+    /// The title of the alert that says it.
+    var title: String { String(localized: "Changed in Jira") }
     var errorDescription: String? {
         String(
             localized:

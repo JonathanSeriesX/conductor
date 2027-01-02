@@ -260,6 +260,11 @@ extension NSWorkspace {
         return editor
     }
 
+    /// What the alert over `w` says, title and all.
+    private func said(in w: NSWindow) -> [String] {
+        views(w.attachedSheet?.contentView, NSTextField.self).map(\.stringValue)
+    }
+
     private func escape(in w: NSWindow) -> Bool { press("\u{1b}", 53, [], in: w) }
     /// ⌘↩, as soon as a button takes it: one is enabled in the update after the text it sends.
     private func send(in w: NSWindow, line: UInt = #line) async {
@@ -371,6 +376,22 @@ extension NSWorkspace {
                 CTLineGetTypographicBounds(laid, nil, nil, nil),
                 CTLineGetTypographicBounds(line("QA-1 — \(reason)"), nil, nil, nil), accuracy: 0.01)
         }
+    }
+
+    /// A save that finds the same part changed in Jira is no failure: its alert has a title of its own (CON-532).
+    func testAnEditConflictHasATitleOfItsOwn() throws {
+        let store = IssueDetailStore()
+        store.refused(target, EditConflict(current: .empty), owner: state.account.writeOwner)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.errorTitle, String(localized: "Changed in Jira"))
+        store.error = nil
+        // The next error, whatever it is, does not take it over.
+        store.refused(target, URLError(.badServerResponse), owner: state.account.writeOwner)
+        XCTAssertNotNil(store.error)
+        XCTAssertNil(store.errorTitle)
+        store.refused(target, EditConflict(current: .empty), owner: state.account.writeOwner)
+        store.error = "Couldn't load"
+        XCTAssertNil(store.errorTitle)
     }
 
     /// Edit in Outbox with the issue's window open and the editor in use, empty or with the next text in it. The editor
@@ -866,6 +887,7 @@ extension NSWorkspace {
         editor.insertText(" edited", replacementRange: editor.selectedRange())
         await send(in: w)
         await waitFor("nothing said of it") { w.attachedSheet != nil }
+        XCTAssertTrue(said(in: w).contains(String(localized: "Changed in Jira")), "\(said(in: w))")
         XCTAssertEqual(PartsStub.writes.withLock { $0.map(\.line) }, [])
         w.attachedSheet.map { w.endSheet($0) }
         await waitFor("the edit is gone") { inlineEditor(w)?.string == "Hello edited" }
@@ -875,6 +897,29 @@ extension NSWorkspace {
         await waitFor("held back again") { PartsStub.writes.withLock { !$0.isEmpty } }
         XCTAssertEqual(PartsStub.writes.withLock { $0.map(\.line) }, ["PUT issue/QA-1/comment/9"])
         XCTAssertTrue(PartsStub.writes.withLock { $0[0].body.contains("Hello edited") })
+    }
+
+    /// So is a description's, under the same title (CON-532).
+    func testADescriptionThatChangedInJiraIsHeldBackOnce() async throws {
+        Drafts.shared.update(target) {  // its editor left open
+            ($0.description, $0.descriptionBase) = ("Ours", .document(markdown: "Ours"))
+        }
+        let w = try await open(editors: 2)
+        let editor = try XCTUnwrap(editors(w).first)
+        try await focus(editor, in: w)
+        editor.insertText(" edited", replacementRange: NSRange(location: 4, length: 0))
+        PartsStub.issue.withLock {
+            $0 = issueJSON(
+                more:
+                    #","description":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Theirs"}]}]}"#
+            )
+        }
+        await send(in: w)
+        await waitFor("nothing said of it") { w.attachedSheet != nil }
+        XCTAssertTrue(said(in: w).contains(String(localized: "Changed in Jira")), "\(said(in: w))")
+        XCTAssertEqual(PartsStub.writes.withLock { $0.map(\.line) }, [])
+        w.attachedSheet.map { w.endSheet($0) }
+        await waitFor("the edit is gone") { editors(w).first?.string == "Ours edited" }
     }
 
     func testCommandReturnSavesTheDescription() async throws {
@@ -971,6 +1016,7 @@ extension NSWorkspace {
             let editor = inline ? try await focusedInlineEditor(w, what == "edit" ? "Hello" : "") : editors(w).first
             _ = try await commandReturn(typed, in: editor, of: w)
             await waitFor("\(what): Jira's no is not said") { w.attachedSheet != nil }
+            XCTAssertTrue(said(in: w).contains(String(localized: "Something went wrong")), "\(said(in: w))")
             try await Task.sleep(for: .milliseconds(200))  // time for the text to turn up where it should not
             if what == "comment" || what == "reply" {
                 let root = what == "reply" ? "9" : nil
