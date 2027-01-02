@@ -29,6 +29,7 @@ private final class AccountLifecycleStub: StubProtocol {
         var holds: Set<Route> = []
         var waiting: [Route: Unchecked<AccountLifecycleStub>] = [:]
         var lists: [String] = []
+        var down: Set<String> = []
     }
     private static let fixture = Mutex(Fixture())
 
@@ -59,6 +60,12 @@ private final class AccountLifecycleStub: StubProtocol {
         }
     }
 
+    /// Nothing at the account's site answers while it is down.
+    static func setDown(_ account: Account, _ down: Bool) {
+        let host = account.site.host()!
+        fixture.withLock { if down { $0.down.insert(host) } else { $0.down.remove(host) } }
+    }
+
     /// Something else than the stub's Jira answers, from where it redirected to if that is given.
     static func answer(
         _ route: Route, _ body: String, status: Int, from url: URL? = nil, headers: [String: String] = [:]
@@ -84,6 +91,10 @@ private final class AccountLifecycleStub: StubProtocol {
 
     override func startLoading() {
         let route = Route(request)
+        if Self.fixture.withLock({ $0.down.contains(route.host) }) {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
         let held = Self.fixture.withLock {
             $0.requests.insert(route)
             if let query = request.url!.query(), query.contains("LATE"), query.contains("maxResults=50") {
@@ -126,6 +137,8 @@ private final class AccountLifecycleStub: StubProtocol {
         case "search" where route.token.hasPrefix("long-"):
             let issues = (1...40).map { issueJSON("LATE-\($0)", id: "\($0)") }.joined(separator: ",")
             (status, body) = (200, #"{"issues":[\#(issues)],"total":40}"#)
+        case "LATE-9":
+            (status, body) = (200, issueJSON("LATE-9"))
         case "preview":
             (status, body) = (200, route.token)
         case "icon":
@@ -936,6 +949,55 @@ private final class AccountLifecycleStub: StubProtocol {
             XCTAssertNil(session.state(caught.id)?.mark, what)
             XCTAssertEqual(session.reloadTick, 1, what)
         }
+    }
+
+    /// CON-543: a page with no copy on this Mac stood on its spinner for as long as Jira did not answer.
+    func testAPageWithNothingToShowSaysThatItsSiteIsOffline() async throws {
+        // What brings Jira back: the button, the loop's round, or another request that got through.
+        let ways: [@MainActor (Session, Account, SpokenWindow) async -> Void] = [
+            { XCTAssertEqual($2.element("Retry")?.accessibilityPerformPress?(), true) },
+            { session, _, _ in await session.reconnect(automatic: true) },
+            { _, user, _ in Connectivity.shared.reportSuccess(host: user.site.host()!) },
+        ]
+        for (i, back) in ways.enumerated() {
+            let user = account("valid")
+            let session = await launched([user], held: user) { AccountLifecycleStub.release($0) }
+            let target = IssueTarget(accountID: user.id, key: "LATE-9")
+            AccountLifecycleStub.setDown(user, true)
+            let store = IssueDetailStore()
+            let window = SpokenWindow(
+                IssueWindow(target: .constant(target), store: store).environment(session)
+                    .frame(width: 700, height: 600))
+            defer { window.close() }
+            await waitFor("no reason, no Retry") { window.element("Retry") != nil }
+            XCTAssertNil(store.issue)
+            XCTAssertNil(store.error, "an alert as well")
+
+            await session.reconnect(automatic: true)
+            XCTAssertNotNil(window.element("Retry"), "still down")
+
+            AccountLifecycleStub.setDown(user, false)
+            await back(session, user, window)
+            await waitFor("way \(i) did not load the page") { store.issue?.key == target.key }
+            await waitFor("way \(i) left the reason") { window.element("Retry") == nil }
+        }
+    }
+
+    /// Jira answers, and refuses the token: that is no lost connection.
+    func testAPageRefusedForItsTokenDoesNotSayOffline() async throws {
+        let user = account("valid")
+        let session = await launched([user], held: user) { AccountLifecycleStub.release($0) }
+        let target = IssueTarget(accountID: user.id, key: "LATE-9")
+        let route = AccountLifecycleStub.Route(user, target.key)
+        AccountLifecycleStub.hold(route)
+        let store = IssueDetailStore()
+        let window = SpokenWindow(
+            IssueWindow(target: .constant(target), store: store).environment(session).frame(width: 700, height: 600))
+        defer { window.close() }
+        await waitFor("not asked") { AccountLifecycleStub.isWaiting(route) }
+        AccountLifecycleStub.answer(route, "{}", status: 401)
+        await waitFor("no reason") { store.error != nil }
+        XCTAssertNil(window.element("Retry"))
     }
 
     /// The main window on project LATE's list, across every account.

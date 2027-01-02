@@ -971,6 +971,8 @@ private struct IssuePage: View, @MainActor Equatable {
                     description: Text(
                         "It may have been deleted or moved, the key may never have been used, or you may not have access to it."
                     ))
+            } else if store.error == nil, live, let jira, Connectivity.shared.offlineHosts.contains(jira.host) {
+                AccountConnection(account: jira.account)
             } else if store.error == nil {
                 DelayedSpinner(size: .regular)
             } else {
@@ -3402,6 +3404,12 @@ private struct PageLoader: View {
             }
             .onReceive(session.issueChanges) { c in
                 if c.targets.contains(target) { store.apply(c) }
+            }
+            // Whichever request got through first: a page with nothing to show does not wait for the next round.
+            .onReceive(Connectivity.shared.reconnected) { host in
+                guard let jira, jira.host == host, store.displayed == target, !store.hasIssue, !store.paused
+                else { return }
+                Task { await store.load(jira, key: target.key) }
             }
             // A write to this issue in another window bumps its tick, so this page follows it.
             .task(id: [loadID, "\(ObjectIdentifier(store))"]) {

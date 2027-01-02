@@ -385,7 +385,8 @@ extension StatusCategory {
     }
 }
 
-/// A saved account without a cache can still be connecting after the first window opened.
+/// A saved account without a cache can still be connecting after the first window opened. Or one that is in, for a page
+/// with nothing on this Mac to show while its site does not answer.
 struct AccountConnection: View {
     let account: Account
     @Environment(Session.self) private var session
@@ -394,7 +395,8 @@ struct AccountConnection: View {
 
     var body: some View {
         let name = session.accountName(account)
-        if let error = session.unreachable[account.id], !retrying {
+        let offline = session.state(account.id).flatMap { Connectivity.shared.failures[$0.host] }
+        if let error = session.unreachable[account.id] ?? offline, !retrying {
             ContentUnavailableView {
                 if error.isRejectedSignIn {
                     Label("Sign-in was rejected", systemImage: "person.crop.circle.badge.exclamationmark")
