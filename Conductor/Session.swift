@@ -94,13 +94,49 @@ extension ListFilters {
     }
     private var pending: [String: [AnyHashable: Edit]] = [:]
 
-    func stage<T>(_ issue: Issue, _ field: WritableKeyPath<Issue, T>, _ value: T) -> (Bool) -> Patch? {
-        stage(
+    /// Looked up when the optimistic status reaches a view. Only that issue's views observe the clock.
+    private(set) var closing: [String: IssueCompletion] = [:]
+    var completionHaptic: () -> Void = { IssueCompletion.tick() }
+
+    /// A board drop may not know the destination status until Jira answers. A later choice always wins.
+    func prepareCompletion(_ issue: Issue, to status: Status? = nil, tick: (() -> Void)? = nil) -> (Status?) -> Void {
+        let key = issue.key
+        closing.removeValue(forKey: key)?.end()
+        guard !issue.isDone, status?.isDone != false else { return { _ in } }
+        let cue = IssueCompletion(issue.fields.status)
+        closing[key] = cue
+        return { result in
+            guard self.closing[key] === cue, cue.start == nil else { return }
+            @MainActor func clear() {
+                if self.closing[key] === cue { self.closing[key] = nil }
+                cue.end()
+            }
+            guard result?.isDone == true, cue.inFront else { return clear() }
+            (tick ?? self.completionHaptic)()
+            guard !Motion.reduced else { return clear() }
+            cue.begin()
+            Task {
+                try? await Task.sleep(for: .seconds(IssueCompletion.duration))
+                clear()
+            }
+        }
+    }
+
+    func stage<T>(
+        _ issue: Issue, _ field: WritableKeyPath<Issue, T>, _ value: T, tick: (() -> Void)? = nil
+    ) -> (Bool) -> Patch? {
+        let finish = stage(
             issue, field, { $0[keyPath: field] = value },
             baseline: { source in
                 let original = source[keyPath: field]
                 return { $0[keyPath: field] = original }
             })
+        guard field == \Issue.fields.status, let status = value as? Status else { return finish }
+        let complete = prepareCompletion(issue, to: status, tick: tick)
+        return { success in
+            complete(success ? status : nil)
+            return finish(success)
+        }
     }
 
     /// One comment, link, file or work log of `list`, which `change` edits or takes out. Staged by its id, not as the
@@ -173,11 +209,18 @@ extension ListFilters {
         send: @escaping @Sendable (String, T) async throws -> Void
     ) -> @Sendable () async throws -> Void {
         var patches: [String: Patch] = [:]
+        // A multi-selection is one gesture, even if its requests finish in different orders.
+        var ticked = false
+        let tick = {
+            guard !ticked else { return }
+            ticked = true
+            self.completionHaptic()
+        }
         let jobs: [@Sendable () async throws -> Void] = issues.map { issue in
             let key = issue.key
             let old = issue[keyPath: field]
             let new = value(issue)
-            let finish = stage(issue, field, new)
+            let finish = stage(issue, field, new, tick: tick)
             patches[key] = { $0[keyPath: field] = new }
             let settle: @MainActor @Sendable (Bool) -> Void = { success in
                 if let undo = finish(success) { publish([key], undo) }

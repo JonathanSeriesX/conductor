@@ -1608,7 +1608,7 @@ private struct IssuePage: View, @MainActor Equatable {
                     ) { Text(t.name) }
                 }
             } label: {
-                StatusPill(status: shown.status)
+                StatusPill(status: shown.status, completion: jira?.writes.closing[key])
             }
             .menuStyle(.button).buttonStyle(.plain).fixedSize()
             .disabled(store.transitions.isEmpty)

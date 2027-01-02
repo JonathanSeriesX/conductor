@@ -482,25 +482,29 @@ final class BoardStore {
         let turn = (turns[key] ?? 0) + 1
         turns[key] = turn
         moving[key] = destination
+        let complete = state.writes.prepareCompletion(issue)
         if let status = state.transitionsByWorkflow[AccountState.workflowKey(issue)]?.first(where: {
             targets.contains($0.to.id)
         })?.to {
             publish(status)
         }
         return state.writes.enqueue([key]) { [self] in
-            guard var confirmed = landed[key] else { return }
+            guard var confirmed = landed[key] else { return complete(nil) }
+            var completed: Status?
             if !targets.contains(confirmed.id) {
                 do {
                     confirmed = try await transfer(confirmed)
                     state.writes.committed(key, id: issue.id)
                     landed[key] = confirmed
+                    completed = confirmed
                     Speech.transition(confirmed.name).confirmed(key)
                 } catch {
                     OutgoingWrites.shared.refused([key], error, owner: state.account.writeOwner)
                     if !error.isCancelled { self.error = error.localizedDescription }
                 }
             }
-            guard turns[key] == turn else { return }
+            guard turns[key] == turn else { return complete(nil) }
+            complete(completed)
             (moving[key], turns[key], landed[key]) = (nil, nil, nil)
             publish(confirmed)
             saveSnapshot()
@@ -1184,6 +1188,9 @@ struct BoardCard: View {
     var deferred = false
     @Environment(\.appearsActive) private var active
     @ScaledMetric(relativeTo: .caption) private var captionScale: CGFloat = 1
+    @Environment(\.jira) private var jira
+
+    private var completion: IssueCompletion? { issue.isDone ? jira?.writes.closing[issue.key] : nil }
 
     /// Whole days since the last update, once a card has sat still for a week.
     private var staleDays: Int? {
@@ -1199,8 +1206,7 @@ struct BoardCard: View {
         let dim: Color = emphasized ? .selectionText.opacity(0.85) : .secondary
         VStack(alignment: .leading, spacing: 6) {
             Text(issue.fields.summary).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                .strikethrough(issue.isDone).foregroundStyle(
-                    issue.isDone ? dim : emphasized ? .selectionText : .primary)
+                .modifier(CompletionTitle(done: issue.isDone, completion: completion, selected: emphasized, dim: dim))
             // The one-line strip is as tall as the avatar. Keep the natural height
             // when a key, a progress count or larger type could wrap.
             if deferred, singleLine(staleDays) {
@@ -1249,7 +1255,11 @@ struct BoardCard: View {
                 Label("\(d)d", systemImage: "clock").font(.caption2).foregroundStyle(emphasized ? dim : .orange)
                     .help("Not updated for \(d) days")
             }
-            Spacer()
+            Spacer(minLength: issue.isDone ? 12 : nil).overlay(alignment: .leading) {
+                if issue.isDone {
+                    BoardDoneMark(completion: completion).foregroundStyle(emphasized ? Color.selectionText : .green)
+                }
+            }
             if let p = issue.fields.priority { PriorityIcon(priority: p, size: 12) }
             Avatar(user: issue.fields.assignee, size: 18)
         }

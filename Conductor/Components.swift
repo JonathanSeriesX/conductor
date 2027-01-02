@@ -464,23 +464,6 @@ struct SiteBadge: View {
     }
 }
 
-struct StatusPill: View {
-    let status: Status
-    /// `.increased` inside a selected list row, where the system selection colour is the background.
-    @Environment(\.backgroundProminence) private var prominence
-
-    var body: some View {
-        let tint: Color = prominence == .increased ? .selectionText : status.statusCategory.color
-        Text(status.name)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .foregroundStyle(tint)
-            .background(tint.opacity(prominence == .increased ? 0.28 : 0.16), in: .capsule)
-            .inactiveDim()
-    }
-}
-
 /// Jira's coloured priority SVG, given a light disc when sitting on a selection colour.
 struct PriorityIcon: View {
     let priority: Priority

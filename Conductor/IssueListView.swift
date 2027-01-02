@@ -2750,6 +2750,7 @@ struct IssueRow: View {
     /// An emphasized selection uses system text colours and a backing behind the icons.
     @Environment(\.backgroundProminence) private var prominence
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.jira) private var jira
 
     static func parentLabel(_ parent: IssueRef) -> some View {
         Label {
@@ -2761,6 +2762,7 @@ struct IssueRow: View {
     }
 
     var body: some View {
+        let completion = issue.isDone ? jira?.writes.closing[issue.key] : nil
         let selected = prominence == .increased
         let dim: Color = selected ? .selectionText.opacity(0.85) : .secondary
         HStack(alignment: .top, spacing: 10) {
@@ -2777,10 +2779,9 @@ struct IssueRow: View {
                     Self.parentLabel(parent).foregroundStyle(dim)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(issue.fields.summary).fontWeight(issue.isEpic ? .semibold : nil).lineLimit(2).strikethrough(
-                        issue.isDone
-                    ).foregroundStyle(
-                        issue.isDone ? dim : selected ? .selectionText : .primary)
+                    Text(issue.fields.summary).fontWeight(issue.isEpic ? .semibold : nil).lineLimit(2)
+                        .modifier(
+                            CompletionTitle(done: issue.isDone, completion: completion, selected: selected, dim: dim))
                     Spacer(minLength: 0)
                     if let date {
                         Text(relativeDay(date)).font(.caption).foregroundStyle(dim).fixedSize()
@@ -2797,7 +2798,7 @@ struct IssueRow: View {
                     if let site {
                         SiteBadge(name: site.name, color: site.color, tips: tips).frame(maxWidth: 120).fixedSize()
                     }
-                    StatusPill(status: issue.fields.status).fixedSize()
+                    StatusPill(status: issue.fields.status, completion: completion).fixedSize()
                     if pending { ProgressView().controlSize(.mini).fixedSize() }
                     if let p = issue.subtaskProgress {
                         ViewThatFits(in: .horizontal) {
