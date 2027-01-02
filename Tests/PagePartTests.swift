@@ -507,6 +507,64 @@ extension NSWorkspace {
         }
     }
 
+    /// The main window's columns, with the issue in the preview.
+    private struct Columns: View {
+        let target: IssueTarget
+        let state: AccountState
+        let page: IssueDetailStore
+        let list = IssueListStore()
+        @State private var filters = ListFilters()
+        @State private var selection: Set<IssueTarget> = []
+        @FocusState private var sidebar: Bool
+
+        var body: some View {
+            NavigationSplitView {
+                SidebarView(filters: $filters, focused: $sidebar)
+            } content: {
+                IssueListView(
+                    filters: $filters, selection: $selection, titleWidth: .constant(0), store: list,
+                    sidebarFocused: $sidebar)
+            } detail: {
+                IssueDetailView(target: target, writes: state.writes, open: { _ in }, embedded: true, store: page)
+                    .environment(list).environment(\.jira, state)
+            }
+        }
+    }
+
+    /// Beside the list too, Return and the keypad's Enter fold a card whose chevron has the keyboard (CON-550).
+    func testTheChevronTakesTheKeyboardInTheMainWindowsPreview() async throws {
+        let issue: Issue = try decode(issueJSON(more: #","comment":{"comments":[],"total":0}"#))
+        let store = IssueDetailStore(
+            seed: PageSeed(
+                target: target, issue: issue, children: [], related: [:], editMeta: nil, transitions: [], sprints: []))
+        store.paused = true
+        defer { UserDefaults.conductor.removeObject(forKey: Folds.key(state.id)) }
+        let off = try keyboardNavigation()
+        defer { off() }
+        let main = SpokenWindow(
+            Columns(target: target, state: state, page: store).environment(session).frame(width: 1400, height: 800))
+        defer { main.close() }
+        main.window.makeKeyAndOrderFront(nil)
+        KeyWindow.stand(in: main.window)
+        defer { KeyWindow.stand(in: nil) }
+        let (open, closed) = (String(localized: "Collapse"), String(localized: "Expand"))
+        await waitFor("the chevron does not take the keyboard") {
+            guard let page = views(main.window.contentView, PageKeyView.self).first?.enclosingScrollView else {
+                return false
+            }
+            return views(page, NSView.self).contains {
+                "\(Swift.type(of: $0))" == "KeyViewProxy" && main.window.makeFirstResponder($0) && main.focused == open
+            }
+        }
+        for (name, character, code, state) in [
+            ("Space", " ", 49, closed), ("Return", "\r", 36, open), ("Enter", "\u{3}", 76, closed),
+        ] as [(String, String, UInt16, String)] {
+            try await Task.sleep(for: .milliseconds(200))  // the button hears of its focus in the next updates
+            keyStroke(character, code, in: main.window)
+            await waitFor("no chevron to \(state) with the keyboard after \(name)") { main.focused == state }
+        }
+    }
+
     /// The issue in the preview column of another window, once its comment box is there.
     private func openPreview() async throws -> NSWindow {
         let seed = try XCTUnwrap(IssueDetailStore.recentSeed(target, writes: state.writes))

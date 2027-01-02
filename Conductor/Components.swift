@@ -1365,7 +1365,7 @@ struct Disclosure: View {
                 .contentShape(.focusEffect, .rect(cornerRadius: 4))
         }
         .buttonStyle(.plain)
-        .onKeyPress(.return) {
+        .onKeyPress(keys: [.return, "\u{3}"]) { _ in  // U+0003: the keypad's Enter
             fold()
             return .handled
         }

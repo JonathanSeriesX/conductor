@@ -75,6 +75,9 @@ private final class WatchersStub: StubProtocol {
         elements.filter { $0.accessibilityRole?() == .staticText }.compactMap(value)
     }
 
+    /// The name of what has the keyboard.
+    var focused: String? { elements.last { $0.isAccessibilityFocused?() == true }?.accessibilityLabel?() }
+
     func value(_ element: AnyObject) -> String? {
         let value: (() -> Any?)? = element.accessibilityValue
         return value?() as? String

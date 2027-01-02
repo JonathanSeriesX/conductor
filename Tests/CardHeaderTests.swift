@@ -6,12 +6,23 @@ import XCTest
 
 /// Keyboard navigation said to be on, as System Settings has it, until the block returned is called: SwiftUI's buttons
 /// then take the keyboard.
-@MainActor private func keyboardNavigation() throws -> () -> Void {
+@MainActor func keyboardNavigation() throws -> () -> Void {
     let button: AnyClass = try XCTUnwrap(NSClassFromString("SwiftUI.KeyViewProxy"))
     let asked = try XCTUnwrap(class_getInstanceMethod(button, #selector(getter: NSResponder.acceptsFirstResponder)))
     let yes: @convention(block) (AnyObject) -> Bool = { _ in true }
     let was = method_setImplementation(asked, imp_implementationWithBlock(yes))
     return { method_setImplementation(asked, was) }
+}
+
+/// A key pressed and let go in `w`, which stands in for the key window, past the app's key monitors as a real one.
+@MainActor func keyStroke(_ characters: String, _ code: UInt16, in w: NSWindow) {
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        NSApp.sendEvent(
+            NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: w.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!)
+    }
 }
 
 private struct FoldingCard: View {
@@ -61,8 +72,9 @@ private struct FoldingCard: View {
             card.window.makeFirstResponder(nil)
             for (name, character, code, state) in [
                 ("Tab", "\t", 48, open), ("Space", " ", 49, closed), ("Return", "\r", 36, open),
+                ("Enter", "\u{3}", 76, closed),
             ] as [(String, String, UInt16, String)] {
-                key(character, code, in: card.window)
+                keyStroke(character, code, in: card.window)
                 await waitFor("\(width): no chevron to \(state) with the keyboard after \(name)") {
                     card.element(state)?.isAccessibilityFocused?() == true
                 }
@@ -101,16 +113,6 @@ private struct FoldingCard: View {
                         windowNumber: window.windowNumber, context: nil, characters: " ",
                         charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)))
             XCTAssertEqual(scroll.contentView.bounds.minY > 0, scrolls, "\(type(of: view))")
-        }
-    }
-
-    private func key(_ characters: String, _ code: UInt16, in w: NSWindow) {
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            w.sendEvent(
-                NSEvent.keyEvent(
-                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: w.windowNumber, context: nil, characters: characters,
-                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!)
         }
     }
 
