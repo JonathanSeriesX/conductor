@@ -666,6 +666,9 @@ struct SidebarView: View {
                                 account.oauth != nil
                                     ? "Sign in with Atlassian again."
                                     : "Sign-in was rejected: click to enter a new token.")
+                        } else if error?.isQuota == true {
+                            Image(systemName: "hourglass").accessibilityLabel("Updates are paused")
+                                .foregroundStyle(.orange).help(Text(verbatim: JiraError.quotaReason))
                         } else {
                             Image(systemName: "wifi.exclamationmark").accessibilityLabel("Working Offline")
                                 .foregroundStyle(.orange).help(
@@ -767,7 +770,7 @@ struct SidebarView: View {
     }
     /// Live accounts down plus those that never connected; a rejected token is not down, it needs a new one.
     private var downCount: Int {
-        session.states.count(where: isDown) + session.unreachable.values.count { !$0.isRejectedSignIn }
+        session.states.count(where: isDown) + session.unreachable.values.count { !$0.isRejectedSignIn && !$0.isQuota }
     }
     /// One account down gets its own retry beside its mark; two or more share Working Offline at the bottom.
     private var reconnectButton: some View {

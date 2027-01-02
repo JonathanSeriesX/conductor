@@ -298,21 +298,15 @@ private struct AdvancedSettings: View {
     @State private var confirming = false
     @State private var clearing = false
 
-    private func name(_ account: Account) -> String {
-        let title = session.accountName(account)
-        return session.accounts.contains { $0.id != account.id && session.accountName($0) == title }
-            ? account.label : title
-    }
-
     private var scope: String {
-        session.accounts.first { $0.id == selected }.map(name) ?? String(localized: "All Accounts")
+        session.accounts.first { $0.id == selected }.map(session.distinctName) ?? String(localized: "All Accounts")
     }
 
     private var offline: Bool {
         session.accounts.contains { account in
             guard selected == nil || selected == account.id else { return false }
             guard let state = session.state(account.id) else { return true }
-            return state.error != nil || Connectivity.shared.offlineHosts.contains(state.host)
+            return state.error.map { !$0.isQuota } ?? false || Connectivity.shared.offlineHosts.contains(state.host)
         }
     }
 
@@ -326,7 +320,7 @@ private struct AdvancedSettings: View {
                 if session.accounts.count > 1 {
                     Picker("Account", selection: $selected) {
                         ForEach(session.accounts) { account in
-                            Text(verbatim: name(account)).tag(Optional(account.id))
+                            Text(verbatim: session.distinctName(account)).tag(Optional(account.id))
                         }
                         Divider()
                         Text("All Accounts").tag(UUID?.none)
@@ -379,6 +373,13 @@ private struct AdvancedSettings: View {
         if cache { lines.append(String(localized: "Cached issues and Spotlight results")) }
         if cache && offline {
             lines.append(String(localized: "Offline accounts can’t reload issues until they reconnect."))
+        }
+        if cache {
+            lines += session.accounts.filter { selected == nil || selected == $0.id }.compactMap { account in
+                Quota.shared.pauses[account.id].map {
+                    QuotaBanner.paused(session.distinctName(account), resumes: $0.resumes)
+                }
+            }
         }
         return lines.joined(separator: "\n")
     }

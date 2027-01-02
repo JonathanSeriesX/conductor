@@ -177,7 +177,7 @@ final class BoardStore {
             }
             await loadBoard(client)
         } catch {
-            if gen == boardGeneration, state.accepts(client), !error.isOffline, !error.isCancelled {
+            if gen == boardGeneration, state.accepts(client), !error.isQuiet {
                 self.error = error.localizedDescription
             }
         }
@@ -214,7 +214,7 @@ final class BoardStore {
             guard gen == boardGeneration, state?.accepts(client) != false else { return }
             boardFailed = true
             dropOtherBoardsCards(board.id)
-            if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            if !error.isQuiet { self.error = error.localizedDescription }
         }
     }
 
@@ -340,7 +340,7 @@ final class BoardStore {
             // are another board's.
             guard current() else { return }
             dropOtherBoardsCards(id)
-            if !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            if !error.isQuiet { self.error = error.localizedDescription }
             return
         }
         if current() {
@@ -443,7 +443,7 @@ final class BoardStore {
             issues = updated
             saveSnapshot()
         } catch {
-            if gen == generation, !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            if gen == generation, !error.isQuiet { self.error = error.localizedDescription }
         }
     }
 
@@ -702,6 +702,7 @@ struct BoardView: View {
             return .handled
         }
         .safeAreaInset(edge: .top, spacing: 0) { quickFilterBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { QuotaBanners { $0 == target.accountID } }
         .overlay {
             if state == nil, let account = session.accounts.first(where: { $0.id == target.accountID }) {
                 AccountConnection(account: account)
@@ -830,12 +831,17 @@ struct BoardView: View {
         .modifier(
             WindowRefresh(surface: .board, hasOAuth: state?.account.oauth != nil, manual: store.manualRefreshes) {
                 scope in
-                guard let state, state.account.oauth != nil, NSApp.isActive,
+                guard let state, state.account.oauth != nil, NSApp.isActive, !Quota.shared.holds(state.id),
                     !Connectivity.shared.offlineHosts.contains(state.host)
                 else { return }
                 Task { await store.refreshBoard(manual: false, returning: scope.returning) }
             }
         )
+        // Nothing else reloads a board that is back from a pause, and its banner has just gone.
+        .onReceive(Quota.shared.changed) { id in
+            guard id == target.accountID, Quota.shared.pauses[id] == nil else { return }
+            Task { await store.refreshBoard(manual: false) }
+        }
         .errorAlert($store.error)
         .interfaceZoom()
         .frame(minWidth: 700, minHeight: 400)

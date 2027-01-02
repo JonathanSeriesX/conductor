@@ -83,7 +83,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func due(_ account: Account, at now: Date, setting: Int, background: Bool, returning: Bool) -> Bool {
-        if returning && account.oauth == nil { return false }
+        if returning && account.oauth == nil || Quota.shared.holds(account.id) { return false }
         guard let last = windows[account.id]?.lastPoll else { return true }
         let minutes = Self.minutes(account, setting: setting, background: background)
         return now.timeIntervalSince(last) >= Double(minutes) * 60
@@ -170,7 +170,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
         window.lastPoll = now
         func current() -> Bool {
-            !Task.isCancelled && windows[account.id] === window
+            !Task.isCancelled && windows[account.id] === window && !Quota.shared.holds(account.id)
         }
         let client = JiraClient(account: account)
         if window.me == nil {

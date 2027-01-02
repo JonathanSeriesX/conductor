@@ -22,7 +22,9 @@ struct WindowRefresh: ViewModifier {
         let other: Bool
         var returning = false
 
-        func includes(_ account: Account) -> Bool { account.oauth == nil ? other : oauth }
+        @MainActor func includes(_ account: Account) -> Bool {
+            (account.oauth == nil ? other : oauth) && !Quota.shared.holds(account.id)
+        }
     }
 
     struct Schedule {

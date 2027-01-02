@@ -398,6 +398,8 @@ struct AccountConnection: View {
             ContentUnavailableView {
                 if error.isRejectedSignIn {
                     Label("Sign-in was rejected", systemImage: "person.crop.circle.badge.exclamationmark")
+                } else if error.isQuota {
+                    Label("Updates are paused", systemImage: "hourglass")
                 } else {
                     Label("Couldn’t reach \(name)", systemImage: "wifi.exclamationmark")
                 }

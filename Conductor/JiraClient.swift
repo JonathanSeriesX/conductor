@@ -133,7 +133,10 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
 
 struct JiraError: LocalizedError, Sendable {
     let status: Int
+    /// The app's quota on the site is used up (see `Quota`), not a passing 429.
+    let quota: Bool
     let messages: [String]
+    static var quotaReason: String { String(localized: "Conductor has used up its Jira Cloud request quota.") }
     var errorDescription: String? {
         messages.isEmpty ? String(localized: "Jira returned HTTP \(status)") : messages.joined(separator: "\n")
     }
@@ -142,14 +145,17 @@ struct JiraError: LocalizedError, Sendable {
         let errors: [String: String]?
     }
     /// `server`: a 401 there means the personal access token, as there is no email to get wrong.
-    init(status: Int, data: Data, server: Bool = false, oauth: Bool = false) {
+    init(status: Int, data: Data, server: Bool = false, oauth: Bool = false, quota: Bool = false) {
         self.status = status
+        self.quota = quota
         let b = try? JSONDecoder().decode(Body.self, from: data)
         var m = b?.errorMessages ?? []
         // Jira names the field in the message itself ("Summary can't exceed…"), and one bad parent comes back
         // under two keys with one text; the key prefix would only make it read like a log line.
         for v in (b?.errors ?? [:]).values.sorted() where !m.contains(v) { m.append(v) }
-        if oauth, status == 401 {
+        if quota {
+            m = [Self.quotaReason]
+        } else if oauth, status == 401 {
             m = [String(localized: "Sign in with Atlassian again.")]
         } else if m.isEmpty, status == 401 {
             m = [
@@ -358,12 +364,18 @@ struct JiraClient: Sendable {
             if server, http?.value(forHTTPHeaderField: "X-AUSERNAME") == "anonymous" {
                 throw JiraError(status: 401, data: Data(), server: true)
             }
-            if (200..<300).contains(status) { return data }
+            if (200..<300).contains(status) {
+                // GraphQL has limits of its own: its answer says nothing of Jira's quota.
+                if path != "graphql" { await Quota.shared.answered(account.id, sent: sent) }
+                return data
+            }
             // Never retry earlier than Jira asks. Return a long cooldown to the caller instead of waiting here.
             let retryAfter = http?.value(forHTTPHeaderField: "Retry-After")
             let after = retryAfter.flatMap { Int($0) } ?? 2
             guard !retried, after <= 30, Self.canRetry(status, method, path: path, told: retryAfter != nil) else {
-                throw JiraError(status: status, data: data, server: server)
+                let quota = !server && Quota.isExhausted(http)
+                if quota { await Quota.shared.refused(account.id, until: Quota.resumes(http)) }
+                throw JiraError(status: status, data: data, server: server, quota: quota)
             }
             retried = true
             try await Task.sleep(for: .seconds(max(after, 0)))
@@ -469,8 +481,11 @@ struct JiraClient: Sendable {
         var req = URLRequest(url: url)
         req.httpShouldHandleCookies = false
         let (data, resp) = try await perform(req, session: mediaSession)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw JiraError(status: status, data: data, server: server) }
+        let http = resp as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw JiraError(status: status, data: data, server: server, quota: !server && Quota.isExhausted(http))
+        }
         return data
     }
 

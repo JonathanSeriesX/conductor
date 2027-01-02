@@ -282,9 +282,10 @@ final class AccountState: Identifiable {
     var error: (any Error)?
     /// What the sidebar's mark shows of `error`: a transport failure only while its site still isn't answering
     /// (`Connectivity`), so the first request that gets through ends the mark as it ends Working Offline. Kept until
-    /// the next check passed, it said "disconnected" over lists that loaded fine (CON-287).
+    /// the next check passed, it said "disconnected" over lists that loaded fine (CON-287). A used-up quota is the
+    /// banner's to say (`QuotaBanners`).
     var mark: (any Error)? {
-        error.flatMap { $0.isOffline && !Connectivity.shared.offlineHosts.contains(host) ? nil : $0 }
+        error.flatMap { $0.isQuota || $0.isOffline && !Connectivity.shared.offlineHosts.contains(host) ? nil : $0 }
     }
     /// Rows the lists and prefetches have seen, so an issue page can open with what the row already knows. Row-sized:
     /// descriptions, comments and work logs stay on disk, or every warmed issue would sit here whole.
@@ -367,7 +368,7 @@ final class AccountState: Identifiable {
     private func warmWorkflow(of i: Issue, version: Int) async -> Bool {
         let k = Self.workflowKey(i)
         defer { warming.remove(k) }
-        guard isCurrent(version) else { return false }
+        guard isCurrent(version), !Quota.shared.holds(id) else { return false }
         let transitions = try? await client.transitions(i.key)
         guard isCurrent(version) else { return false }
         if let transitions { transitionsByWorkflow[k] = transitions }
@@ -418,7 +419,7 @@ final class AccountState: Identifiable {
     /// behind, for Spotlight's index rebuilt since, and for the children and sprints of what did not change.
     func warm() async {
         let version = credentialVersion
-        guard isCurrent(version), warmProgress == nil else { return }
+        guard isCurrent(version), warmProgress == nil, !Quota.shared.holds(id) else { return }
         warmProgress = 0
         defer {
             warmProgress = nil
@@ -497,7 +498,7 @@ final class AccountState: Identifiable {
             warmProgress = 0.7 + 0.15 * Double(n + 1) / Double(byWorkflow.count)
         }
         if unsavedWorkflows > 0 { saveWorkflows() }
-        guard isCurrent(version) else { return }
+        guard isCurrent(version), !Quota.shared.holds(id) else { return }
 
         // Children of epics, one page for them all rather than one query per epic. Saved only when that page is the whole
         // answer: with more to come, any epic may lack some or all of its children, and what the disk has stays.
@@ -518,7 +519,7 @@ final class AccountState: Identifiable {
         for project in Set(issues.compactMap { $0.fields.project?.key }).union(starred) where client.sprintField != nil
         {
             _ = await sprints(project: project)
-            guard isCurrent(version) else { return }
+            guard isCurrent(version), !Quota.shared.holds(id) else { return }
         }
         warmProgress = 0.9
 
@@ -556,7 +557,7 @@ final class AccountState: Identifiable {
     @discardableResult
     func fetchDetails(_ keys: [String]) async -> [Issue] {
         let version = credentialVersion
-        guard !keys.isEmpty, isCurrent(version) else { return [] }
+        guard !keys.isEmpty, isCurrent(version), !Quota.shared.holds(id) else { return [] }
         let jql = "issuekey in (" + keys.map { "\"\($0)\"" }.joined(separator: ",") + ")"
         let client = client
         guard
@@ -919,7 +920,7 @@ final class AccountState: Identifiable {
     /// Warms every smart list so each sidebar shortcut opens from disk, and the unified lists with it.
     func prefetchLists() async {
         let version = credentialVersion
-        guard isCurrent(version) else { return }
+        guard isCurrent(version), !Quota.shared.holds(id) else { return }
         let tasks = Smart.allCases.map { smart in
             let jql = smart.filters(account: id).jql
             return Task { @MainActor in
@@ -936,7 +937,7 @@ final class AccountState: Identifiable {
         // Starred projects' boards next, one at a time: a board is three or four requests and they should
         // not compete with the lists that are on screen.
         for p in starredProjects {
-            guard isCurrent(version) else { return }
+            guard isCurrent(version), !Quota.shared.holds(id) else { return }
             await BoardStore.prefetch(p.key, state: self)
         }
     }
@@ -976,8 +977,9 @@ final class AccountState: Identifiable {
                 people = fresh
                 DiskCache.saveAsync(fresh, account: account, name: "people")
             } catch {
-                // A site that forbids browsing people (403) is asked again tomorrow; offline, at the next call.
-                if isCurrent(version), error.isOffline { peopleDue = .distantPast }
+                // A site that forbids browsing people (403) is asked again tomorrow; offline or out of quota, at the
+                // next call.
+                if isCurrent(version), error.isOffline || error.isQuota { peopleDue = .distantPast }
             }
         }
     }
@@ -1210,6 +1212,12 @@ final class Session {
         if let name = defaults.string(forKey: "accountTitle.\(account.id)"), !name.isEmpty { return name }
         if let name = defaults.string(forKey: "lastAccountTitle.\(account.id)") { return name }
         return account.site.host() ?? account.label
+    }
+
+    /// The account's name, or its site and email where another account goes by the same one.
+    func distinctName(_ account: Account) -> String {
+        let name = accountName(account)
+        return accounts.contains { $0.id != account.id && accountName($0) == name } ? account.label : name
     }
 
     /// Only a key seen on another account counts. A project with the same prefix is not enough.
@@ -1674,6 +1682,7 @@ final class Session {
         Self.wholes.withLock { $0[account.id] = nil }
         states.removeAll { $0.id == account.id }
         unreachable[account.id] = nil
+        Quota.shared.resume(account.id)
         if stored.isEmpty {
             welcomePending = false
             isRestoring = false
@@ -1766,11 +1775,18 @@ final class Session {
     /// every list and open issue reloads.
     func reconnect(automatic: Bool = false) async {
         let offline = Connectivity.shared.isOffline
-        func eligible(_ account: Account) -> Bool { !automatic || account.oauth == nil || NSApp.isActive }
+        func eligible(_ account: Account) -> Bool {
+            !automatic || (account.oauth == nil || NSApp.isActive) && !Quota.shared.holds(account.id)
+        }
+        // Out of quota, one answer is all it takes: the rest follows that (`quotaChanged`).
+        let paused = Set(Quota.shared.pauses.keys)
+        for st in states where paused.contains(st.id) && eligible(st.account) { _ = try? await st.client.myself() }
         // A site whose read failed after its check passed counts too: nothing else asks it again, so its flag, and
         // Working Offline, stayed up for good once it was back.
         let failed = Set(
-            states.filter { $0.error != nil || Connectivity.shared.offlineHosts.contains($0.host) }.map(\.id))
+            states.filter {
+                !paused.contains($0.id) && ($0.error != nil || Connectivity.shared.offlineHosts.contains($0.host))
+            }.map(\.id))
         let tasks = states.filter { failed.contains($0.id) && eligible($0.account) }.map { st in
             Task { @MainActor in
                 do { try await st.load() } catch { if !error.isCancelled { st.error = error } }
@@ -1792,18 +1808,40 @@ final class Session {
         }
     }
 
-    /// While offline or with an account that failed its check, retries every 20 s so a dropped VPN, a sleeping
-    /// laptop or a site that was down recovers on its own. The same tick keeps each account's people a day fresh.
+    /// An account ran out of its quota, or Jira takes its requests again: said once, whatever windows show it. One that
+    /// is back is checked again whole, as after an outage, for the pass the quota cut short.
+    private func quotaChanged(_ id: UUID) {
+        guard let account = accounts.first(where: { $0.id == id }) else { return }
+        let name = distinctName(account)
+        if let pause = Quota.shared.pauses[id] {
+            let unsent = Outbox.shared.items.count { $0.accountID == id }
+            return Speech.post(QuotaBanner.text(name, resumes: pause.resumes, unsent: unsent))
+        }
+        Speech.post(String(localized: "Updates for \(name) have resumed."))
+        guard let st = state(id) else { return }  // one that never connected is attached by its own retry
+        recovered(automatic: account.oauth == nil)  // or an OAuth page behind another app stays old with no banner
+        Task { @MainActor in
+            do { try await st.load() } catch { if !error.isCancelled { st.error = error } }
+        }
+    }
+
+    /// While offline, out of quota or with an account that failed its check, retries every 20 s so a dropped VPN, a
+    /// sleeping laptop or a site that was down recovers on its own. The same tick keeps each account's people a day
+    /// fresh.
     @ObservationIgnored private var online: AnyCancellable?
+    @ObservationIgnored private var quota: AnyCancellable?
     private func watchConnectivity() {
         online = Connectivity.shared.reconnected.sink { [weak self] host in
             if let self { Outbox.shared.resume(in: self, host: host) }
         }
+        quota = Quota.shared.changed.sink { [weak self] in self?.quotaChanged($0) }
         Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
-                for st in states where st.account.oauth == nil || NSApp.isActive { st.refreshPeople() }
-                if Connectivity.shared.isOffline || states.contains(where: { $0.error != nil })
+                for st in states
+                where (st.account.oauth == nil || NSApp.isActive) && !Quota.shared.holds(st.id) { st.refreshPeople() }
+                if Connectivity.shared.isOffline || !Quota.shared.pauses.isEmpty
+                    || states.contains(where: { $0.error != nil })
                     || unreachable.values.contains(where: { !$0.isRejectedSignIn })
                 {
                     await reconnect(automatic: true)
@@ -2293,6 +2331,12 @@ extension Error {
 
     /// Jira refused the token (a 401): only a new one helps, not a retry.
     var isRejectedSignIn: Bool { (self as? JiraError)?.status == 401 }
+
+    /// Jira refused it for the app's used-up quota (see `Quota`).
+    var isQuota: Bool { (self as? JiraError)?.quota == true }
+
+    /// A read that failed for this raises no alert: the sidebar or a banner says it, or the app itself gave it up.
+    var isQuiet: Bool { isOffline || isQuota || isCancelled }
 
     /// A transport failure, as opposed to something Jira answered.
     var isOffline: Bool {

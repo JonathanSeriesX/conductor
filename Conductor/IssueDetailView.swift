@@ -495,7 +495,7 @@ final class IssueDetailStore {
                 return
             }
             // Nobody is looking at a closed window's page, and its alert would bring the window back.
-            if !paused, !error.isOffline, !error.isCancelled { self.error = error.localizedDescription }
+            if !paused, !error.isQuiet { self.error = error.localizedDescription }
             return
         }
         guard current() else { return }
@@ -557,7 +557,7 @@ final class IssueDetailStore {
                 await load(state, key: key, check: check)
             } else if fromDrafts, let jira = error as? JiraError, [401, 403].contains(jira.status) {
                 draftUnavailable = true
-            } else if refreshing == target, !error.isCancelled, !error.isOffline {
+            } else if refreshing == target, !error.isQuiet {
                 self.error = error.localizedDescription
             }
             return

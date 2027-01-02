@@ -1293,7 +1293,7 @@ final class IssueListStore {
     }
 
     private func fail(_ error: Error, cacheable: Bool) {
-        guard !error.isOffline, !error.isCancelled else { return }
+        guard !error.isQuiet else { return }
         // A 400 on a typed search is the query itself; an alert would steal the keystrokes that fix it.
         if !cacheable, (error as? JiraError)?.status == 400 {
             queryError = error.localizedDescription
@@ -1431,6 +1431,17 @@ struct IssueListView: View {
         Group {
             if let folder { folder } else { issueRows(cleared: cleared, canSave: canSave) }
         }
+        // An inset, as on the issue page and the board: in a stack, the split view took the strip's height at no
+        // width for the column's least height and grew past the window.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            QuotaBanners { id in
+                guard let folder else { return filters.includes(id) }
+                return folder.kind == .outbox && Outbox.shared.items.contains { $0.accountID == id }
+            }
+        }
+        // The split view asks the column for its least size at almost no width, where the strip's text wraps into a
+        // tower: without this the column, and the window's content with it, grew past the window.
+        .frame(minHeight: 0, maxHeight: .infinity)
         .navigationTitle(title)  // the Window menu; the toolbar draws its own, with the sort
         .toolbar(removing: .title)
         .toolbarColorScheme(windowToolbarScheme, for: .windowToolbar)
@@ -2613,6 +2624,8 @@ private struct ListOverlay: View {
             ContentUnavailableView {
                 if rejected != nil {
                     Label("Sign-in was rejected", systemImage: "person.crop.circle.badge.exclamationmark")
+                } else if errors[0].isQuota {
+                    Label("Updates are paused", systemImage: "hourglass")
                 } else {
                     Label("Couldn't connect", systemImage: "wifi.exclamationmark")
                 }
@@ -2655,15 +2668,16 @@ private struct ListOverlay: View {
                 guard let key = filters.project, filters.text.isEmpty, let st = filters.account.flatMap(session.state)
                 else { return }
                 do { _ = try await st.client.createIssueTypes(project: key) } catch {
-                    if error is JiraError { await st.refreshCatalog() }
+                    if error is JiraError, !error.isQuota { await st.refreshCatalog() }
                 }
             }
         }
     }
 
-    /// Why the account's check failed, live or unreachable; nil while it passes.
+    /// Why the account's check failed, live or unreachable, or that it is out of quota; nil while it passes.
     private func failure(_ account: Account) -> (any Error)? {
         session.state(account.id)?.error ?? session.unreachable[account.id]
+            ?? Quota.shared.pauses[account.id].map { _ in JiraError(status: 429, data: Data(), quota: true) }
     }
 }
 

@@ -481,6 +481,7 @@ private struct IssueWindowRoot: View {
 
     var body: some View {
         IssueWindow(target: Binding(get: { page.target }, set: move), store: page.store)
+            .safeAreaInset(edge: .bottom, spacing: 0) { QuotaBanners { $0 == page.target.accountID } }
             .interfaceZoom()
             .background(MenuActions(page: page)).environment(session)
             .modifier(KeptPageAppearance(store: page.store))
