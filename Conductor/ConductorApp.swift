@@ -287,7 +287,7 @@ struct RootView: View {
     @State private var main = MainWindow()
     @FocusState private var sidebarFocused: Bool
     @State private var listStore = openingStore()
-    /// The list's selected rows. One row is previewed; several leave the preview column empty, as Mail does.
+    /// The list's selected rows. One opens its issue, several share a ticket preview.
     @State private var selection = openingSelection()
     @State private var folder: LocalFolder?
     @State private var outbox = OutboxSelection()
@@ -417,10 +417,13 @@ struct RootView: View {
                             compactSearchWidth = $0
                         }
                     } else {
-                        ContentUnavailableView(
-                            selection.isEmpty ? "No Issue Selected" : "\(selection.count) Issues Selected",
-                            systemImage: "doc.text"
-                        )
+                        Group {
+                            if selection.isEmpty {
+                                ContentUnavailableView("No Issue Selected", systemImage: "doc.text")
+                            } else {
+                                SelectedIssuesView(selection: $selection, store: listStore)
+                            }
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(Backdrop())
                         .interfaceZoom(factor)
                         // Said, not left to the page's going: after a launch that brought the selection back, the

@@ -1159,10 +1159,29 @@ final class IssueListStore {
         })?.state.id
     }
 
+    /// Keep the order of the user’s picks across a sort or refresh. A range arrives as a set, so append
+    /// its new tickets in outline order. The preview can ask before or after keep runs in the same pass.
+    @ObservationIgnored private var ticketOrder: [IssueTarget] = []
+
+    func orderedSelection(_ selection: Set<IssueTarget>) -> [IssueTarget] {
+        guard selection.count > 1 else { return Array(selection) }
+        var added = selection
+        var result = ticketOrder.filter { added.remove($0) != nil }
+        if added.count > 1 {
+            for item in displayRows(toggled: toggled) where added.remove(item.row.target) != nil {
+                result.append(item.row.target)
+            }
+        }
+        // A restored selection can arrive a pass before its rows.
+        result.append(contentsOf: added.sorted { ($0.key, $0.accountID) < ($1.key, $1.accountID) })
+        return result
+    }
+
     /// The list's selection changed: a greyed row it left goes, the rows under it gliding up, as in Mail. A turn
     /// later, as the selection then stands, and both changes in the animation: called from the list's onChange, the
     /// removal landed in the selection's own pass, whose transaction has none, and the rows jumped up in one frame.
     func keep(_ selection: Set<IssueTarget>) {
+        ticketOrder = orderedSelection(selection)
         kept = selection
         guard !stale.isEmpty else { return }  // or each arrow press went through every row
         DispatchQueue.main.async { [self] in
@@ -2421,8 +2440,6 @@ private struct IssueRows: View {
         // As the list the rows are of, until another list's rows land.
         let of = store.shown
         let _ = LaunchProbe.once("list.rows", when: !shown.isEmpty)
-        // Only a multi-selection has links to copy: a pass over every row for each arrow press was for nothing.
-        let picked = selection.count > 1 ? shown.map(\.row).filter { selection.contains($0.target) } : []
         // Observe loading only where it changes the footer. A refresh behind a full list
         // does not need to update the table when it starts and again when it ends.
         let spinner =
@@ -2502,9 +2519,6 @@ private struct IssueRows: View {
                 // Ten rows before the end, so the rows fetched since are in before the reader gets there.
                 nearEnd: { if store.hasMore { Task { store.loadMore() } } }
             )
-        )
-        .focusedSceneValue(
-            \.selectedLinks, picked.count > 1 ? picked.map { $0.state.client.browseURL($0.issue.key) } : nil
         )
     }
 }
