@@ -356,27 +356,29 @@ struct JiraClient: Sendable {
                 await Connectivity.shared.report(error, host: host, sent: sent)
                 throw error
             }
-            await Connectivity.shared.received(host: host)
             let http = resp as? HTTPURLResponse
             let status = http?.statusCode ?? 0
+            // Jira names the user whose token it took, a Server also an anonymous one. Cloud answers some to whoever asks.
+            let user = ["X-AUSERNAME", "X-AACCOUNTID"].lazy.compactMap { http?.value(forHTTPHeaderField: $0) }.first
+            // A captive portal's or a proxy's own page, in Jira's place or where it redirected to: Jira is out of reach,
+            // and nothing is said of the token (CON-552). Cloud's own refusal may come as HTML too.
+            let html = http?.mimeType == "text/html"
+            if user == nil,
+                (200..<300).contains(status) && html
+                    || status == 401 && (server && html || http?.url?.host() != req.url?.host())
+            {
+                let error = URLError(.cannotConnectToHost)
+                await Connectivity.shared.report(error, host: host, sent: sent)
+                throw error
+            }
+            await Connectivity.shared.received(host: host)
             // Server answers a token it no longer takes as an anonymous visitor: projects and lists came back empty,
             // and replaced the cached ones, where Cloud says 401.
-            if server, http?.value(forHTTPHeaderField: "X-AUSERNAME") == "anonymous" {
-                throw JiraError(status: 401, data: Data(), server: true)
-            }
-            // A captive portal or a proxy's own sign-in, in Jira's place or where it redirected to, says nothing of the
-            // token (CON-552). Cloud's own refusal may come as HTML too.
-            if status == 401, http?.url?.host() != req.url?.host() || server && http?.mimeType == "text/html" {
-                throw URLError(.badServerResponse)
-            }
+            if server, user == "anonymous" { throw JiraError(status: 401, data: Data(), server: true) }
             if (200..<300).contains(status) {
                 // GraphQL has limits of its own: its answer says nothing of Jira's quota.
                 if path != "graphql" { await Quota.shared.answered(account.id, sent: sent) }
-                // Jira names the user whose token it took. Some requests it answers whoever asks.
-                let users = ["X-AUSERNAME", "X-AACCOUNTID"]
-                if account.oauth != nil || users.contains(where: { http?.value(forHTTPHeaderField: $0) != nil }) {
-                    await Connectivity.shared.accepted(account, sent: sent)
-                }
+                if user != nil || account.oauth != nil { await Connectivity.shared.accepted(account, sent: sent) }
                 return data
             }
             // Never retry earlier than Jira asks. Return a long cooldown to the caller instead of waiting here.

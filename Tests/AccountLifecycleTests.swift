@@ -24,6 +24,12 @@ private final class AccountLifecycleStub: StubProtocol {
         }
     }
 
+    /// What answers in Jira's place: a page of its own, there or where it redirected to.
+    struct Portal {
+        let status: Int
+        let url: URL?
+    }
+
     private struct Fixture {
         var requests: [Route: Int] = [:]
         var holds: Set<Route> = []
@@ -32,6 +38,7 @@ private final class AccountLifecycleStub: StubProtocol {
         var down: Set<String> = []
         var lost: [Route: Double] = [:]
         var refused: Set<Route> = []
+        var portals: [String: Portal] = [:]
     }
     private static let fixture = Mutex(Fixture())
 
@@ -50,7 +57,8 @@ private final class AccountLifecycleStub: StubProtocol {
     }
 
     static func release(_ route: Route, displayName: String? = nil) {
-        take(route)?.answer(route, displayName: displayName)
+        guard let waiting = take(route) else { return }
+        if !waiting.answerAsPortal() { waiting.answer(route, displayName: displayName) }
     }
 
     static func scheme(_ route: Route) -> String? {
@@ -78,16 +86,13 @@ private final class AccountLifecycleStub: StubProtocol {
         fixture.withLock { if refused { $0.refused.insert(route) } else { $0.refused.remove(route) } }
     }
 
-    /// Something else than the stub's Jira answers, from where it redirected to if that is given.
-    static func answer(
-        _ route: Route, _ body: String, status: Int, from url: URL? = nil, headers: [String: String] = [:]
-    ) {
-        guard let waiting = take(route), let client = waiting.client else { return }
-        let response = HTTPURLResponse(
-            url: url ?? waiting.request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
-        client.urlProtocol(waiting, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(waiting, didLoad: Data(body.utf8))
-        client.urlProtocolDidFinishLoading(waiting)
+    /// Something else than the stub's Jira answers.
+    static func answer(_ route: Route, _ body: String, status: Int, headers: [String: String] = [:]) {
+        take(route)?.answer(body, status: status, headers: headers)
+    }
+
+    static func setPortal(_ account: Account, _ portal: Portal?) {
+        fixture.withLock { $0.portals[account.site.host()!] = portal }
     }
 
     private static func take(_ route: Route) -> AccountLifecycleStub? {
@@ -122,7 +127,7 @@ private final class AccountLifecycleStub: StubProtocol {
             $0.waiting[route] = Unchecked(value: self)
             return true
         }
-        guard !held else { return }
+        guard !held, !answerAsPortal() else { return }
         let (refused, far) = Self.fixture.withLock { f in
             (
                 [route.endpoint, "*"].contains { e in
@@ -142,6 +147,17 @@ private final class AccountLifecycleStub: StubProtocol {
     override func stopLoading() {
         let route = Route(request)
         Self.fixture.withLock { if $0.waiting[route]?.value === self { $0.waiting[route] = nil } }
+    }
+
+    private func answerAsPortal() -> Bool {
+        guard let portal = Self.fixture.withLock({ $0.portals[request.url!.host()!] }) else { return false }
+        let response = HTTPURLResponse(
+            url: portal.url ?? request.url!, statusCode: portal.status, httpVersion: nil,
+            headerFields: ["Content-Type": "text/html; charset=utf-8"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("<html>Sign in to this Wi-Fi</html>".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+        return true
     }
 
     private func answer(_ route: Route, displayName: String? = nil) {
@@ -1015,23 +1031,44 @@ private final class AccountLifecycleStub: StubProtocol {
         XCTAssertEqual(session.reloadTick, 0)
     }
 
-    /// CON-552: what a captive portal or a proxy answers in Jira's place is no word on the token.
-    func testAPortalInFrontOfJiraRejectsNoToken() async throws {
-        let html = ["Content-Type": "text/html; charset=utf-8"]
-        for (status, url) in [
-            (200, nil), (401, nil), (200, "http://portal.invalid/login"), (401, "http://portal.invalid/login"),
-        ] {
+    /// CON-552: what a captive portal or a proxy answers in Jira's place is no word on the token. It is an outage, and
+    /// no alert: the list, there before the account's check at most launches, left one on screen.
+    func testAPortalInFrontOfJiraIsAnOutage() async throws {
+        for host in Connectivity.shared.offlineHosts { Connectivity.shared.reportSuccess(host: host) }
+        let login = URL(string: "http://portal.invalid/login")!
+        for (status, url) in [(200, nil), (401, nil), (200, login), (401, login)] {
+            let what = "\(status) \(url?.absoluteString ?? "in place")"
             let caught = account("valid")
-            let session = await launched([caught], held: caught) {
-                AccountLifecycleStub.answer(
-                    $0, "<html>Sign in to this Wi-Fi</html>", status: status, from: url.flatMap(URL.init),
-                    headers: html)
-            }
-            let what = "\(status) \(url ?? "in place")"
-            XCTAssertEqual(session.state(caught.id)?.mark?.isRejectedSignIn, false, what)
+            let check = AccountLifecycleStub.Route(caught, "myself")
+            DiskCache.save(["name": "tester", "displayName": "Cached"], account: caught, name: "me")
+            AccountLifecycleStub.setPortal(caught, .init(status: status, url: url))
+            AccountLifecycleStub.hold(check)
+            let session = Session(accounts: [caught])
+            let state = try XCTUnwrap(session.state(caught.id))
+            let restore = Task { await session.restore() }
+            await waitFor { AccountLifecycleStub.isWaiting(check) }
+            let list = IssueListStore()
+            await list.load(ListFilters(account: caught.id, project: "QA"), accounts: [state])
+            XCTAssertNil(list.error, what)
+            XCTAssertTrue(Connectivity.shared.offlineHosts.contains(state.host), what)
+            do {
+                try await state.client.assign("QA-1", to: "tester")
+                XCTFail("\(what): a write nobody took passed")
+            } catch { XCTAssertTrue(error.isOffline, what) }
+
+            AccountLifecycleStub.release(check)
+            await restore.value
+            XCTAssertEqual(state.mark?.isRejectedSignIn, false, what)
             await session.reconnect(automatic: true)
-            XCTAssertNil(session.state(caught.id)?.mark, what)
+            XCTAssertEqual(AccountLifecycleStub.count(check), 2, what)
+            XCTAssertNotNil(state.mark, what)
+
+            AccountLifecycleStub.setPortal(caught, nil)
+            await session.reconnect(automatic: true)
+            XCTAssertNil(state.mark, what)
+            XCTAssertFalse(Connectivity.shared.offlineHosts.contains(state.host), what)
             XCTAssertEqual(session.reloadTick, 1, what)
+            XCTAssertNil(list.error, what)
         }
     }
 
