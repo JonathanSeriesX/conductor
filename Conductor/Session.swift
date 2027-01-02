@@ -307,6 +307,12 @@ final class AccountState: Identifiable {
         keyRevision += 1
     }
 
+    /// What a page not yet fetched opens with: a list's row, else a board's card. Cards are not peeks: a list takes a
+    /// peek of the same revision as already in Spotlight.
+    func row(_ key: String) -> Issue? {
+        peek[key] ?? boardSnapshots.values.lazy.flatMap(\.issues).first { $0.key == key }
+    }
+
     func rememberRow(_ issue: Issue) {
         guard peek.updateValue(issue, forKey: issue.key) == nil else { return }
         keyRevision += 1

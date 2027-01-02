@@ -70,12 +70,9 @@ final class BoardStore {
         DiskCache.saveAsync(snap, account: state.account, name: "board-\(projectKey)")
     }
 
-    /// Warms a starred project's board after launch, and the full text of its cards assigned to me.
+    /// Warms a starred project's board after launch: its columns and cards. A card's details are fetched as it opens.
     static func prefetch(_ project: String, state: AccountState) async {
-        let store = BoardStore()
-        await store.load(state, project: project)
-        let mine = store.issues.filter { $0.fields.assignee?.accountId == state.me?.accountId }
-        IssueListStore.prefetchDetails(mine.map { ListRow(issue: $0, state: state) })
+        await BoardStore().load(state, project: project)
     }
 
     /// A column with no status is Jira's own backlog placeholder on a Kanban board (Server lists it first): it can
@@ -259,7 +256,7 @@ final class BoardStore {
     }
 
     /// Pages through the whole board, showing cards as each page lands.
-    func loadIssues(_ client: JiraClient, prefetch: Bool = true, returning: Bool = false) async {
+    func loadIssues(_ client: JiraClient, returning: Bool = false) async {
         guard let board, state?.accepts(client) != false else { return }
         if boardFailed { return await loadBoard(client) }
         generation += 1
@@ -357,9 +354,6 @@ final class BoardStore {
             if let before, before != issues { Speech.refreshed(issues.count) }
             (cardsBoard, cardsSprint, cardsFiltered) = (id, sprintID, filter != nil)
             saveSnapshot()
-            if prefetch, let state {
-                IssueListStore.prefetchDetails(all.map { ListRow(issue: $0, state: state) }, limit: 200)
-            }
         }
     }
 
@@ -369,7 +363,7 @@ final class BoardStore {
         if board == nil || config == nil {
             await load(state, project: projectKey)
         } else {
-            await loadIssues(state.client, prefetch: false, returning: returning && !manual)
+            await loadIssues(state.client, returning: returning && !manual)
         }
     }
 

@@ -368,8 +368,8 @@ final class IssueListStore {
 
     /// Fetches full details for the top rows in one request per account and saves each as `issue-KEY`,
     /// so opening one shows description and comments from disk. Rows unchanged since the last prefetch are skipped.
-    static func prefetchDetails(_ rows: [ListRow], limit: Int = 50) {
-        let stale = rows.prefix(limit).filter { $0.state.prefetched[$0.issue.key] != $0.issue.fields.updated }
+    static func prefetchDetails(_ rows: [ListRow]) {
+        let stale = rows.prefix(50).filter { $0.state.prefetched[$0.issue.key] != $0.issue.fields.updated }
         for group in Dictionary(grouping: stale, by: \.state.id).values {
             guard let st = group.first?.state else { continue }
             Task { @MainActor in await st.fetchDetails(group.map(\.issue.key)) }

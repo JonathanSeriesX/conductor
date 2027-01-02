@@ -13,12 +13,14 @@ import XCTest
 /// active; every board has a quick filter that only R-2 passes.
 final class BoardStub: StubProtocol {
     /// What a board asked for its sprints answers instead: an HTTP status, or 0 for no network. Board -1 is the
-    /// project's list of boards.
+    /// project's list of boards, and -2 the issue pages.
     static let refused = Mutex<[Int: Int]>([:])
     /// Each rank asked for: its method, path and body.
     static let ranks = Mutex<[String]>([])
     /// Each page of cards asked for: its path, and its query but for the fields.
     static let pages = Mutex<[String]>([])
+    /// Each request for issues' full details: the issue's key, or a search's JQL.
+    static let details = Mutex<[String]>([])
 
     override class func canInit(with request: URLRequest) -> Bool {
         ["race.atlassian.net", "race.invalid"].contains(request.url?.host())
@@ -28,9 +30,21 @@ final class BoardStub: StubProtocol {
         let url = request.url!
         let parts = url.pathComponents
         let id = parts.firstIndex(of: "board").flatMap { parts.dropFirst($0 + 1).first }.flatMap { Int($0) } ?? 0
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if items.contains(where: { $0.name == "fields" && $0.value!.split(separator: ",").contains("description") }) {
+            Self.details.withLock { $0.append(items.first { $0.name == "jql" }?.value ?? parts.last!) }
+        }
         var status = 200
         let body: String
         switch parts.last {
+        case "R-1", "R-2", "R-3":
+            guard Self.refused.withLock({ $0[-2] }) == nil else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            body = issueJSON(
+                parts.last!, id: "\(parts.last!.suffix(1))", summary: "whole",
+                more: #","updated":"2026-12-01T10:00:00.000+0000","comment":{"comments":[],"total":0}"#)
         case "rank":
             let sent = try! JSONDecoder().decode([String: JSONValue].self, from: self.sent)
             Self.ranks.withLock { $0.append("\(request.httpMethod!) \(url.path()) \(sent.sorted { $0.key < $1.key })") }
@@ -76,7 +90,7 @@ final class BoardStub: StubProtocol {
             let two = value("jql")?.contains("R-2") == true
             let new = value("jql")?.hasPrefix("key = R-4") == true  // created since the board was loaded
             let cards = (new ? 4..<5 : start + 1..<end + 1).filter { !two || $0 == 2 }.map {
-                #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task","subtask":\#(id == 3 && $0 == 2)},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : id == 3 && $0 == 2 ? 9 : $0):"}}"#
+                #"{"id":"\#($0)","key":"R-\#($0)","fields":{"summary":"s","updated":"2026-12-01T10:00:00.000+0000","status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"1","name":"Task","subtask":\#(id == 3 && $0 == 2)},"customfield_7":"0|i\#(id == 2 ? 9 - $0 : id == 3 && $0 == 2 ? 9 : $0):"}}"#
             }
             body = #"{"issues":[\#(cards.joined(separator: ","))],\#(paging)}"#
         default:
@@ -653,6 +667,7 @@ final class MetaRaceTests: XCTestCase {
     override func setUp() async throws {
         URLProtocol.registerClass(BoardStub.self)
         BoardStub.pages.withLock { $0 = [] }
+        BoardStub.details.withLock { $0 = [] }
         BoardStub.refused.withLock { $0 = [:] }
         state = AccountState(
             account: Account(site: URL(string: "https://race.atlassian.net")!, email: "board-load", token: "t"))
@@ -668,6 +683,36 @@ final class MetaRaceTests: XCTestCase {
         store.restore(state, project: "R")
         XCTAssertEqual(store.activeFilters, [])
         return store
+    }
+
+    /// A board asks for no card's details, in its window or behind a launch. A card opened asks for its own, once, and
+    /// keeps them; offline, one never opened shows what the board knows of it.
+    func testACardsDetailsAreFetchedAsItOpens() async throws {
+        let store = BoardStore()
+        await store.load(state, project: "R")
+        await store.loadIssues(state.client)
+        await BoardStore.prefetch("R", state: state)
+        XCTAssertEqual(store.issues.map(\.key), ["R-1", "R-2", "R-3"])
+
+        let page = IssueDetailStore()
+        await page.load(state, key: "R-2")
+        XCTAssertEqual(page.issue?.fields.summary, "whole")
+        XCTAssertEqual(BoardStub.details.withLock { $0 }, ["R-2"])
+
+        // After a relaunch without a network.
+        IssueDetailStore.forget(account: state.id)
+        await DiskCache.drained()
+        BoardStub.refused.withLock { $0 = [-2: 0] }
+        let later = AccountState(account: state.account)
+        XCTAssertEqual(reopened(later).issues.count, 3)
+        for (key, summary, whole) in [("R-2", "whole", true), ("R-3", "s", false)] {
+            let page = IssueDetailStore()
+            await page.load(later, key: key)
+            XCTAssertEqual(page.issue?.key, key)
+            XCTAssertEqual(page.issue?.fields.summary, summary)
+            XCTAssertEqual(page.isPartial, !whole)
+            XCTAssertNil(page.error)
+        }
     }
 
     /// A board closed with a quick filter on comes back whole, from memory and from disk, with the cards changed under

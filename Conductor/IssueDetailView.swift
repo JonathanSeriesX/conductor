@@ -380,7 +380,7 @@ final class IssueDetailStore {
                 next = await Self.first(of: complete, within: .seconds(3)) ?? n
                 guard current() else { return }
             }
-            let shown = next ?? state.peek[key]
+            let shown = next ?? state.row(key)
             // Assignees of subtasks, children and links from memory and disk, before any request.
             let seeds = await Self.known(Self.relatedKeys(of: shown, children: kids ?? []), state: state)
             guard current() else { return }
@@ -2472,7 +2472,7 @@ private struct IssuePage: View, @MainActor Equatable {
                 // from the first frame instead of growing a parent half a second later.
                 part { page in
                     WindowTitle(
-                        issue: page.store.hasIssue ? page.shown[\.heading] : page.jira?.peek[page.key]?.heading,
+                        issue: page.store.hasIssue ? page.shown[\.heading] : page.jira?.row(page.key)?.heading,
                         key: page.key, back: page.back, forward: page.forward, open: page.open)
                 }
                 .id(ObjectIdentifier(store))  // a window opening has its title at once, no step from the last one's
