@@ -513,6 +513,7 @@ struct RootView: View {
         // so Writing Tools goes off for the whole window (it reaches sheets through the environment).
         .writingToolsBehavior(.disabled)
         .background(MainWindow.Reader(main: main))
+        .modifier(FirstSignInWelcome(main: main))
         // Every URL lands in this window rather than opening another main window per link.
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .onAppear {

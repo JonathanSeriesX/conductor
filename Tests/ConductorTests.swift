@@ -6,6 +6,25 @@ import XCTest
 @testable import Conductor
 
 final class TestHostTests: XCTestCase {
+    /// Loose icon PNGs were present in the app but a lookup by asset name drew a blank welcome.
+    @MainActor func testWelcomeTicketsRenderAndLoseTheirStubs() throws {
+        @MainActor func coverage(_ elapsed: Double) throws -> Int {
+            let renderer = ImageRenderer(content: WelcomeTickets(elapsed: elapsed).frame(width: 388, height: 190))
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            var count = 0
+            for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
+                for x in stride(from: 0, to: image.pixelsWide, by: 6) {
+                    if (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 { count += 1 }
+                }
+            }
+            return count
+        }
+        let before = try coverage(0)
+        let after = try coverage(WelcomeTickets.duration)
+        XCTAssertGreaterThan(after, 200)
+        XCTAssertLessThan(after, before)
+    }
+
     @MainActor func testFilterIconsRenderInTheAppBundle() {
         XCTAssertEqual(Set(FilterIcon.choices).count, FilterIcon.choices.count)
         for name in FilterIcon.choices {

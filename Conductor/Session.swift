@@ -1178,6 +1178,13 @@ final class Session {
     /// A locked Keychain hasn't answered yet. An offline account still belongs in the sidebar.
     var needsSignIn: Bool { !isRestoring && stored.isEmpty }
 
+    /// A successful first sign-in opens the main window. Only one window or tab gets the welcome.
+    @ObservationIgnored private var welcomePending = false
+    func takeWelcome() -> Bool {
+        defer { welcomePending = false }
+        return welcomePending
+    }
+
     /// Forgets whose details are on disk in the same step as their deletion is queued: a download that lands before it
     /// loses its files and its mark, one that lands after keeps both.
     func clearCache(_ folders: [URL] = DiskCache.folders, for id: UUID? = nil) async {
@@ -1374,6 +1381,8 @@ final class Session {
 
     /// Makes a state per account from what is on disk and queues each for its network check.
     private func adopt(_ accounts: [Account]) {
+        // An existing installation can launch offline and sign out before any account comes online.
+        if !accounts.isEmpty, !defaults.bool(forKey: "hasSignedIn") { defaults.set(true, forKey: "hasSignedIn") }
         // A locked Keychain can return no accounts until the first unlock. Wait for the real list.
         if !Keychain.isUnavailable
             && (defaults !== UserDefaults.standard
@@ -1592,6 +1601,10 @@ final class Session {
             next.append(account)
         }
         guard Keychain.save(next) else { throw OAuth.Failure.save }
+        if stored.isEmpty, !defaults.bool(forKey: "hasSignedIn") {
+            defaults.set(true, forKey: "hasSignedIn")
+            welcomePending = true
+        }
         stored = next
         observeGrant(account)
         let st = state(account.id) ?? AccountState(account: account, defaults: defaults)
@@ -1655,7 +1668,10 @@ final class Session {
         Self.wholes.withLock { $0[account.id] = nil }
         states.removeAll { $0.id == account.id }
         unreachable[account.id] = nil
-        if stored.isEmpty { isRestoring = false }
+        if stored.isEmpty {
+            welcomePending = false
+            isRestoring = false
+        }
         if windowOpened?.target.accountID == current.id { windowOpened = nil }
         if launchPreview?.accountID == current.id { launchPreview = nil }
         if navigationRequest?.includes(current.id) == true { navigationRequest = nil }

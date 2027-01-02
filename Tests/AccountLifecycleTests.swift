@@ -150,6 +150,43 @@ private final class AccountLifecycleStub: StubProtocol {
         return account
     }
 
+    func testOnlyTheFirstSuccessfulSignInWelcomesOneWindow() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = Session(accounts: [], defaults: defaults)
+        do {
+            try await session.add(account("invalid"))
+            XCTFail("Jira rejected the first sign-in")
+        } catch { XCTAssertTrue(error.isRejectedSignIn) }
+        XCTAssertFalse(session.takeWelcome())
+        let first = try await session.add(account("valid"))
+        XCTAssertTrue(session.takeWelcome())
+        XCTAssertFalse(session.takeWelcome(), "A second window must not present another welcome")
+        let second = try await session.add(account("other"))
+        XCTAssertFalse(session.takeWelcome())
+        session.remove(first.account)
+        session.remove(second.account)
+
+        let relaunch = Session(accounts: [], defaults: defaults)
+        let again = try await relaunch.add(first.account)
+        defer { relaunch.remove(again.account) }
+        XCTAssertFalse(relaunch.takeWelcome())
+    }
+
+    func testExistingAccountBeforeItsFirstRefreshSkipsWelcomeEvenAfterSignOut() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let saved = account("existing")
+        let session = Session(accounts: [saved], defaults: defaults)
+        XCTAssertFalse(session.takeWelcome())
+        session.remove(saved)
+        let again = try await session.add(saved)
+        defer { session.remove(again.account) }
+        XCTAssertFalse(session.takeWelcome())
+    }
+
     func testUnlockRestoresCacheWithoutAWindowOrWaitingForJira() async {
         let saved = account("updated")
         DiskCache.save(["name": "tester", "displayName": "Cached"], account: saved, name: "me")

@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C0DE04110000000000000001 /* Back.png in Resources */ = {isa = PBXBuildFile; fileRef = C0DE04110000000000000011 /* Back.png */; };
+		C0DE04110000000000000002 /* Middle.png in Resources */ = {isa = PBXBuildFile; fileRef = C0DE04110000000000000012 /* Middle.png */; };
+		C0DE04110000000000000003 /* Front.png in Resources */ = {isa = PBXBuildFile; fileRef = C0DE04110000000000000013 /* Front.png */; };
 		B7237B90842DE234CE45FF0B /* SFGiant in Frameworks */ = {isa = PBXBuildFile; productRef = B7237B90842DE234CE45FF0A /* SFGiant */; };
 /* End PBXBuildFile section */
 
@@ -21,6 +24,9 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		C0DE04110000000000000011 /* Back.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Back.png; sourceTree = "<group>"; };
+		C0DE04110000000000000012 /* Middle.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Middle.png; sourceTree = "<group>"; };
+		C0DE04110000000000000013 /* Front.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Front.png; sourceTree = "<group>"; };
 		33E8C10033A716B98F10ECB9 /* Conductor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Conductor.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5FD513BEA49886EA8EE39E9B /* ConductorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ConductorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -63,10 +69,22 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		C0DE04110000000000000010 /* Welcome artwork */ = {
+			isa = PBXGroup;
+			children = (
+				C0DE04110000000000000011 /* Back.png */,
+				C0DE04110000000000000012 /* Middle.png */,
+				C0DE04110000000000000013 /* Front.png */,
+			);
+			name = "Welcome artwork";
+			path = Conductor/AppIcon.icon/Assets;
+			sourceTree = "<group>";
+		};
 		5ECD817E09D3A8CBBF8971EC = {
 			isa = PBXGroup;
 			children = (
 				699CCDFE93348CB6C52C00FD /* Conductor */,
+				C0DE04110000000000000010 /* Welcome artwork */,
 				BB2BC24CCA3DCD5BA73C10B3 /* Tests */,
 				90DB0DC41DFD7CB77107A730 /* Products */,
 			);
@@ -191,6 +209,9 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C0DE04110000000000000001 /* Back.png in Resources */,
+				C0DE04110000000000000002 /* Middle.png in Resources */,
+				C0DE04110000000000000003 /* Front.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
