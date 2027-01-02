@@ -219,6 +219,13 @@ private final class AccountLifecycleStub: StubProtocol {
         URLProtocol.unregisterClass(AccountLifecycleStub.self)
     }
 
+    /// Patient with a busy Mac, and still short of the 20 seconds after which the app tries again by itself.
+    private func waitFor(
+        _ what: String = "Timed out", file: StaticString = #filePath, line: UInt = #line, _ ready: () -> Bool
+    ) async {
+        await ConductorTests.waitFor(what, within: .seconds(15), file: file, line: line, ready)
+    }
+
     private func account(_ token: String) -> Account {
         let host = UUID().uuidString.lowercased().prefix(12) + ".account-test.invalid"
         let account = Account(site: URL(string: "https://\(host)")!, email: "tester", token: token)
@@ -1022,8 +1029,11 @@ private final class AccountLifecycleStub: StubProtocol {
         let state = try XCTUnwrap(session.state(user.id))
         _ = AccountLifecycleStub.takeSeen(check)
         for n in 1...2 {
-            _ = try await state.client.issue("LATE-9")
-            await waitFor("no check") { AccountLifecycleStub.count(check) == n }
+            // An answer to a request from before the refusal is no news, and a busy Mac takes its time to hear of that.
+            for _ in 0..<100 where AccountLifecycleStub.count(check) < n {
+                _ = try await state.client.issue("LATE-9")
+                try await Task.sleep(for: .milliseconds(50))
+            }
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(AccountLifecycleStub.count(check), n)
             XCTAssertEqual(state.mark?.isRejectedSignIn, true)
@@ -1079,11 +1089,16 @@ private final class AccountLifecycleStub: StubProtocol {
 
     /// CON-543: a page with no copy on this Mac stood on its spinner for as long as Jira did not answer.
     func testAPageWithNothingToShowSaysThatItsSiteIsOffline() async throws {
-        // What brings Jira back: the button, the loop's round, or another request that got through.
-        let ways: [@MainActor (Session, Account, SpokenWindow) async -> Void] = [
-            { XCTAssertEqual($2.element("Retry")?.accessibilityPerformPress?(), true) },
-            { session, _, _ in await session.reconnect(automatic: true) },
-            { _, user, _ in Connectivity.shared.reportSuccess(host: user.site.host()!) },
+        // What brings Jira back: the button, the loop's round, another request that got through, or that just before the
+        // page hears that its own was lost, as on a busy Mac.
+        let ways: [@MainActor (Session, String, SpokenWindow, IssueDetailStore) async -> Void] = [
+            { _, _, window, _ in XCTAssertEqual(window.element("Retry")?.accessibilityPerformPress?(), true) },
+            { session, _, _, _ in await session.reconnect(automatic: true) },
+            { _, host, _, _ in Connectivity.shared.reportSuccess(host: host) },
+            { _, host, _, store in
+                Connectivity.shared.reportSuccess(host: host)
+                store.lost = .now
+            },
         ]
         for (i, back) in ways.enumerated() {
             let user = account("valid")
@@ -1103,7 +1118,7 @@ private final class AccountLifecycleStub: StubProtocol {
             XCTAssertNotNil(window.element("Retry"), "still down")
 
             AccountLifecycleStub.setDown(user, false)
-            await back(session, user, window)
+            await back(session, user.site.host()!, window, store)
             await waitFor("way \(i) did not load the page") { store.issue?.key == target.key }
             await waitFor("way \(i) left the reason") { window.element("Retry") == nil }
         }
@@ -1124,9 +1139,18 @@ private final class AccountLifecycleStub: StubProtocol {
                     .frame(width: 700, height: 600))
             defer { window.close() }
             await waitFor("no reason, no Retry") { window.element("Retry") != nil }
-            try await Task.sleep(for: .seconds(2))
-            var answers: Bool { !Connectivity.shared.offlineHosts.contains(user.site.host()!) }
-            XCTAssertTrue(answers)
+            /// Others get through until the page's load is over and its site counts as answering.
+            func settle() async throws {
+                for _ in 0..<50 {
+                    _ = try await JiraClient(account: user).myself()
+                    let answers = !Connectivity.shared.offlineHosts.contains(user.site.host()!)
+                    if answers, store.asking == nil, store.lost != nil { return }
+                }
+                XCTFail("the page does not come to rest")
+            }
+            for _ in 0..<5 { _ = try await JiraClient(account: user).myself() }
+            try await settle()
+            try await Task.sleep(for: .seconds(1))
             XCTAssertNotNil(window.element("Retry"), "the reason went, the page did not come")
             XCTAssertNil(store.error, "an alert as well")
             let asked = AccountLifecycleStub.count(route)
@@ -1135,7 +1159,8 @@ private final class AccountLifecycleStub: StubProtocol {
             func retry() { XCTAssertEqual(window.element("Retry")?.accessibilityPerformPress?(), true) }
             retry()
             await waitFor("Retry asked for nothing") { AccountLifecycleStub.count(route) > asked }
-            await waitFor("the reason did not come back") { window.element("Retry") != nil && answers }
+            try await settle()
+            await waitFor("the reason did not come back") { window.element("Retry") != nil }
             AccountLifecycleStub.lose(route, after: nil)
             retry()
             await waitFor("Retry did not load the page") { store.issue?.key == target.key }

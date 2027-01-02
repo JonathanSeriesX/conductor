@@ -83,11 +83,12 @@ func requireQA(_ keys: [String]) throws {
     return boxes.contains { $0.handler(event) == nil }
 }
 
-/// Goes on as soon as `ready`, and fails on the caller's line if that takes more than five seconds.
+/// Goes on as soon as `ready`, and fails on the caller's line if that takes longer than `limit`.
 @MainActor func waitFor(
-    _ what: String = "Timed out", file: StaticString = #filePath, line: UInt = #line, _ ready: () -> Bool
+    _ what: String = "Timed out", within limit: Duration = .seconds(5), file: StaticString = #filePath,
+    line: UInt = #line, _ ready: () -> Bool
 ) async {
-    let deadline = ContinuousClock.now + .seconds(5)
+    let deadline = ContinuousClock.now + limit
     // Never asked again once it is true: it may press a key.
     while !ready() {
         guard ContinuousClock.now < deadline else { return XCTFail(what, file: file, line: line) }

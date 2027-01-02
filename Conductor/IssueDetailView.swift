@@ -3462,12 +3462,18 @@ private struct PageLoader: View {
             .onReceive(Connectivity.shared.reconnected) { host in
                 if host == jira?.host, isEmpty { due = max(.now, reloaded.map { $0 + .seconds(20) } ?? .now) }
             }
-            // No round follows a request lost while the site answers others.
-            .onChange(of: store.lost) { due = store.lost.map { $0 + .seconds(20) } }
+            // No round follows a request lost while the site answers others. A busy Mac hears of one from before the site
+            // was back only after that: it must not put off the load due at once.
+            .onChange(of: store.lost) {
+                guard let next = store.lost.map({ $0 + .seconds(20) }) else { return }
+                due = min(due ?? next, next)
+            }
             .task(id: due) {
                 guard let due else { return }
                 try? await Task.sleep(until: due, clock: .continuous)
-                guard !Task.isCancelled, isEmpty, let jira, jira.account.oauth == nil || NSApp.isActive,
+                guard !Task.isCancelled else { return }
+                self.due = nil
+                guard isEmpty, let jira, jira.account.oauth == nil || NSApp.isActive,
                     !Connectivity.shared.offlineHosts.contains(jira.host)
                 else { return }
                 reloaded = .now
