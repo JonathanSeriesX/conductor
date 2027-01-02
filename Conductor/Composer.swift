@@ -422,10 +422,10 @@ struct Composer: View {
     private var tools: some View {
         HStack(spacing: 2) {
             // Shortcuts only while this editor has focus: an issue page can hold several composers.
-            tool("bold", "Bold (⌘B)", key: "b") { wrap("**", "**") }
-            tool("italic", "Italic (⌘I)", key: "i") { wrap("*", "*") }
-            tool("chevron.left.forwardslash.chevron.right", "Code") { wrap("`", "`") }
-            tool("link", "Link (⌘K)", key: "k") { wrap("[", "](https://)") }
+            tool("bold", "Bold (⌘B)", key: "b") { format("strong") }
+            tool("italic", "Italic (⌘I)", key: "i") { format("em") }
+            tool("chevron.left.forwardslash.chevron.right", "Code") { format("code") }
+            tool("link", "Link (⌘K)", key: "k") { format("link") }
             tool("list.bullet", "Bulleted list") { prefixLine("- ") }
             tool("text.quote", "Quote") { prefixLine("> ") }
             tool("at", "Mention someone") { wrap("@", "") }
@@ -497,6 +497,12 @@ struct Composer: View {
         tv.insertText(new, replacementRange: old)
         tv.setSelectedRange(NSRange(selection, in: whole))
         handOver(typed)
+    }
+
+    /// Puts the selected words in `mark`'s signs, or takes them out of these.
+    private func format(_ mark: String) {
+        guard let edit = ADFNode.formatting(current, range, mark) else { return }
+        replace(edit.range, with: edit.new, selecting: edit.selected)
     }
 
     /// Wraps the selection in `left`/`right`, or inserts both with the caret between them.

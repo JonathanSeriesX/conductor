@@ -94,6 +94,26 @@ final class PerfTests: XCTestCase {
         XCTAssertEqual(saved, try user(all))
     }
 
+    /// A text opens for editing and is saved in time that grows with its length, whether in many lines or in one: each
+    /// mark once cost eight searches of the rest of its line (CON-482).
+    func testMarkdownConvertsInTimeThatGrowsWithItsLength() {
+        let lines =
+            "## Notes\n\n**Note:** run `make` at 0 */4 * * *, see [docs](https://x.y/a_(b)) and snake_case.\n\n- a *b*\n  - c\n\n| a | b |\n| --- | --- |\n| **c** | `d` |\n\n"
+        for text in [lines, "word **bold** and *it* a*b `c` [l](https://x.y) 2 * 3, "] {
+            func time(_ copies: Int) -> Duration {
+                let markdown = String(repeating: text, count: copies)
+                return (0..<3).map { _ in
+                    ContinuousClock().measure {
+                        var mentions: [String: String] = [:]
+                        _ = ADFNode.document(markdown: markdown).markdown(mentions: &mentions)
+                    }
+                }.min()!
+            }
+            let (short, long) = (time(100), time(1000))
+            XCTAssertLessThan(long, short * 30, "ten times the text took \(long / short) times as long")
+        }
+    }
+
     /// The names of the files already on disk do not change.
     func testHashIsTheSameHex() {
         for s in ["", "a", "list-assignee = currentUser()", "https://x.atlassian.net/avatar/1?size=48"] {

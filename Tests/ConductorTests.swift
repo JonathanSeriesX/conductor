@@ -1075,6 +1075,385 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(doc.markdown(mentions: &m), md)
     }
 
+    /// `doc` as an edit saves it with nothing changed.
+    private func edited(_ doc: ADFNode) -> ADFNode {
+        var m: [String: String] = [:]
+        return .document(markdown: doc.markdown(mentions: &m), mentions: m)
+    }
+
+    private func text(_ s: String, _ marks: String..., href: String? = nil) -> ADFNode {
+        let link = href.map { [ADFMark(type: "link", attrs: ["href": .string($0)])] } ?? []
+        let all = link + marks.map { ADFMark(type: $0, attrs: nil) }
+        return ADFNode(type: "text", text: s, marks: all.isEmpty ? nil : all)
+    }
+
+    private func doc(_ blocks: ADFNode...) -> ADFNode { ADFNode(type: "doc", version: 1, content: blocks) }
+    private func paragraph(_ inline: ADFNode...) -> ADFNode { ADFNode(type: "paragraph", content: inline) }
+
+    /// Asterisks went missing from a cron line or a product, read as marks around spaces (CON-482).
+    func testAMarkNeverOpensOrClosesBesideASpace() {
+        for s in [
+            "0 */4 * * *", "*/5 * * * * and */10 * * * *", "2 * 3 * 4", "2 ** 3 ** 4", "a ~~ b ~~ c",
+            "fill _ in _ here",
+            "*.swift and *.md", "**/*.swift and **/*.md", "SELECT * FROM a; SELECT count(*) FROM b", "*** NOTE ***",
+        ] {
+            XCTAssertEqual(ADFNode.document(markdown: s), doc(paragraph(text(s))), s)
+            XCTAssertEqual(edited(doc(paragraph(text(s)))), doc(paragraph(text(s))), s)
+        }
+        for (md, inline) in [
+            ("*a*", [text("a", "em")]), ("_a_", [text("a", "em")]), ("**a b**", [text("a b", "strong")]),
+            ("~~a~~", [text("a", "strike")]), ("a*b*c", [text("a*b*c")]), ("a**b**c", [text("a**b**c")]),
+            ("**W**eb", [text("W", "strong"), text("eb")]),
+            ("这是**重点**内容", [text("这是"), text("重点", "strong"), text("内容")]),
+            (
+                "**a *b* `c` d**",
+                [
+                    text("a ", "strong"), text("b", "em", "strong"), text(" ", "strong"), text("c", "code"),
+                    text(" d", "strong"),
+                ]
+            ),
+            ("**Note:**text", [text("Note:", "strong"), text("text")]), ("*2 * 3*", [text("2 * 3", "em")]),
+            ("**a** ** **b**", [text("a", "strong"), text(" ** "), text("b", "strong")]),
+        ] { XCTAssertEqual(ADFNode.document(markdown: md).content?.first?.content, inline, md) }
+        // Bold up to and over a space, as Jira's editor leaves it: the space goes outside and the text stays bold.
+        XCTAssertEqual(
+            edited(doc(paragraph(text("Note: ", "strong"), text("text")))),
+            doc(paragraph(text("Note:", "strong"), text(" text"))))
+        for s in ["Name *", "* required", "0 */4 * * *"] {
+            for mark in ["strong", "em", "strike"] {
+                XCTAssertEqual(edited(doc(paragraph(text(s, mark)))), doc(paragraph(text(s, mark))), "\(mark) \(s)")
+            }
+        }
+    }
+
+    /// Formulas, schedules, file patterns, paths, expressions and names come through as typed, without a mark, and the
+    /// editor shows them without a backslash (CON-482).
+    func testLiteralTextStaysAsTyped() {
+        for s in [
+            // Formulas
+            "5*3=15", "2 * 3 * 4", "2*3*4", "a*b*c", "a*x + b*y = c*z", "2**3**2", "x**2 + y**2 = z**2",
+            "(a+b)*c*(d-e)",
+            "2*(3+4)*5", "$5 * 2", "x < y > z", "-3*-2*-1", "f(x)*g(x)*h(x)", "3 * (4 + 5) * 6", "10^3*2^3*5",
+            "~5 ~ ~6",
+            // Schedules
+            "0 */4 * * *", "*/5 * * * *", "0 0 1,15 * *", "*/5 * * * * and */10 * * * *", "* * * * *", "0 0 * * 1-5",
+            "*-*-* 02:00:00", "*-*-01 and *-*-15",
+            // File patterns and paths
+            "*.log", "*.swift and *.md", "**/*.swift", "**/*.swift and **/*.md", "**/build/**", "src/**/test/**/*.ts",
+            "{*.js,*.ts}", "(*.swift|*.md)", "{**/*.js,**/*.ts}", "*.*", "*-prod,*-dev", "prod-*,dev-*", "test*,prod*",
+            "~/.config", "~/.ssh and ~/.zshrc", "C:\\*.txt", "C:\\*.txt and D:\\*.txt", "C:\\temp\\*\\*.log",
+            "**\\*.cs;**\\*.vb", "\\\\server\\share", "/api/*/users/*", "foo*bar*", "rm -rf ./*",
+            // Expressions and code
+            "^\\s*(\\w+)\\s*=\\s*(.*)$", ".*foo.*", "a.*b.*c", "[a-z]*[0-9]*", "\\d+\\.\\d*", "\\[.*\\]", "(?:a|b)*?",
+            "[^\\]]+",
+            "SELECT * FROM a; SELECT count(*) FROM b", "SELECT a.*, b.* FROM a, b", "f(*args, **kwargs)",
+            "count(*) + sum(*)",
+            "int *p, *q;", "char **argv", "/* comment */", "/*comment*/", "/** doc */", "a && b || !c", "x[i](y",
+            "arr[0][1]",
+            "#include <stdio.h>", "<b>bold</b>", "`unclosed", "a ` b",
+            // Names
+            "a_b_c", "snake_case_name", "__init__.py", "__init__ and __main__", "_private", "MAX_*_SIZE",
+            "fill _ in _ here",
+            // Versions and prose
+            ">=1.2 <2.0 || ^3.0", "~> 1.2", "~1.2.3", "1.x || >=2.5.0", "*** NOTE ***", "** note **", "Total: 1. one",
+            "see 1. and 2.", "#hashtag", "-flag", "--verbose -x", "+1", "*required", "a ~~ b ~~ c",
+            "😀 *️⃣ 😀", "5 > 3", "A|B", "user@example.com", "\\", "a\\", "...", "–", "-", "#", "1.",
+        ] {
+            XCTAssertEqual(ADFNode.document(markdown: s), doc(paragraph(text(s))), s)
+            XCTAssertEqual(edited(places(s)), places(s), s)
+        }
+        // These start a list, a quote or a rule when typed. From Jira they are text, and stay text.
+        for s in [
+            "- a", "* required fields*", "+ a", "1. a", "2026. A year", "3) a", "# a", "###### a", "> a", "---", "***",
+            "```", "```swift",
+            "- [ ] a", "[ ] a", "[x] a", "| a | b |", "\\# a", "\\\\- a", "1\\. a", "\\*a\\*", "*a*", "**a**",
+            "***a***", "_a_", "~~a~~", "`a`", "``a``",
+            "`a` b `c`", "[a](b)", "[a](<b c>)", "**a** and *b* and `c`", "*a _b* c_", "*a*b*", "a<br>b", "\\<br>",
+            "a\\\\",
+        ] { XCTAssertEqual(edited(places(s)), places(s), s) }
+    }
+
+    /// `s` as Jira stores it in every place a text can stand, alone and beside marks.
+    private func places(_ s: String) -> ADFNode {
+        let plain = paragraph(text(s))
+        let br = ADFNode(type: "hardBreak")
+        func list(_ type: String, _ content: ADFNode...) -> ADFNode {
+            ADFNode(type: type, content: [ADFNode(type: "listItem", content: content)])
+        }
+        return doc(
+            plain, ADFNode(type: "heading", attrs: ["level": .number(2)], content: [text(s)]),
+            list("bulletList", plain, plain),
+            list("orderedList", plain), ADFNode(type: "blockquote", content: [plain, plain]),
+            paragraph(text("a"), br, text(s), br, text(s)),
+            paragraph(text(s, "strong"), text(" and "), text(s, "em"), text(" and "), text(s, "strike")),
+            paragraph(text("x"), text(s, "em"), text("y"), text(s, "em", "strong"), text("z")),
+            paragraph(text(s + " "), text("b", "strong"), text(" " + s)), paragraph(text(s), text("b", "em"), text(s)),
+            paragraph(text(s, "code"), text(" "), text(s, href: "https://x.y/z")),
+            ADFNode(
+                type: "table", attrs: ["isNumberColumnEnabled": .bool(false), "layout": .string("default")],
+                content: ["tableHeader", "tableCell"].map { type in
+                    ADFNode(
+                        type: "tableRow",
+                        content: [
+                            [plain], [paragraph(text(s), br, text(s))], [paragraph(text(s, "code"))], [plain, plain],
+                        ].map {
+                            ADFNode(type: type, content: $0)
+                        })
+                }))
+    }
+
+    /// A list item kept its first line only: the next ones left the list and split it (CON-482).
+    func testListItemsKeepAllTheirText() {
+        func item(_ content: ADFNode...) -> ADFNode { ADFNode(type: "listItem", content: content) }
+        func list(_ type: String = "bulletList", _ items: ADFNode...) -> ADFNode { ADFNode(type: type, content: items) }
+        let br = ADFNode(type: "hardBreak")
+        let (a, b, c) = (paragraph(text("a")), paragraph(text("b")), paragraph(text("c")))
+        for type in ["bulletList", "orderedList"] {
+            for d in [
+                doc(list(type, item(paragraph(text("a"), br, text("b"))), item(c))),
+                doc(list(type, item(a, b), item(c))),
+                doc(list(type, item(a, b, list("bulletList", item(paragraph(text("x"), br, text("y"))))), item(c))),
+                doc(list(type, item(a, list("bulletList", item(b)), list("orderedList", item(b))), item(c))),
+                doc(list(type, item(a, list("bulletList", item(b)), list("bulletList", item(b))), item(c)), b),
+            ] { XCTAssertEqual(edited(d), d) }
+            // A break left at the end of an item, and leading spaces after a list, change neither.
+            XCTAssertEqual(
+                edited(doc(list(type, item(paragraph(text("a"), br)), item(c)))), doc(list(type, item(a), item(c))))
+            XCTAssertEqual(edited(doc(list(type, item(a)), paragraph(text("  b")))), doc(list(type, item(a)), b))
+        }
+        let tasks = edited(
+            doc(
+                ADFNode(
+                    type: "taskList",
+                    content: ["a", "c"].map { s in
+                        ADFNode(
+                            type: "taskItem", attrs: ["state": .string("TODO")],
+                            content: s == "a" ? [text("a"), br, br, text("b")] : [text(s)])
+                    })))
+        XCTAssertEqual(tasks.content?.count, 1)
+        XCTAssertEqual(
+            tasks.content?.first?.content?.map(\.content), [[text("a"), br, br, text("b")], [text("c")]])
+        // Typed: text without an indent still ends the list, and so do the blocks Jira allows in no item. Code stays in.
+        for (md, types) in [
+            ("- a\nb\n- c", ["bulletList", "paragraph", "bulletList"]), ("- a\n\n b", ["bulletList", "paragraph"]),
+            ("- a\n  > b", ["bulletList", "blockquote"]), ("- a\n  # b", ["bulletList", "heading"]),
+            ("- a\n\n- c", ["bulletList", "bulletList"]), ("- a\n  ```\n  b\n  ```", ["bulletList"]),
+            ("- a\n  | b |\n  | --- |", ["bulletList", "table"]),
+        ] { XCTAssertEqual(ADFNode.document(markdown: md).content?.map(\.type), types, md) }
+    }
+
+    /// Code in an item, text after its list, mixed kinds three levels deep, tasks under tasks, quotes and cells of
+    /// several blocks: each was flattened, split or moved by an edit (CON-482).
+    func testNestedBlocksSurviveAnEdit() {
+        func node(_ type: String, _ content: ADFNode...) -> ADFNode { ADFNode(type: type, content: content) }
+        func code(_ s: String, _ language: String? = nil) -> ADFNode {
+            ADFNode(
+                type: "codeBlock", attrs: language.map { ["language": .string($0)] },
+                content: s.isEmpty ? [] : [text(s)])
+        }
+        func item(_ content: ADFNode...) -> ADFNode { ADFNode(type: "listItem", content: content) }
+        let br = ADFNode(type: "hardBreak")
+        let (a, b, c) = (paragraph(text("a")), paragraph(text("b")), paragraph(text("c")))
+        let deep = node(
+            "bulletList",
+            item(
+                a, node("orderedList", item(b, node("bulletList", item(c), item(c)), b), item(b)),
+                node("bulletList", item(c))),
+            item(a))
+        let broken = paragraph(text("a"), br, br, text("b"), br, text("- c"))
+        for d in [
+            doc(deep), doc(deep, deep), doc(node("blockquote", a, b, deep, code("x\n\n  y"))),
+            doc(
+                node(
+                    "bulletList", item(a, code("  x\n\n\ty", "swift"), b), item(code("z")),
+                    item(a, code("x"), code("y")))),
+            doc(node("orderedList", item(a, node("bulletList", item(b)), c, code("x"), c), item(a))),
+            doc(node("bulletList", item(broken), item(broken, broken), item(paragraph()), item(a))),
+            doc(broken, broken),
+            doc(code("```\nx\n```"), code("a ```` b"), code(""), a),
+            doc(
+                ADFNode(type: "heading", attrs: ["level": .number(1)], content: [text("a")]), node("blockquote", a),
+                node("blockquote", b), code("x"), ADFNode(type: "rule"), a, node("bulletList", item(a)),
+                node("orderedList", item(b)), ADFNode(type: "heading", attrs: ["level": .number(3)], content: [])),
+        ] { XCTAssertEqual(edited(d), d) }
+        let cells = [[a, b], [deep], [broken, node("bulletList", item(a))], [code("a|b\n<br>")], [paragraph()]]
+        let table = doc(
+            ADFNode(
+                type: "table", attrs: ["isNumberColumnEnabled": .bool(false), "layout": .string("default")],
+                content: ["tableHeader", "tableCell"].map { type in
+                    ADFNode(type: "tableRow", content: cells.map { ADFNode(type: type, content: $0) })
+                }))
+        XCTAssertEqual(edited(table), table)
+        // A task under a task is its list's own list, as Jira stores it.
+        let tasks = ADFNode.document(markdown: "- [ ] a\n  - [x] b\n    - [ ] c\n- [ ] d\n  - e")
+        XCTAssertEqual(tasks.content?.map(\.type), ["taskList", "bulletList"])
+        XCTAssertEqual(tasks.content?[0].content?.map(\.type), ["taskItem", "taskList", "taskItem"])
+        XCTAssertEqual(tasks.content?[0].content?[1].content?.map(\.type), ["taskItem", "taskList"])
+        var m: [String: String] = [:]
+        XCTAssertEqual(tasks.markdown(mentions: &m), "- [ ] a\n  - [x] b\n    - [ ] c\n- [ ] d\n\n- e")
+        // Typed without blank lines, each block is its own.
+        for (md, types) in [
+            (
+                "# a\nb\n# c\n> d\n```\ne\n```\nf",
+                ["heading", "paragraph", "heading", "blockquote", "codeBlock", "paragraph"]
+            ),
+            ("> a\nb\n- c\n---\nd", ["blockquote", "paragraph", "bulletList", "rule", "paragraph"]),
+            ("```a``` b", ["paragraph"]), ("  - a\n- b\n\t- c", ["bulletList"]),
+        ] { XCTAssertEqual(ADFNode.document(markdown: md).content?.map(\.type), types, md) }
+    }
+
+    /// Labels with brackets, addresses with brackets and spaces, pipes in a cell's code (CON-482).
+    func testLinksAndCellsKeepTheirSigns() {
+        for label in ["a]b", "a[b", "[a]", "a[0]", "]a[", "\\[a\\]", "a\\", "**", "`", "*a*", "https://a.b/c"] {
+            for href in [
+                "https://x.y/z", "https://x.y/a b", "https://x.y/(", "https://x.y/)(", "<x>", "C:\\a\\", "#a", "a*b*c",
+            ] {
+                for d in [
+                    doc(paragraph(text(label, href: href))),
+                    doc(paragraph(text("[a] "), text(label, "strong", href: href), text("(b)"))),
+                    doc(
+                        paragraph(
+                            text(label, href: href), text("x", "code", href: href), text(label, href: "https://a.b"))),
+                ] { XCTAssertEqual(edited(d), d, "\(label) \(href)") }
+            }
+        }
+        for (md, cells) in [
+            ("| `a\\|b` | c |", ["a|b", "c"]), ("| `a|b` | c |", ["a|b", "c"]), ("| ` | ` |", ["`", "`"]),
+            ("| a<br>b | \\<br> |", ["a\nb", "<br>"]),
+        ] {
+            let table = ADFNode.document(markdown: "| 1 | 2 |\n| --- | --- |\n" + md)
+            XCTAssertEqual(table.content?.first?.content?.last?.content?.map(\.plainText), cells, md)
+        }
+        for code in ["a|b", "a`b", "`a`", " a ", "  ", "a``b`", "\\", "**a**"] {
+            let d = doc(paragraph(text("x "), text(code, "code"), text(" y")))
+            XCTAssertEqual(edited(d), d, code)
+        }
+    }
+
+    /// Each command on a selection («…»), and what it leaves selected (CON-482).
+    func testFormattingCommandsWrapTheWordsAlone() {
+        func press(_ mark: String, _ typed: String) -> String? {
+            let parts = typed.split(separator: /[«»]/, omittingEmptySubsequences: false).map(String.init)
+            let text = parts.joined()
+            let from = text.index(text.startIndex, offsetBy: parts[0].count)
+            let to = text.index(from, offsetBy: parts.count == 3 ? parts[1].count : 0)
+            guard let edit = ADFNode.formatting(text, from..<to, mark) else { return nil }
+            var new = Array(edit.new)
+            new.insert("»", at: edit.selected.upperBound)
+            new.insert("«", at: edit.selected.lowerBound)
+            return text.replacingCharacters(in: edit.range, with: String(new))
+        }
+        for (mark, typed, left) in [
+            ("strong", "a «word » b", "a **«word»**  b"), ("em", " « two words\n»next", "  *«two words»*\nnext"),
+            ("strike", "«a»", "~~«a»~~"), ("code", "«a b» c", "`«a b»` c"), ("code", "«a`b»", "``«a`b»``"),
+            ("link", "see « this »", "see  [«this»](https://) "),
+            // Again takes it back, with the signs in the selection or around it.
+            ("strong", "a **«word»** b", "a «word» b"), ("strong", "a «**word**» b", "a «word» b"),
+            ("em", "***«a»***", "**«a»**"), ("strong", "***«a»***", "*«a»*"), ("em", "**«a»**", "***«a»***"),
+            ("em", "_«a»_", "«a»"), ("code", "`«a»`", "«a»"), ("link", "[«a»](https://x.y)", "«a»"),
+            ("strong", "**one «two» three**", "**one** «two» **three**"), ("strong", "**«one» two**", "«one» **two**"),
+            // Part of the text has it already: then all of it does.
+            ("strong", "«a **b** c»", "**«a b c»**"), ("strong", "a **b «c** d»", "a **«b c d»**"),
+            ("strong", "«a *b» c* d", "**«a *b c*»** d"), ("strong", "«a `b» c` d", "**«a `b c`»** d"),
+            // Lines, items, quotes and cells each get their own.
+            ("strong", "«a\n\nb »c", "**«a**\n\n**b»** c"), ("strong", "**«a**\n\n**b»** c", "«a\n\nb» c"),
+            ("em", "«- a\n  1. b\n- [ ] c»", "- *«a*\n  1. *b*\n- [ ] *c»*"),
+            ("strong", "«# a\n> - b»", "# **«a**\n> - **b»**"),
+            (
+                "strong", "«| a | b\\|c |\n| --- | --- |\n| d |  |»",
+                "| **«a** | **b\\|c** |\n| --- | --- |\n| **d»** |  |"
+            ),
+            ("strong", "«a\n```\nb\n```\nc»", "**«a**\n```\nb\n```\n**c»**"),
+            ("strong", "**«a**\nb»", "**«a**\n**b»**"),
+            // Inside a word a sign alone is text.
+            ("em", "a«b»c", "a\u{2060}*«b»*\u{2060}c"), ("strong", "«W»eb", "**«W»**eb"),
+            // Nothing selected.
+            ("strong", "a «»", "a **«»**"), ("strong", "a **«»**", "a «»"), ("em", "**«»**", "***«»***"),
+            ("em", "*«»*", "«»"),
+            ("strong", "**a«»** b", "**a**«» b"), ("link", "«»", "[«»](https://)"), ("code", "- «»", "- `«»`"),
+        ] { XCTAssertEqual(press(mark, typed), left, "\(mark) \(typed)") }
+        for (mark, typed) in [
+            ("strong", "a« »b"), ("em", "«\n\n»"), ("strong", "```\n«a»\n```"), ("strong", "```\n«»\n```"),
+            ("strong", "«---»"),
+            ("strong", "`«a»`"), ("strong", "**a «»b**"),
+        ] { XCTAssertNil(press(mark, typed), "\(mark) \(typed)") }
+    }
+
+    /// Bold italics came back as bold "*x" and an asterisk, a bold link as its Markdown (CON-482).
+    func testStackedMarksSurviveAnEdit() {
+        for href in [nil, "https://x.y/z"] {
+            for marks in [
+                ["em", "strong"], ["em", "strike"], ["strong", "strike"], ["em", "strong", "strike"], ["strong"],
+                ["em"],
+            ] {
+                var node = text("x", href: href)
+                node.marks = (node.marks ?? []) + marks.map { ADFMark(type: $0, attrs: nil) }
+                var docs = [doc(paragraph(node)), doc(paragraph(text("a "), node, text(" b")))]
+                // Beside text of the same one mark it would be one text.
+                if href != nil || marks.count > 1 {
+                    docs.append(doc(paragraph(text("a", "strong"), node, text("b", "em"))))
+                }
+                for d in docs { XCTAssertEqual(edited(d), d) }
+            }
+        }
+        let code = doc(paragraph(text("x", "code", href: "https://x.y/z")))
+        XCTAssertEqual(edited(code), code)
+        let address = doc(paragraph(text("https://x.y/z", "strong", href: "https://x.y/z")))
+        XCTAssertEqual(edited(address), address)
+        var m: [String: String] = [:]
+        XCTAssertEqual(address.markdown(mentions: &m), "**https://x.y/z**")
+        // Jira refuses bold code: typed, it is code.
+        XCTAssertEqual(ADFNode.document(markdown: "**`x`**"), doc(paragraph(text("x", "code"))))
+    }
+
+    /// The dot that ends a sentence went into the link, and a bracket cut the link short (CON-482).
+    func testAddressesKeepTheirBracketsAndLeaveTheSentencesDot() {
+        func link(_ s: String, _ href: String? = nil) -> ADFNode { text(s, href: href ?? s) }
+        let wiki = "https://en.wikipedia.org/wiki/A_(b)"
+        for (md, inline) in [
+            ("See https://a.b/c.", [text("See "), link("https://a.b/c"), text(".")]),
+            ("https://a.b/c, then", [link("https://a.b/c"), text(", then")]),
+            ("(https://a.b/c).", [text("("), link("https://a.b/c"), text(").")]),
+            ("\"https://a.b/c?d=1\"", [text("\""), link("https://a.b/c?d=1"), text("\"")]),
+            (wiki, [link(wiki)]), ("(\(wiki))", [text("("), link(wiki), text(")")]),
+            ("[w](\(wiki))", [link("w", wiki)]),
+            ("https://a.b/?c[]=1", [link("https://a.b/?c[]=1")]),
+            ("[w](https://a.b/(c)", [link("w", "https://a.b/(c")]),
+            ("https://...", [text("https://...")]),
+        ] { XCTAssertEqual(ADFNode.document(markdown: md).content?.first?.content, inline, md) }
+        for d in [
+            doc(paragraph(link("w", wiki), text(")"))), doc(paragraph(link("w", "https://a.b/)c"))),
+            doc(paragraph(link(wiki), text(" x"))), doc(paragraph(link("https://a.b/c"), text("x"))),
+            doc(paragraph(link("https://a.b/c"), text("x", "strong"))), doc(paragraph(link("ftp://a.b"))),
+        ] { XCTAssertEqual(edited(d), d) }
+        // An address that would lose its end to the sentence goes in brackets.
+        for (s, md) in [
+            ("https://a.b/c", "https://a.b/c"), ("https://a.b/c.", "[https://a.b/c.](https://a.b/c.)"),
+            ("https://a.b/c)", "[https://a.b/c)](<https://a.b/c)>)"),
+        ] {
+            var m: [String: String] = [:]
+            XCTAssertEqual(doc(paragraph(link(s))).markdown(mentions: &m), md)
+            XCTAssertEqual(edited(doc(paragraph(link(s)))), doc(paragraph(link(s))))
+        }
+    }
+
+    /// A pipe in a cell split it in two (CON-482).
+    func testAPipeInATableCellStaysThere() {
+        let md = "| a\\|b | C:\\\\|D |\n| --- | --- |\n| \\| | c\\| |"
+        let table = ADFNode.document(markdown: md)
+        XCTAssertEqual(
+            table.content?.first?.content?.map { $0.content?.map(\.plainText) }, [["a|b", "C:\\|D"], ["|", "c|"]])
+        var m: [String: String] = [:]
+        XCTAssertEqual(table.markdown(mentions: &m), md)
+    }
+
+    /// An empty code block came back holding an empty text, which ADF has no such thing as (CON-482).
+    func testAnEmptyCodeBlockHoldsNoText() {
+        let empty = doc(ADFNode(type: "codeBlock", content: []))
+        XCTAssertEqual(edited(empty), empty)
+        XCTAssertEqual(ADFNode.document(markdown: "```\n\n\n```").plainText, "\n")
+    }
+
     func testJiraErrorsReadAsPlainSentences() {
         let body = Data(
             #"{"errorMessages":[],"errors":{"parentId":"Parent issue cannot be found.","parent":"Parent issue cannot be found.","summary":"Summary can't exceed 255 characters."}}"#
@@ -1828,7 +2207,12 @@ final class ServerTests: XCTestCase {
             let doc = ADFNode.document(markdown: md)
             let back = ADFNode.document(wiki: doc.wiki)
             var m: [String: String] = [:]
-            XCTAssertEqual(back.markdown(mentions: &m), doc.markdown(mentions: &m), "via \(doc.wiki)")
+            // Server has no task list: its items are bullets with a box for text, which goes back as the same markup.
+            if !md.contains("- [") {
+                XCTAssertEqual(back.markdown(mentions: &m), doc.markdown(mentions: &m), "via \(doc.wiki)")
+            }
+            let again = ADFNode.document(wiki: ADFNode.document(markdown: back.markdown(mentions: &m)).wiki)
+            XCTAssertEqual(again.markdown(mentions: &m), back.markdown(mentions: &m), "via \(doc.wiki)")
         }
     }
 
@@ -1842,6 +2226,20 @@ final class ServerTests: XCTestCase {
         XCTAssertFalse(doc.hasLossyNodes)
         XCTAssertEqual(ADFNode.document(markdown: "```\nplain\n```").wiki, "{code}\nplain\n{code}")
         XCTAssertTrue(ADFNode.document(wiki: "Some +underlined+ text").hasLossyNodes)
+    }
+
+    /// What Server is sent for a list: code under an item stays in it, as do its later lines. Text after an item's own
+    /// list ends the list, for Jira would put it in the last item of that one.
+    func testListsWithCodeAndLaterLinesGoToServer() {
+        for (md, wiki) in [
+            ("- a\n  ```\n  x\n  ```\n- b", "* a\n{code}\nx\n{code}\n* b"),
+            ("1. a\n   ```swift\n   x\n   ```\n2. b", "# a\n{code:swift}\nx\n{code}\n# b"),
+            ("- a\n  - n\n    ```\n    x\n    ```\n- b", "* a\n** n\n{code}\nx\n{code}\n* b"),
+            ("- a\n- b\n\n```\nx\n```\n\nafter", "* a\n* b\n\n{code}\nx\n{code}\n\nafter"),
+            ("- a\n  - n\n  more\n- c", "* a\n** n\n\nmore\n\n* c"),
+            ("- a\n  b\n- c", "* a \\\\ b\n* c"), ("- [ ] a\n  b\n- [ ] c", "* \\[ \\] a\nb\n* \\[ \\] c"),
+            ("- [ ] a\n  - [x] b\n- [ ] c", "* \\[ \\] a\n** \\[x\\] b\n* \\[ \\] c"),
+        ] { XCTAssertEqual(ADFNode.document(markdown: md).wiki, wiki, md) }
     }
 
     func testMentionsGoOutAsUsernames() {
