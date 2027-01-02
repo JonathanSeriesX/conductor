@@ -671,6 +671,8 @@ struct JQLAutocomplete: Codable, Sendable {
         let value: String
         let displayName: String
         let auto: String?
+        /// Those the field takes; nil in a list cached before they were kept.
+        var operators: [String]?
     }
     let visibleFieldNames: [Field]
 }

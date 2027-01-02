@@ -2212,6 +2212,91 @@ struct IssueListView: View {
         return (String(m.output), String(query[m.range.upperBound...]))
     }
 
+    /// What the search field offers for a text. Each `head` is the text a picked row keeps before its own word.
+    enum Completion: Equatable {
+        /// Plain text: the issues that match it, then the fields that start with its one word.
+        case issues(fieldPrefix: String, head: String)
+        case fields(prefix: String, head: String)
+        case keywords([String], head: String)
+        /// The site is asked. `tail` follows a picked value.
+        case values(field: String, partial: String, head: String, tail: String)
+        case nothing
+    }
+
+    /// JQL is what `ListFilters` runs as JQL, or a known field with an operator begun after it ("status i"): that one
+    /// runs as JQL once the operator is whole. "login and logout" and "project is late" stay plain text (CON-505).
+    nonisolated static func completion(for query: String, fields: [JQLAutocomplete.Field]) -> Completion {
+        func keywords(_ words: [String], startingWith typed: Substring, head: String) -> Completion? {
+            let hits = words.filter { $0.lowercased().hasPrefix(typed.lowercased()) }
+            return hits.isEmpty ? nil : .keywords(Array(hits.prefix(8)), head: head)
+        }
+        let rawJQL = ListFilters.looksLikeJQL(query)
+        let order = /((?:[^"]|"[^"]*")*?\border\s+by\s+(?:.*,\s*)?)(.*)/.ignoresCase()
+        if rawJQL, let m = query.wholeMatch(of: order) {
+            let head = String(m.1)
+            guard let by = m.2.wholeMatch(of: /((?:"[^"]*"|[^\s"]+)\s+)(\w*)/) else {
+                return .fields(prefix: String(m.2), head: head)
+            }
+            return keywords(["ASC", "DESC"], startingWith: by.2, head: head + by.1) ?? .nothing
+        }
+        let (done, clause) = rawJQL ? lastClause(query) : ("", query)
+        let plain = Completion.issues(fieldPrefix: "", head: "")
+        // NOT and brackets, the field, and what follows it.
+        let parts = /((?:[\s(]|not\b)*)("[^"]*"?|[\w.\[\]]+)(.*)/.ignoresCase()
+        guard let m = clause.wholeMatch(of: parts) else { return rawJQL ? .nothing : plain }
+        let (lead, name, rest) = (done + m.1, String(m.2), m.3)
+        if rest.isEmpty {
+            if rawJQL { return .fields(prefix: name, head: lead) }
+            // One word of two letters or more; "not" in small letters is a plain word too.
+            return name.count >= 2 && lead == lead.uppercased() ? .issues(fieldPrefix: name, head: lead) : plain
+        }
+        let known = fields.first { $0.value.caseInsensitiveCompare(name) == .orderedSame }
+        guard rawJQL || known != nil else { return plain }
+        let other = rawJQL ? Completion.nothing : plain
+        let operation = /\s*(!=|!~|>=|<=|=|~|>|<|(?:not\s+in|is\s+not|in|is)\b)\s*(.*)/.ignoresCase()
+        guard let o = rest.wholeMatch(of: operation) else {
+            guard rest.first?.isWhitespace == true else { return other }
+            let all = ["=", "!=", "~", "!~", ">", ">=", "<", "<=", "in", "not in", "is", "is not"]
+            return keywords(
+                all.filter { known?.operators?.contains($0) ?? true },
+                startingWith: rest.drop(while: \.isWhitespace), head: lead + name + " ") ?? other
+        }
+        let (head, value) = (lead + name + " " + o.1 + " ", o.2)
+        // A whole value and a space: quoted, a list, a function or one word, then the brackets it closes.
+        let whole =
+            /(?:"[^"]*"|\((?:[^"()]|"[^"]*"|\([^()]*\))*\)|[^\s"()]+(?:\([^()]*\))?)\s*\)*\s+(.*)/
+        if rawJQL, let next = value.wholeMatch(of: whole)?.1,
+            let found = keywords(
+                ["AND", "OR", "ORDER BY"], startingWith: next, head: String(query.dropLast(next.count)))
+        {
+            return found
+        }
+        if o.1.lowercased().hasPrefix("is") {
+            return keywords(
+                ["EMPTY", "NULL"] + (o.1.count == 2 ? ["NOT EMPTY"] : []), startingWith: value, head: head) ?? other
+        }
+        // In a list, the value after the last comma.
+        let item = /((?:\((?:(?:[^"()]|"[^"]*"|\([^()]*\))*,)?\s*)?)("[^"]*|[^"()]*)/
+        guard let v = value.wholeMatch(of: item), rawJQL || !v.2.contains(where: \.isWhitespace) else { return other }
+        let list = o.1.lowercased().hasSuffix("in")
+        return .values(
+            field: name.filter { $0 != "\"" }, partial: v.2.filter { $0 != "\"" },
+            head: head + (list && v.1.isEmpty ? "(" : v.1), tail: list ? "" : " ")
+    }
+
+    /// The rows of issues and field names: up to five issues, and eight rows in all.
+    nonisolated static func suggestionRows(
+        _ issues: [Issue], _ fields: [JQLAutocomplete.Field], startingWith prefix: String, head: String
+    ) -> [(display: String, completion: String)] {
+        let word = prefix.lowercased().drop { $0 == "\"" }
+        // A name with a space has quotes ("Story Points"), which need not be typed.
+        let names = ["", "\""].flatMap { quote in
+            fields.filter { !word.isEmpty && $0.value.lowercased().hasPrefix(quote + word) }
+        }
+        let rows = issues.prefix(5).map { (display: "\($0.key)  \($0.fields.summary)", completion: $0.key) }
+        return rows + names.prefix(8 - rows.count).map { ($0.displayName, head + $0.value + " ") }
+    }
+
     private func updateSuggestions() async {
         // Rows only while the field has the keyboard. Fed while it had not, the strip opened under the field all
         // the same: a sidebar click that cleared the search put the recent searches there, and they stayed while
@@ -2230,70 +2315,41 @@ struct IssueListView: View {
             suggestingFor = accounts
         }
         guard !q.isEmpty else { return }
-        // Issues the app has seen whose key or summary matches, newest first: picking one puts its key in the
-        // field, and ↩ opens it. Raw JQL gets the field and value help below instead.
-        if !filters.isRawJQL {
+        let fields = state?.jqlFields ?? []
+        var rows: [(display: String, completion: String)] = []
+        switch Self.completion(for: q, fields: fields) {
+        case .issues(let prefix, let head):
+            // Issues the app has seen whose key or summary matches, newest first: picking one puts its key in the
+            // field, and ↩ opens it.
             let needle = q.trimmingCharacters(in: .whitespaces)
             let peeks = session.states.filter { filters.includes($0.id) }.map(\.peek)
             // The next key cancels this scan as well as the suggestions that asked for it.
             async let scan = Self.newestKnown(matching: needle, in: peeks)
             let hits = await scan
             guard !Task.isCancelled else { return }
-            if !hits.isEmpty {
-                matches = hits.map { (display: "\($0.key)  \($0.fields.summary)", completion: $0.key) }
-                return
-            }
-        }
-        let fields = state?.jqlFields ?? []
-        // A lone word of two letters or more that starts a field name ("sta") completes to it; a longer plain
-        // search ("fix the login") is left alone.
-        let startsField =
-            q.count >= 2 && !q.contains(" ") && fields.contains { $0.value.lowercased().hasPrefix(q.lowercased()) }
-        guard
-            filters.isRawJQL || startsField
-                || fields.contains(where: { q.lowercased().hasPrefix($0.value.lowercased()) })
-        else {
-            // Tuples are not Equatable, so SwiftUI cannot tell [] from []; a write here redraws the list per keystroke.
-            if !matches.isEmpty { matches = [] }
-            return
-        }
-        // "status = In" → values for status; "sta" → field names.
-        let (done, clause) = Self.lastClause(q)
-        if let m = clause.firstMatch(
-            of:
-                /(.*?)([A-Za-z_][\w\[\]. ]*?)\s*(=|!=|~|!~|>=|<=|>|<|\bin\b|\bnot in\b|\bis not\b|\bis\b)\s*("?)([^"]*)$/
-                .ignoresCase())
-        {
-            let field = String(m.2).trimmingCharacters(in: .whitespaces)
-            let partial = String(m.5)
+            rows = Self.suggestionRows(hits, fields, startingWith: prefix, head: head)
+        case .fields(let prefix, let head):
+            rows = Self.suggestionRows([], fields, startingWith: prefix, head: head)
+        case .keywords(let words, let head):
+            rows = words.map { ($0, head + $0 + " ") }
+        case .values(let field, let partial, let head, let tail):
+            // Rows of the text before this value (issues, operators) go now, not when the site answers.
+            if matches.contains(where: { !$0.completion.hasPrefix(head) }) { matches = [] }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let c = state?.client else { return }
             let values = (try? await c.jqlSuggestions(field: field, value: partial)) ?? []
             guard !Task.isCancelled else { return }
-            let prefix = done + String(m.1) + field + " " + String(m.3) + " "
-            matches = values.prefix(8).map {
+            rows = values.prefix(8).map {
                 (
                     $0.displayName.replacingOccurrences(of: "<b>", with: "").replacingOccurrences(of: "</b>", with: ""),
-                    prefix + $0.value + " "
+                    head + $0.value + tail
                 )
             }
-            return
+            rows.removeAll { $0.completion == q }  // picked, or typed whole
+        case .nothing: break
         }
-        guard let last = q.split(separator: " ", omittingEmptySubsequences: false).last else {
-            if !matches.isEmpty { matches = [] }
-            return
-        }
-        let head = q.dropLast(last.count)
-        let word = last.lowercased()
-        guard !word.isEmpty else {
-            if !matches.isEmpty { matches = [] }
-            return
-        }
-        matches =
-            fields
-            .filter { $0.value.lowercased().hasPrefix(word) }
-            .prefix(8)
-            .map { ($0.displayName, head + $0.value + " ") }
+        // Tuples are not Equatable, so SwiftUI cannot tell [] from []; a write here redraws the list per keystroke.
+        if !(rows.isEmpty && matches.isEmpty) { matches = rows }
     }
 }
 

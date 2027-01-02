@@ -220,6 +220,94 @@ extension ListPatchTests {
         XCTAssertEqual(parts("status = brand"), ["", "status = brand"])
     }
 
+    private static let jqlFields: [JQLAutocomplete.Field] = [
+        .init(value: "created", displayName: "created", auto: nil, operators: ["=", "!=", ">", ">=", "<", "<=", "is"]),
+        .init(value: "project", displayName: "project", auto: "true"),
+        .init(value: "\"Start date\"", displayName: "Start date - cf[10015]", auto: nil),
+        .init(value: "status", displayName: "status", auto: "true", operators: ["was", "is", "in", "=", "not in"]),
+        .init(value: "statusCategory", displayName: "statusCategory", auto: "true"),
+        .init(value: "text", displayName: "text", auto: nil, operators: ["~"]),
+    ]
+
+    /// CON-505: a word offers the issues that match it, five at most, and then the fields that start with it. It used
+    /// to offer the fields only when no issue matched.
+    func testAWordOffersFiveIssuesAndThenFields() throws {
+        XCTAssertEqual(
+            IssueListView.completion(for: "sta", fields: Self.jqlFields), .issues(fieldPrefix: "sta", head: ""))
+        let issues = try (1...6).map {
+            try JSONDecoder().decode(Issue.self, from: Data(issueJSON("QA-\($0)", summary: "Start").utf8))
+        }
+        func rows(_ count: Int, _ prefix: String = "sta") -> [String] {
+            IssueListView.suggestionRows(
+                Array(issues.prefix(count)), Self.jqlFields, startingWith: prefix, head: ""
+            ).map(\.completion)
+        }
+        let fields = ["status ", "statusCategory ", "\"Start date\" "]
+        XCTAssertEqual(rows(6), ["QA-1", "QA-2", "QA-3", "QA-4", "QA-5"] + fields)
+        XCTAssertEqual(rows(0), fields)
+        XCTAssertEqual(rows(1, ""), ["QA-1"])
+        let many = (1...20).map { JQLAutocomplete.Field(value: "sta\($0)", displayName: "", auto: nil) }
+        XCTAssertEqual(IssueListView.suggestionRows(issues, many, startingWith: "sta", head: "").count, 8)
+    }
+
+    /// CON-505: a plain search offers no fields past its first word, whichever JQL words or field names are in it.
+    func testAPlainSearchIsNotCompletedAsJQL() {
+        for text in [
+            "fix the login", "login and logout", "sign in", "status update", "project is late", "text in header file",
+            "not sta", "s", "log-in", #"fix "this and sta"#,
+        ] {
+            XCTAssertEqual(
+                IssueListView.completion(for: text, fields: Self.jqlFields), .issues(fieldPrefix: "", head: ""), text)
+        }
+    }
+
+    /// CON-505: JQL is completed by where the caret is in it, and offers no issues.
+    func testJQLIsCompletedByItsContext() {
+        func check(_ text: String, _ expected: IssueListView.Completion, line: UInt = #line) {
+            XCTAssertEqual(
+                IssueListView.completion(for: text, fields: Self.jqlFields), expected, text, line: line)
+        }
+        func value(_ field: String, _ partial: String, _ head: String, tail: String = " ") -> IssueListView.Completion {
+            .values(field: field, partial: partial, head: head, tail: tail)
+        }
+        // A field.
+        check("project = QA AND sta", .fields(prefix: "sta", head: "project = QA AND "))
+        check("project = QA and not (sta", .fields(prefix: "sta", head: "project = QA and not ("))
+        check(#"project = QA AND "Start d"#, .fields(prefix: #""Start d"#, head: "project = QA AND "))
+        check("NOT sta", .issues(fieldPrefix: "sta", head: "NOT "))
+        // An operator: those the field takes, or all.
+        check("status ", .keywords(["=", "in", "not in", "is"], head: "status "))
+        check("project = QA AND status n", .keywords(["not in"], head: "project = QA AND status "))
+        check("project !", .keywords(["!=", "!~"], head: "project "))
+        check("created <", value("created", "", "created < "))
+        // A value.
+        check("status = In", value("status", "In", "status = "))
+        check("status = In P", value("status", "In P", "status = "))
+        check("project = QA AND status = In", value("status", "In", "project = QA AND status = "))
+        check(#""start date" = 1"#, value("start date", "1", #""start date" = "#))
+        check(#"text ~ "salt and sta"#, value("text", "salt and sta", "text ~ "))
+        check("status is ", .keywords(["EMPTY", "NULL", "NOT EMPTY"], head: "status is "))
+        check("status is not e", .keywords(["EMPTY"], head: "status is not "))
+        check(#"status = "In Progress""#, .nothing)
+        // A list.
+        check("status in Do", value("status", "Do", "status in (", tail: ""))
+        check("status in (Do", value("status", "Do", "status in (", tail: ""))
+        check(#"status not in ("To Do", In"#, value("status", "In", #"status not in ("To Do", "#, tail: ""))
+        check(#"status in (Done, "In P"#, value("status", "In P", "status in (Done, ", tail: ""))
+        check(#"status in (f("a"), D"#, value("status", "D", #"status in (f("a"), "#, tail: ""))
+        // What follows a whole clause.
+        check("project = QA ", .keywords(["AND", "OR", "ORDER BY"], head: "project = QA "))
+        check("(project = QA) o", .keywords(["OR", "ORDER BY"], head: "(project = QA) "))
+        check(#"status in (Done, "To Do") a"#, .keywords(["AND"], head: #"status in (Done, "To Do") "#))
+        check("sprint in openSprints() ", .keywords(["AND", "OR", "ORDER BY"], head: "sprint in openSprints() "))
+        check("status is not EMPTY ord", .keywords(["ORDER BY"], head: "status is not EMPTY "))
+        // The order.
+        check("project = QA ORDER BY cre", .fields(prefix: "cre", head: "project = QA ORDER BY "))
+        check("order by created, sta", .fields(prefix: "sta", head: "order by created, "))
+        check("order by created ", .keywords(["ASC", "DESC"], head: "order by created "))
+        check(#"order by "Start date" d"#, .keywords(["DESC"], head: #"order by "Start date" "#))
+    }
+
     /// CON-270: the search prompt ends in "…" instead of being clipped mid-word.
     @MainActor func testSearchPromptTruncatesAtTheTail() {
         final class Field: NSSearchField, NSTextViewDelegate {}
