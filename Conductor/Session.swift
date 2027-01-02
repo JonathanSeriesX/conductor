@@ -91,6 +91,7 @@ extension ListFilters {
         var confirmed: Patch
         var latest: Patch
         var count: Int
+        let order: Int
     }
     private var pending: [String: [AnyHashable: Edit]] = [:]
 
@@ -179,10 +180,11 @@ extension ListFilters {
         _ issue: Issue, _ field: AnyHashable, _ apply: @escaping Patch, baseline: @escaping (Issue) -> Patch
     ) -> (Bool) -> Patch? {
         let key = issue.key
+        sequence += 1
         var edit =
             pending[key]?[field]
             ?? Edit(
-                baseline: baseline, confirmed: baseline(issue), latest: apply, count: 0)
+                baseline: baseline, confirmed: baseline(issue), latest: apply, count: 0, order: sequence)
         edit.latest = apply
         edit.count += 1
         pending[key, default: [:]][field] = edit
@@ -249,7 +251,7 @@ extension ListFilters {
 
     func overlay(_ issue: inout Issue) {
         guard let edits = pending[issue.key] else { return }
-        for edit in edits.values { edit.latest(&issue) }
+        for edit in edits.values.sorted(by: { $0.order < $1.order }) { edit.latest(&issue) }
     }
 }
 

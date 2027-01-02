@@ -351,10 +351,55 @@ extension IssueDetailRaceTests {
         sent[0].receipt = file("2", "a.txt")
         edits[0].apply(&page)
         XCTAssertNil(edits[0].finish(true))
-        XCTAssertEqual(page.fields.attachment?.map(\.id), ["1", sent[1].draft.id, "2"])
+        XCTAssertEqual(page.fields.attachment?.map(\.id), ["1", "2", sent[1].draft.id], "in its tile's place")
         edits[1].finish(false)?(&page)
         XCTAssertEqual(page.fields.attachment?.map(\.id), ["1", "2"])
         XCTAssertFalse(writes.hasEdits(page.key))
+    }
+
+    /// A reload while files go up keeps their tiles in the order they were given (CON-553).
+    @MainActor func testAReloadKeepsTheOrderOfFilesOnTheirWay() throws {
+        let writes = IssueWrites()
+        var fresh = try XCTUnwrap(store().issue)
+        fresh.fields.attachment = []
+        let names = (0..<12).map { "\($0)" }
+        for name in names {
+            let file = Attachment(
+                id: PendingID.new(), filename: name, mimeType: nil, size: 1, content: URL(filePath: name),
+                thumbnail: nil, created: .now, author: nil)
+            let sent = Sent(file, among: []) { $0.filename == name }
+            _ = writes.stage(fresh, \.fields.attachment, file.id) { sent.show(in: &$0) }
+        }
+        writes.overlay(&fresh)
+        XCTAssertEqual(fresh.fields.attachment?.map(\.filename), names)
+    }
+
+    /// Files of a batch settle with its last one or with an edit made meanwhile, which refreshes at once (CON-553).
+    @MainActor func testAnEditWhileFilesGoUpTakesTheFilesSoFarWithIt() async throws {
+        let s = try store()
+        let state = AccountState(account: Account(site: URL(string: "https://writes.invalid")!, email: "e", token: "t"))
+        var (refreshes, settled) = (0, [String]())
+        func send(_ name: String, more: Bool, fails: Bool = false) async {
+            _ = await s.perform(
+                state, key: target.key, ordered: false, more: more, saying: nil,
+                finish: { settled.append(name + ($0 ? "" : " refused")) }, refresh: { refreshes += 1 }
+            ) { _ in if fails { throw URLError(.cancelled) } }.value
+        }
+        await send("a", more: true)
+        await send("b", more: true, fails: true)
+        XCTAssertEqual(settled, ["b refused"])
+        XCTAssertEqual(refreshes, 0)
+        XCTAssertEqual(state.writes.version(target.key), 0, "a load under way is not dropped")
+        await send("edit", more: false)
+        XCTAssertEqual(settled, ["b refused", "edit", "a"])
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertGreaterThan(state.writes.version(target.key), 0)
+        await send("c", more: true)
+        await send("d", more: false, fails: true)
+        XCTAssertEqual(settled.suffix(2), ["d refused", "c"])
+        XCTAssertEqual(refreshes, 2)
+        await send("e", more: false, fails: true)
+        XCTAssertEqual(refreshes, 2, "Jira has nothing new")
     }
 
     /// The box empties as the comment goes, its text on disk meanwhile; refused, it comes back above what was typed.

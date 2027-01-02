@@ -63,6 +63,23 @@ func requireQA(_ keys: [String]) throws {
             characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!)
 }
 
+/// Whether one of `boxes` takes ⌘V with what `put` copies, on a pasteboard of the test's own: the general one is in use.
+@MainActor func paste(
+    in boxes: [WindowEventMonitor.MonitorView], of window: NSWindow, _ put: (NSPasteboard) -> Void
+) -> Bool {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    put(board)
+    let method = class_getClassMethod(NSPasteboard.self, #selector(getter: NSPasteboard.general))!
+    let own: @convention(block) (AnyObject) -> NSPasteboard = { _ in board }
+    let general = method_setImplementation(method, imp_implementationWithBlock(own))
+    defer { method_setImplementation(method, general) }
+    let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+    return boxes.contains { $0.handler(event) == nil }
+}
+
 /// Goes on as soon as `ready`, and fails on the caller's line if that takes more than five seconds.
 @MainActor func waitFor(
     _ what: String = "Timed out", file: StaticString = #filePath, line: UInt = #line, _ ready: () -> Bool

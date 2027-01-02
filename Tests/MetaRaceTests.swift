@@ -1635,19 +1635,9 @@ final class ComposerLongTextTests: XCTestCase {
         }
     }
 
-    /// Whether a box takes ⌘V with a picture, on a pasteboard of the test's own: the general one is in use.
+    /// Whether a box takes ⌘V with a picture.
     @MainActor private func pastePicture(in boxes: [WindowEventMonitor.MonitorView], of window: NSWindow) -> Bool {
-        let board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
-        board.setData(Data("picture".utf8), forType: .png)
-        let method = class_getClassMethod(NSPasteboard.self, #selector(getter: NSPasteboard.general))!
-        let own: @convention(block) (AnyObject) -> NSPasteboard = { _ in board }
-        let general = method_setImplementation(method, imp_implementationWithBlock(own))
-        defer { method_setImplementation(method, general) }
-        let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
-        return boxes.contains { $0.handler(event) == nil }
+        paste(in: boxes, of: window) { $0.setData(Data("picture".utf8), forType: .png) }
     }
 
     @MainActor func testTheOwnersOwnTextWinsOverWhatWasTyped() throws {

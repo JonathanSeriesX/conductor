@@ -244,30 +244,8 @@ final class RefreshRegressionTests: XCTestCase {
         let list = IssueListStore()
         let preview = IssueDetailStore()
         let standalone = IssueDetailStore()
-        let filters = ListFilters(account: account.id, project: "QA", text: "mixed")
-        let window = NSWindow(
-            contentRect: NSRect(x: -30_000, y: -30_000, width: 1100, height: 700), styleMask: .titled,
-            backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = columns(list, preview, of: state, in: session)
         defer { window.close() }
-        struct Columns: View {
-            @FocusState var sidebarFocused: Bool
-            let list: IssueListStore
-            let filters: ListFilters
-            let page: IssueDetailView
-            var body: some View {
-                HStack {
-                    IssueListView(
-                        filters: .constant(filters), selection: .constant([]), titleWidth: .constant(0), store: list,
-                        sidebarFocused: $sidebarFocused)
-                    page.environment(list)
-                }
-            }
-        }
-        let page = IssueDetailView(target: target, writes: state.writes, open: { _ in }, embedded: true, store: preview)
-        let view = Columns(list: list, filters: filters, page: page)
-        window.contentView = NSHostingView(rootView: view.environment(session).environment(\.jira, state))
-        window.orderFrontRegardless()
         await waitFor { !list.isLoading && preview.displayed == target && preview.asking == nil }
         await standalone.load(state, key: target.key)
         XCTAssertEqual(standalone.issue?.fields.summary, "first")
@@ -310,6 +288,131 @@ final class RefreshRegressionTests: XCTestCase {
         XCTAssertNotNil(standalone.error)
         XCTAssertNil(standalone.refreshing)
         XCTAssertEqual(standalone.issue?.fields.summary, "second")
+    }
+
+    /// A list and the preview of QA-1 side by side, as the main window has them.
+    @MainActor private func columns(
+        _ list: IssueListStore, _ preview: IssueDetailStore, of state: AccountState, in session: Session
+    ) -> NSWindow {
+        struct Columns: View {
+            @FocusState var sidebarFocused: Bool
+            let list: IssueListStore
+            let filters: ListFilters
+            let page: IssueDetailView
+            var body: some View {
+                HStack {
+                    IssueListView(
+                        filters: .constant(filters), selection: .constant([]), titleWidth: .constant(0), store: list,
+                        sidebarFocused: $sidebarFocused)
+                    page.environment(list)
+                }
+            }
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: -30_000, y: -30_000, width: 1100, height: 700), styleMask: .titled,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let page = IssueDetailView(
+            target: IssueTarget(accountID: state.id, key: "QA-1"), writes: state.writes, open: { _ in }, embedded: true,
+            store: preview)
+        let filters = ListFilters(account: state.id, project: "QA", text: "mixed")
+        let view = Columns(list: list, filters: filters, page: page)
+        window.contentView = NSHostingView(rootView: view.environment(session).environment(\.jira, state))
+        window.orderFrontRegardless()
+        return window
+    }
+
+    /// Files dropped or pasted together asked Jira for the issue and the list again after each of them (CON-553).
+    @MainActor func testFilesAttachedTogetherRefreshTheIssueAndTheListOnce() async throws {
+        URLProtocol.registerClass(OutsideStub.self)
+        defer { URLProtocol.unregisterClass(OutsideStub.self) }
+        OutsideStub.jira.withLock { $0 = .init() }
+        let account = Account(site: URL(string: "https://outside.atlassian.net")!, email: "files", token: "t")
+        defer { DiskCache.remove(account) }
+        let session = Session(accounts: [])
+        let state = AccountState(account: account)
+        session.attach(state)
+        let (list, preview) = (IssueListStore(), IssueDetailStore())
+        let window = columns(list, preview, of: state, in: session)
+        defer { window.close() }
+        await waitFor { !list.isLoading && preview.displayed?.key == "QA-1" && preview.asking == nil }
+        func boxes(_ v: NSView) -> [WindowEventMonitor.MonitorView] {
+            ((v as? WindowEventMonitor.MonitorView).map { [$0] } ?? []) + v.subviews.flatMap(boxes)
+        }
+        func names() -> [String] { (preview.issue?.fields.attachment ?? []).map(\.filename) }
+        func asked() -> [Int] { OutsideStub.jira.withLock { [$0.loads, $0.lists.count] } }
+        // The list and the page also ask as the app comes to the front, where another test or the Mac may bring it.
+        var (activations, ticks) = (0, 0)
+        let front = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { _ in activations += 1 }
+        defer { front.cancel() }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func attach(_ files: [String]) throws {
+            let urls = files.map { folder.appending(path: $0) }
+            for url in urls { try Data("text".utf8).write(to: url) }
+            OutsideStub.jira.withLock { ($0.loads, $0.lists) = (0, []) }
+            (activations, ticks) = (0, session.listTick)
+            let before = names()
+            XCTAssertTrue(paste(in: boxes(window.contentView!), of: window) { $0.writeObjects(urls as [NSURL]) })
+            XCTAssertEqual(names(), before + files.sorted(), "a tile each, at once, by name as Jira lists them")
+        }
+
+        for (files, refused) in [
+            (["c", "b", "a"], []), (["one"], []), (["d", "e", "f"], ["e"]), (["g", "h"], ["h"]),
+            (["i", "j"], ["i", "j"]),
+        ] as [([String], Set<String>)] {
+            OutsideStub.jira.withLock { $0.refusedFiles = refused }
+            let expected = names() + files.sorted().filter { !refused.contains($0) }
+            try attach(files)
+            await waitFor("\(files) not settled") { !state.writes.hasEdits("QA-1") }
+            let once = refused.count == files.count ? 0 : 1
+            await waitFor("\(files) not refreshed") { asked().allSatisfy { $0 >= once } && !list.isLoading }
+            try await Task.sleep(for: .milliseconds(300))  // time for more
+            XCTAssertEqual(session.listTick - ticks, once, "\(files), refused \(refused)")
+            if activations == 0 { XCTAssertEqual(asked(), [once, once], "\(files), refused \(refused)") }
+            XCTAssertEqual(names(), expected)
+            XCTAssertEqual(OutsideStub.jira.withLock { $0.files }, expected)
+            XCTAssertEqual(preview.error != nil, !refused.isEmpty)
+            preview.error = nil
+            let updated = try XCTUnwrap(preview.issue?.fields.updated)
+            XCTAssertEqual(list.rows.first?.issue.fields.updated, updated, "the list has the last file's time")
+            XCTAssertEqual(OutsideStub.jira.withLock { $0.updated }, OutsideStub.time(of: expected.count))
+        }
+
+        // While the rest of them go up, one Jira has is in its place, and a load is neither lost nor shuffles them.
+        OutsideStub.jira.withLock { ($0.holdFiles, $0.refusedFiles) = (true, []) }
+        let expected = names() + ["k", "l", "m", "n"]
+        try attach(["k", "l", "m", "n"])
+        await waitFor { OutsideStub.waiting }
+        OutsideStub.release()
+        await waitFor { OutsideStub.waiting }
+        XCTAssertEqual(session.listTick, ticks)
+        if activations == 0 { XCTAssertEqual(asked(), [0, 0]) }
+        XCTAssertEqual(names(), expected)
+        XCTAssertEqual(
+            preview.issue?.fields.attachment?.suffix(4).map { PendingID.holds($0.id) }, [false, true, true, true])
+        let upload = OutsideStub.take()
+        OutsideStub.jira.withLock { ($0.summary, $0.holdIssue) = ("edited in Jira", true) }
+        let load = Task { await preview.load(state, key: "QA-1", full: false) }
+        await waitFor { OutsideStub.waiting }
+        let issue = OutsideStub.take()
+        upload?.send()
+        await waitFor { OutsideStub.waiting }  // the third is going up
+        issue?.send()
+        await load.value
+        XCTAssertEqual(preview.issue?.fields.summary, "edited in Jira")
+        XCTAssertEqual(names(), expected)
+        OutsideStub.jira.withLock { $0.holdFiles = false }
+        OutsideStub.release()
+        await waitFor { !state.writes.hasEdits("QA-1") && asked()[1] >= 1 && !list.isLoading }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(session.listTick - ticks, 1)
+        if activations == 0 {
+            XCTAssertEqual(asked(), [2, 1], "the one asked for here and the one after the last")
+        }
+        XCTAssertEqual(names(), expected)
     }
 
     @MainActor func testGeneratedSortKeepsJirasKeyOrderWhenThePreviousSortDisagrees() async throws {
@@ -904,6 +1007,9 @@ private final class OutsideStub: StubProtocol {
         var refused = false
         var gone = false
         var signedIn = true
+        var (files, refusedFiles) = ([String](), Set<String>())
+        /// The answer to the next upload, or to the next request for the full record, waits for the test.
+        var (holdFiles, holdIssue) = (false, false)
         /// Requests for the full record, for the stamp and for the children.
         var (loads, stamps, childSearches) = (0, 0, 0)
     }
@@ -912,13 +1018,15 @@ private final class OutsideStub: StubProtocol {
         let send: () -> Void
     }
     static var waiting: Bool { jira.withLock { $0.reply != nil } }
-    static func release() {
-        let reply = jira.withLock { j in
+    static func take() -> Reply? {
+        jira.withLock { j in
             defer { j.reply = nil }
             return j.reply
         }
-        reply?.send()
     }
+    static func release() { take()?.send() }
+    /// When the issue changed last, with so many files.
+    static func time(of files: Int) -> String { "2026-12-30T10:00:\(files < 10 ? "0" : "")\(files).000+0000" }
     static let jira = Mutex(Jira())
     static let cloud = UUID()
     override class func canInit(with request: URLRequest) -> Bool {
@@ -935,6 +1043,18 @@ private final class OutsideStub: StubProtocol {
             let type =
                 #""status":{"id":"1","name":"To Do","statusCategory":{"key":"new","name":"To Do"}},"issuetype":{"id":"2","name":"Epic","hierarchyLevel":1}"#
             let oauth = url.host() == "api.atlassian.com"
+            func file(_ name: String) -> String {
+                #"{"id":"file-\#(name)","filename":"\#(name)","size":4,"created":"\#(j.updated)","content":"https://outside.atlassian.net/file/\#(name)"}"#
+            }
+            if request.httpMethod == "POST", url.path().hasSuffix("/issue/QA-1/attachments") {
+                let name = String(decoding: sent, as: UTF8.self).firstMatch(of: /filename="(.*?)"/).map { String($0.1) }
+                guard let name, !j.refusedFiles.contains(name) else {
+                    return (413, #"{"errorMessages":["Too large"]}"#)
+                }
+                j.files.append(name)
+                j.updated = Self.time(of: j.files.count)
+                return (200, "[\(file(name))]")
+            }
             if url.path().contains("/issue/QA-1") {
                 let name = fields.hasPrefix("summary,") ? "issue" : "more"
                 j.requests.append(stamp ? "stamp" : url.lastPathComponent == "QA-1" ? name : url.lastPathComponent)
@@ -960,7 +1080,7 @@ private final class OutsideStub: StubProtocol {
                 let rest =
                     stamp
                     ? ""
-                    : #","description":\#(description),"summary":"\#(j.summary)",\#(type),"comment":{"comments":[],"total":\#(j.comments - (j.removed == 0 ? 0 : 1))}"#
+                    : #","description":\#(description),"summary":"\#(j.summary)",\#(type),"attachment":[\#(j.files.map(file).joined(separator: ","))],"comment":{"comments":[],"total":\#(j.comments - (j.removed == 0 ? 0 : 1))}"#
                 return (200, #"{"id":"1","key":"QA-1","fields":{\#(moved)\#(rest)}}"#)
             }
             if url.path().hasSuffix("/issue/QA-1/comment") {
@@ -995,7 +1115,8 @@ private final class OutsideStub: StubProtocol {
                 if jql.contains("mixed") {
                     j.lists.append(oauth ? "oauth" : "token")
                     let id = oauth ? "8" : "9"
-                    let row = #"{"id":"\#(id)","key":"QA-\#(id)","fields":{"summary":"\#(j.summary)",\#(type)}}"#
+                    let row =
+                        #"{"id":"\#(id)","key":"QA-\#(id)","fields":{"summary":"\#(j.summary)","updated":"\#(j.updated)",\#(type)}}"#
                     return (200, #"{"issues":[\#(row)],"isLast":true}"#)
                 }
                 if jql.hasPrefix("issuekey in"), jql.contains("QA-7") {
@@ -1013,10 +1134,12 @@ private final class OutsideStub: StubProtocol {
             }
             return (404, "{}")
         }
-        if stamp,
+        let (upload, issue) = (url.path().hasSuffix("/attachments"), fields.hasPrefix("summary,"))
+        if stamp || upload || issue,
             Self.jira.withLock({ j in
-                guard j.holdStamp else { return false }
-                j.holdStamp = false
+                guard stamp ? j.holdStamp : upload ? j.holdFiles : j.holdIssue else { return false }
+                if stamp { j.holdStamp = false }
+                if issue { j.holdIssue = false }
                 j.reply = Reply { [self] in answer(body, status: status) }
                 return true
             })

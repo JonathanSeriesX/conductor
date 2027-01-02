@@ -705,9 +705,12 @@ final class IssueDetailStore {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var outstanding: [IssueTarget: Int] = [:]
     @ObservationIgnored private var changed: Set<IssueTarget> = []
+    /// Files Jira has, of batches still going up: settled with the next refresh.
+    @ObservationIgnored private var landed: [IssueTarget: [@MainActor (Bool) -> Void]] = [:]
 
+    /// `more`: others of its batch follow, and the last of them refreshes for all.
     func perform(
-        _ state: AccountState, key: String, ordered: Bool = true, saying: Speech? = .save,
+        _ state: AccountState, key: String, ordered: Bool = true, more: Bool = false, saying: Speech? = .save,
         finish: @escaping @MainActor (Bool) -> Void = { _ in },
         refresh: @escaping @MainActor () -> Void,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
@@ -721,7 +724,8 @@ final class IssueDetailStore {
             let ok: Bool
             do {
                 try await op(client)
-                state.writes.committed(key, id: id)
+                // A new version drops the loads under way, and none would follow: staged for now, it shows over theirs.
+                if more { self.landed[target, default: []].append(finish) } else { state.writes.committed(key, id: id) }
                 self.changed.insert(target)
                 saying?.confirmed(key)
                 ok = true
@@ -729,11 +733,15 @@ final class IssueDetailStore {
                 if !error.isCancelled { self.refused(target, error, owner: client.account.writeOwner) }
                 ok = false
             }
-            finish(ok)
+            if !ok || !more { finish(ok) }
             self.working -= 1
             if ordered { self.outstanding[target, default: 1] -= 1 }
-            if self.outstanding[target, default: 0] == 0 {
+            if !more, self.outstanding[target, default: 0] == 0 {
                 self.outstanding[target] = nil
+                if let landed = self.landed.removeValue(forKey: target) {
+                    state.writes.committed(key, id: id)
+                    for finish in landed { finish(true) }
+                }
                 if self.changed.remove(target) != nil { refresh() }
             }
             return ok
@@ -2734,13 +2742,14 @@ private struct IssuePage: View, @MainActor Equatable {
     /// Return as soon as Jira accepts the write. A subsequent refresh must not hold up the editor.
     @discardableResult
     private func run(
-        ordered: Bool = true, saying: Speech? = .save, finish: @escaping @MainActor (Bool) -> Void = { _ in },
+        ordered: Bool = true, more: Bool = false, saying: Speech? = .save,
+        finish: @escaping @MainActor (Bool) -> Void = { _ in },
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard let jira, live else { return Task { false } }
         let key = key
         return store.perform(
-            jira, key: key, ordered: ordered, saying: saying, finish: finish,
+            jira, key: key, ordered: ordered, more: more, saying: saying, finish: finish,
             refresh: {
                 ownLoad = "\(target.accountID)|\(key)|\(session.reloadTick)|\((session.writeTicks[key] ?? 0) + 1)"
                 session.touched(key)
@@ -2771,12 +2780,13 @@ private struct IssuePage: View, @MainActor Equatable {
     /// As `set`, for one comment, link, file or work log, by its id.
     @discardableResult
     private func change<E: Identifiable>(
-        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true, saying: Speech = .save,
+        _ list: WritableKeyPath<Issue, [E]?>, _ id: E.ID, ordered: Bool = true, more: Bool = false,
+        saying: Speech = .save,
         _ edit: @escaping (inout [E]) -> Void, _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
         guard live, let issue = store.issue, let jira else { return Task { false } }
         let (apply, finish) = jira.writes.stage(issue, list, id, edit)
-        return show(apply, finish, ordered: ordered, saying: saying, op)
+        return show(apply, finish, ordered: ordered, more: more, saying: saying, op)
     }
 
     /// Takes one out at once; Jira's refusal puts it back.
@@ -2850,10 +2860,12 @@ private struct IssuePage: View, @MainActor Equatable {
 
     private func show(
         _ patch: @escaping IssueWrites.Patch, _ finish: @escaping (Bool) -> IssueWrites.Patch?, ordered: Bool = true,
-        saying: Speech = .save,
+        more: Bool = false, saying: Speech = .save,
         _ op: @escaping @Sendable (JiraClient) async throws -> Void
     ) -> Task<Bool, Never> {
-        store.show(patch, finish, on: target, in: session) { run(ordered: ordered, saying: saying, finish: $0, op) }
+        store.show(patch, finish, on: target, in: session) {
+            run(ordered: ordered, more: more, saying: saying, finish: $0, op)
+        }
     }
 
     private func transition(_ id: String) {
@@ -3204,11 +3216,14 @@ private struct IssuePage: View, @MainActor Equatable {
         upload(urls.filter(\.isFileURL).map { PastedImage(source: .file($0), name: $0.lastPathComponent) })
     }
 
-    /// Every tile at once, the files one after another. One Jira refuses takes its own tile back; the rest go on.
+    /// Every tile at once, the files one after another. One Jira refuses takes its own tile back; the rest go on, and
+    /// the issue and the list are asked for once, after the last.
     private func upload(_ files: [PastedImage]) {
         let (key, me) = (key, jira?.me)
+        // By name, as Jira lists them: Finder hands over a selection in any order, and the refresh moved its tiles.
+        let files = files.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         var before: Task<Bool, Never>?
-        for file in files {
+        for (n, file) in files.enumerated() {
             let name = file.name
             let sent = Sent(
                 Attachment(
@@ -3218,7 +3233,8 @@ private struct IssuePage: View, @MainActor Equatable {
                 among: store.issue?.fields.attachment ?? []
             ) { $0.filename == name && $0.author?.accountId == me?.accountId }
             let land = landing(sent, in: \.fields.attachment)
-            before = change(\.fields.attachment, sent.draft.id, ordered: false, { sent.show(in: &$0) }) {
+            let more = n < files.count - 1
+            before = change(\.fields.attachment, sent.draft.id, ordered: false, more: more, { sent.show(in: &$0) }) {
                 [before] client in
                 _ = await before?.value
                 await land(try await client.uploadAttachment(key, data: try await file.bytes(), filename: name).first)

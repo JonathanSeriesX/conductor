@@ -330,11 +330,12 @@ extension Issue {
     }
 
     func show(in all: inout [Element]) {
+        let place = all.firstIndex { $0.id == draft.id }
         all.removeAll { $0.id == draft.id }
         if let receipt {
-            if !all.contains(where: { $0.id == receipt.id }) { all.append(receipt) }
+            if !all.contains(where: { $0.id == receipt.id }) { all.insert(receipt, at: place ?? all.endIndex) }
         } else if !all.contains(where: { !known.contains($0.id) && isSame($0) }) {
-            all.append(draft)
+            all.insert(draft, at: place ?? all.endIndex)
         }
     }
 }
