@@ -153,6 +153,8 @@ final class IssueDetailStore {
     private(set) var manualRefreshes = 0
     /// Its window is closed, kept for the next issue: the page asks Jira for nothing (see `IssueWindows`).
     var paused = false
+    /// When the last load was lost on the way, with nothing of the issue to show. Its site may answer all the rest.
+    var lost: ContinuousClock.Instant?
     /// Counts the times the page's ages ("2 minutes ago") are written anew: as its window comes up or is come back to,
     /// and with every answer of Jira's, a changed issue or not.
     var shown = 0
@@ -420,6 +422,7 @@ final class IssueDetailStore {
             sprints = list
             error = nil
             gone = false
+            update(\.lost, nil)
             allLabels = []
             related = seeds
             LaunchProbe.once("issue.shown")
@@ -508,6 +511,7 @@ final class IssueDetailStore {
                 draftUnavailable = true
                 return
             }
+            if !error.isCancelled { update(\.lost, issue == nil && error.isOffline ? .now : nil) }
             // Nobody is looking at a closed window's page, and its alert would bring the window back.
             if !paused, !error.isQuiet { self.error = error.localizedDescription }
             return
@@ -995,8 +999,17 @@ private struct IssuePage: View, @MainActor Equatable {
                     description: Text(
                         "It may have been deleted or moved, the key may never have been used, or you may not have access to it."
                     ))
-            } else if store.error == nil, live, let jira, Connectivity.shared.offlineHosts.contains(jira.host) {
-                AccountConnection(account: jira.account)
+            } else if store.error == nil, live, let jira,
+                store.lost != nil || Connectivity.shared.offlineHosts.contains(jira.host)
+            {
+                AccountConnection(account: jira.account, lost: store.lost != nil) {
+                    store.lost = nil
+                    if Connectivity.shared.offlineHosts.contains(jira.host) {
+                        await session.retry(jira.account)
+                    } else {
+                        await store.load(jira, key: key)
+                    }
+                }
             } else if store.error == nil {
                 DelayedSpinner(size: .regular)
             } else {
@@ -3417,8 +3430,9 @@ private struct PageLoader: View {
     @State private var checks = 0
     @State private var checkChildren = false
     @State private var answered = 0
-    @State private var recoveries = 0
-    @State private var recovered: ContinuousClock.Instant?
+    /// When a page with nothing to show loads again by itself, and when it last did.
+    @State private var due: ContinuousClock.Instant?
+    @State private var reloaded: ContinuousClock.Instant?
     /// It has asked for its issue, and has nothing to show.
     private var isEmpty: Bool { store.displayed == target && !store.hasIssue && !store.paused }
     private var loadID: String? {
@@ -3443,14 +3457,20 @@ private struct PageLoader: View {
                 if c.targets.contains(target) { store.apply(c) }
             }
             // Whichever request got through first: a page with nothing to show does not wait for the next round.
-            .onReceive(Connectivity.shared.reconnected) { if $0 == jira?.host, isEmpty { recoveries += 1 } }
             // At that round's pace at most: an answer to the page's own other requests counts as one that got through,
             // and with the issue alone lost on the way each of them loaded the page anew.
-            .task(id: recoveries) {
-                guard recoveries > 0 else { return }
-                if let recovered { try? await Task.sleep(until: recovered + .seconds(20), clock: .continuous) }
-                guard !Task.isCancelled, isEmpty, let jira else { return }
-                recovered = .now
+            .onReceive(Connectivity.shared.reconnected) { host in
+                if host == jira?.host, isEmpty { due = max(.now, reloaded.map { $0 + .seconds(20) } ?? .now) }
+            }
+            // No round follows a request lost while the site answers others.
+            .onChange(of: store.lost) { due = store.lost.map { $0 + .seconds(20) } }
+            .task(id: due) {
+                guard let due else { return }
+                try? await Task.sleep(until: due, clock: .continuous)
+                guard !Task.isCancelled, isEmpty, let jira, jira.account.oauth == nil || NSApp.isActive,
+                    !Connectivity.shared.offlineHosts.contains(jira.host)
+                else { return }
+                reloaded = .now
                 Task { await store.load(jira, key: target.key) }
             }
             // A write to this issue in another window bumps its tick, so this page follows it.

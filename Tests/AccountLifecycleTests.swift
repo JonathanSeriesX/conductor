@@ -1067,20 +1067,39 @@ private final class AccountLifecycleStub: StubProtocol {
         }
     }
 
-    /// CON-543: each answer to the page's other requests, with the issue itself lost on the way, loaded the page anew.
-    func testAPageWhoseIssueAloneIsLostDoesNotAskForItWithoutEnd() async throws {
-        let user = account("valid")
-        let session = await launched([user], held: user) { AccountLifecycleStub.release($0) }
-        let target = IssueTarget(accountID: user.id, key: "LATE-9")
-        let route = AccountLifecycleStub.Route(user, target.key)
-        AccountLifecycleStub.lose(route, after: 0)
-        let window = SpokenWindow(
-            IssueWindow(target: .constant(target), store: IssueDetailStore()).environment(session)
-                .frame(width: 700, height: 600))
-        defer { window.close() }
-        await waitFor("not asked") { AccountLifecycleStub.saw(route) }
-        try await Task.sleep(for: .seconds(2))
-        XCTAssertLessThanOrEqual(AccountLifecycleStub.count(route), 2, "the first load and one more")
+    /// CON-543: with the rest of its site answering, a lost issue was no lost connection: its page spun for a minute
+    /// without a word, or loaded anew with every one of those answers.
+    func testAPageWhoseIssueAloneIsLostSaysSoAndDoesNotAskWithoutEnd() async throws {
+        for delay in [0, 0.3] {  // before or after the others are answered
+            let user = account("valid")
+            let session = await launched([user], held: user) { AccountLifecycleStub.release($0) }
+            let target = IssueTarget(accountID: user.id, key: "LATE-9")
+            let route = AccountLifecycleStub.Route(user, target.key)
+            AccountLifecycleStub.lose(route, after: delay)
+            let store = IssueDetailStore()
+            let window = SpokenWindow(
+                IssueWindow(target: .constant(target), store: store).environment(session)
+                    .frame(width: 700, height: 600))
+            defer { window.close() }
+            await waitFor("no reason, no Retry") { window.element("Retry") != nil }
+            try await Task.sleep(for: .seconds(2))
+            var answers: Bool { !Connectivity.shared.offlineHosts.contains(user.site.host()!) }
+            XCTAssertTrue(answers)
+            XCTAssertNotNil(window.element("Retry"), "the reason went, the page did not come")
+            XCTAssertNil(store.error, "an alert as well")
+            let asked = AccountLifecycleStub.count(route)
+            XCTAssertLessThanOrEqual(asked, 2, "the first load and one more")
+
+            func retry() { XCTAssertEqual(window.element("Retry")?.accessibilityPerformPress?(), true) }
+            retry()
+            await waitFor("Retry asked for nothing") { AccountLifecycleStub.count(route) > asked }
+            await waitFor("the reason did not come back") { window.element("Retry") != nil && answers }
+            AccountLifecycleStub.lose(route, after: nil)
+            retry()
+            await waitFor("Retry did not load the page") { store.issue?.key == target.key }
+            await waitFor("the reason stayed") { window.element("Retry") == nil }
+            XCTAssertEqual(session.reloadTick, 0, "one page is no reason to load them all")
+        }
     }
 
     /// Jira answers, and refuses the token: that is no lost connection.

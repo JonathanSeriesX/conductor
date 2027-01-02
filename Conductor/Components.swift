@@ -389,6 +389,10 @@ extension StatusCategory {
 /// with nothing on this Mac to show while its site does not answer.
 struct AccountConnection: View {
     let account: Account
+    /// The page's own request was lost, whatever the rest of the site answers.
+    var lost = false
+    /// What Retry does, other than check the account.
+    var retry: (@MainActor () async -> Void)?
     @Environment(Session.self) private var session
     @State private var updatingToken = false
     @State private var retrying = false
@@ -396,7 +400,8 @@ struct AccountConnection: View {
     var body: some View {
         let name = session.accountName(account)
         let offline = session.state(account.id).flatMap { Connectivity.shared.failures[$0.host] }
-        if let error = session.unreachable[account.id] ?? offline, !retrying {
+        let own = lost ? URLError(.cannotConnectToHost) : nil
+        if let error = session.unreachable[account.id] ?? offline ?? own, !retrying {
             ContentUnavailableView {
                 if error.isRejectedSignIn {
                     Label("Sign-in was rejected", systemImage: "person.crop.circle.badge.exclamationmark")
@@ -415,7 +420,7 @@ struct AccountConnection: View {
                     Button("Retry") {
                         retrying = true
                         Task {
-                            await session.retry(account)
+                            if let retry { await retry() } else { await session.retry(account) }
                             retrying = false
                         }
                     }
