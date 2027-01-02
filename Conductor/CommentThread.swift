@@ -110,8 +110,9 @@ private struct HostedEditor: View {
     private var drafts: [String: String] = [:]
     private(set) var previews: [Int: NSHostingController<DraftPreview>] = [:]
     private var revealDraft = 0
-    /// Each comment's text, built once; rebuilt when the comment or an image in it changes.
-    private var strings: [String: (comment: Comment, text: NSAttributedString)] = [:]
+    /// Each comment's text, built once; rebuilt when the comment or an image in it changes. `unresolved` are the files
+    /// of one name it may mean (see `resolve`).
+    private var strings: [String: (comment: Comment, text: NSAttributedString, unresolved: [Attachment])] = [:]
     /// Body heights by comment id and the width they were measured at. A height measured at another width
     /// stands in as the estimate until the row is measured again.
     private var heights: [String: (width: CGFloat, height: CGFloat)] = [:]
@@ -433,11 +434,35 @@ private struct HostedEditor: View {
 
     private func string(for c: Comment) -> NSAttributedString {
         if let s = strings[c.id] { return s.text }
-        let text = ADFAttributed.render(c.body, attachments: attachments) { [weak self] a in
-            self?.image(for: a, in: c.id)
-        }
-        strings[c.id] = (c, text)
+        var unresolved: [Attachment] = []
+        let text = ADFAttributed.render(
+            c.body, attachments: attachments, mediaIDs: client?.account.mediaIDs ?? [:],
+            unresolved: { unresolved = $0 }, image: { [weak self] a in self?.image(for: a, in: c.id) })
+        strings[c.id] = (c, text, unresolved)
         return text
+    }
+
+    /// Asks which of the files of one name a comment means, as its row comes up in or near the window: the idle pass
+    /// builds the text of every comment, and those nobody scrolls to cost no request.
+    private func resolve(_ id: String) {
+        guard let client, let files = strings[id]?.unresolved, !files.isEmpty else { return }
+        Task { [weak self] in
+            guard !(await client.mediaIDs(of: files)).isEmpty, let self, strings[id]?.unresolved == files else {
+                return
+            }
+            rebuild([id])
+        }
+    }
+
+    /// Builds the comments' texts again, now that what they waited for is here.
+    private func rebuild(_ ids: Set<String>) {
+        for id in ids {
+            strings[id] = nil
+            heights[id] = nil
+        }
+        recomputeTops()
+        heightChanged()
+        needsLayout = true
     }
 
     /// A cached inline image, or nil while it loads: the comment is rebuilt once it has.
@@ -453,13 +478,7 @@ private struct HostedEditor: View {
             guard let self else { return }
             loading.remove(url)
             guard image != nil else { return }
-            for id in imageUsers[url] ?? [] {
-                strings[id] = nil
-                heights[id] = nil
-            }
-            recomputeTops()
-            heightChanged()
-            needsLayout = true
+            rebuild(imageUsers[url] ?? [])
         }
         return nil
     }
@@ -743,6 +762,7 @@ private struct HostedEditor: View {
         row.key = key
         row.show(c, text: text, buttons: own, reply: replies, editor: editing ? editorHost?.view : nil)
         row.active = active
+        if !editing { resolve(c.id) }
     }
 
     /// Rows stay in the view, hidden while out of use: adding and removing them had AppKit rebuild its layer tree
@@ -815,6 +835,8 @@ private struct HostedEditor: View {
     private let body = CommentTextView()
     private var editorView: NSView?
     private var comment: Comment?
+    /// Held so a text built again never gets this one's address: `key` tells them apart by it.
+    private var text: NSAttributedString?
     private var avatarURL: URL?
 
     private static let nameFont = NSFont.systemFont(
@@ -885,6 +907,7 @@ private struct HostedEditor: View {
 
     func show(_ c: Comment, text: NSAttributedString?, buttons: Bool, reply: Bool, editor: NSView?) {
         comment = c
+        self.text = text
         name.stringValue = c.author?.displayName ?? String(localized: "Unknown")
         date.stringValue = relativeTime(c.created)
         date.toolTip = c.created.formatted()
@@ -1417,10 +1440,10 @@ struct DescriptionText: NSViewRepresentable {
         built = CACurrentMediaTime()
         // The text can be built outside a drawing pass, but its inline symbols resolve their tint as they are made.
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let text = ADFAttributed.render(shown.node, attachments: shown.attachments, expanded: expanded) {
-                [weak self] in
-                self?.image(for: $0)
-            }
+            let text = ADFAttributed.render(
+                shown.node, attachments: shown.attachments, mediaIDs: client?.account.mediaIDs ?? [:],
+                expanded: expanded, unresolved: { [weak self] in self?.resolve($0) },
+                image: { [weak self] in self?.image(for: $0) })
             setRenderedText(text)
             // TextKit drops the first paragraph's spacing before; the card had it (a heading's 4 points).
             top =
@@ -1465,6 +1488,14 @@ struct DescriptionText: NSViewRepresentable {
             if image != nil { imageLanded() }
         }
         return nil
+    }
+
+    /// Asks which of the files of one name the text means; it is built again once it can say more.
+    private func resolve(_ files: [Attachment]) {
+        guard let client else { return }
+        Task { [weak self] in
+            if !(await client.mediaIDs(of: files)).isEmpty { self?.imageLanded() }
+        }
     }
 
     private func imageLanded() {
@@ -1515,6 +1546,10 @@ extension ADFNode {
 /// and tables as text blocks that draw their own backgrounds; images and rules as attachment cells.
 @MainActor final class ADFAttributed {
     private let attachments: [Attachment]
+    /// Media Services ids by attachment id, beside those the attachments carry.
+    private let mediaIDs: [String: String]
+    /// The files this text may mean, of one name, whose ids are not known yet (see `file`).
+    private var unresolved: [Attachment] = []
     private let image: (Attachment) -> NSImage?
     /// The expands shown open, by path; nil opens every one.
     private let expanded: Set<String>?
@@ -1549,18 +1584,24 @@ extension ADFNode {
         var path = ""
     }
 
-    private init(attachments: [Attachment], expanded: Set<String>?, image: @escaping (Attachment) -> NSImage?) {
+    private init(
+        attachments: [Attachment], mediaIDs: [String: String], expanded: Set<String>?,
+        image: @escaping (Attachment) -> NSImage?
+    ) {
         self.attachments = attachments
+        self.mediaIDs = mediaIDs
         self.expanded = expanded
         self.image = image
     }
 
+    /// `unresolved` is called with the files whose Media Services ids the text needs to show the right ones, if any.
     static func render(
-        _ doc: ADFNode, attachments: [Attachment], expanded: Set<String>? = nil,
-        image: @escaping (Attachment) -> NSImage?
+        _ doc: ADFNode, attachments: [Attachment], mediaIDs: [String: String] = [:], expanded: Set<String>? = nil,
+        unresolved: ([Attachment]) -> Void = { _ in }, image: @escaping (Attachment) -> NSImage?
     ) -> NSAttributedString {
-        let r = ADFAttributed(attachments: attachments, expanded: expanded, image: image)
+        let r = ADFAttributed(attachments: attachments, mediaIDs: mediaIDs, expanded: expanded, image: image)
         r.blocks(doc.content ?? [], Ctx())
+        if !r.unresolved.isEmpty { unresolved(r.unresolved) }
         // Every paragraph ends in a newline; the last one would be an empty line.
         if r.out.length > 0 { r.out.deleteCharacters(in: NSRange(location: r.out.length - 1, length: 1)) }
         return r.out
@@ -1761,10 +1802,21 @@ extension ADFNode {
         }
     }
 
-    /// The attachment a media node names: by its Media Services id where that is known, else by its file name.
-    private func file(_ node: ADFNode) -> Attachment? {
-        attachments.first { $0.mediaID != nil && $0.mediaID == node.attr("id") }
-            ?? attachments.first { $0.filename == node.attr("alt") }
+    /// The attachment a media node names: by its Media Services id where that is known, else by its file name, if that
+    /// is one attachment's alone. Of several it is none yet: `open` are those it can be, until their ids tell.
+    private func file(_ node: ADFNode) -> (file: Attachment?, open: [Attachment]) {
+        let name = node.attr("alt")
+        // Server's markup has the name and nothing else.
+        guard let id = node.attr("id") else { return (attachments.first { $0.filename == name }, []) }
+        func mediaID(_ a: Attachment) -> String? { a.mediaID ?? mediaIDs[a.id] }
+        if let a = attachments.first(where: { mediaID($0) == id }) { return (a, []) }
+        // No document names a file still on its way up.
+        let named = attachments.filter { $0.filename == name && !PendingID.holds($0.id) }
+        let open = named.filter { mediaID($0) == nil }
+        // Alone with the name now, but known to be another file: the one this names was deleted.
+        if named.count < 2 { return (open.first, []) }
+        unresolved += open
+        return (nil, open)
     }
 
     private func media(_ node: ADFNode, _ ctx: Ctx, before: CGFloat) {
@@ -1772,16 +1824,17 @@ extension ADFNode {
         let font = ctx.base.font()
         for (i, m) in (node.content ?? []).enumerated() {
             if i > 0 { s.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: 4])) }
-            if let a = file(m) {
+            let (a, open) = file(m)
+            let cell: MediaCell
+            if let like = a ?? open.first, (like.mimeType ?? "").hasPrefix("image/") {
                 let natural = NSSize(width: m.attrs?["width"]?.number ?? 0, height: m.attrs?["height"]?.number ?? 0)
-                s.append(
-                    Self.mediaText(
-                        (a.mimeType ?? "").hasPrefix("image/")
-                            ? ImageCell(attachment: a, picture: image(a), natural: natural)
-                            : FileChipCell(a)))
+                cell = ImageCell(like.filename, file: a, picture: a.flatMap(image), natural: natural)
+            } else if let a {
+                cell = FileChipCell(a)
             } else {
-                s.append(Self.mediaText(ChipCell(m.attr("alt") ?? String(localized: "Attached media"))))
+                cell = ChipCell(m.attr("alt") ?? String(localized: "Attached media"))
             }
+            s.append(Self.mediaText(cell))
         }
         paragraph(s, ctx, before: before)
     }
@@ -1920,7 +1973,7 @@ extension ADFNode {
                 string: Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .omitted),
                 attributes: [.font: base.font(), .foregroundColor: NSColor.labelColor])
         case "mediaInline":
-            if let a = file(node) {
+            if let a = file(node).file {
                 return Self.mediaText(FileChipCell(a))
             }
             return NSAttributedString(string: "📎", attributes: [.font: base.font()])
@@ -2111,16 +2164,17 @@ class MediaCell: NSTextAttachmentCell {
 }
 
 /// An inline image: fitted into 520 by 360 points (or the line's width), rounded; a grey box until it has loaded, as
-/// large as the picture will be when the document records its size, so the text under it stays where it is.
+/// large as the picture will be when the document records its size, so the text under it stays where it is. Without a
+/// `file` while it is not known which of several of its name it is: the same box, with nothing to open.
 final class ImageCell: MediaCell {
     let picture: NSImage?
     /// The picture's size in pixels as the document records it (a media node's width and height); zero when not.
     let natural: NSSize
 
-    init(attachment: Attachment, picture: NSImage?, natural: NSSize = .zero) {
+    init(_ name: String, file: Attachment?, picture: NSImage?, natural: NSSize = .zero) {
         self.picture = picture
         self.natural = natural
-        super.init(attachment.filename, file: attachment)
+        super.init(name, file: file)
     }
     required init(coder: NSCoder) { fatalError() }
 

@@ -18,9 +18,14 @@ struct Account: Codable, Sendable, Equatable, Identifiable {
         let images = ImageCache()
         let cloudID = Mutex<(host: String, id: UUID)?>(nil)
         let mentions = Mutex((loaded: false, names: [String: String]()))
+        /// Each attachment's Media Services id, which never changes, and the questions under way (see `mediaIDs(of:)`).
+        let mediaIDs = Mutex(
+            (loaded: false, ids: [String: String](), asking: [String: Task<String?, Never>]()))
     }
     var cacheAccess = CacheAccess()
     var images: ImageCache { cacheAccess.images }
+    /// The Media Services ids known so far, by attachment id.
+    var mediaIDs: [String: String] { cacheAccess.mediaIDs.withLock { $0.ids } }
     private enum CodingKeys: String, CodingKey { case id, site, email, token, oauth, cloudUserID }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.site == rhs.site && lhs.email == rhs.email && lhs.token == rhs.token
@@ -954,15 +959,7 @@ struct JiraClient: Sendable {
         guard var atts = f.attachment, !atts.isEmpty, docs.contains(where: \.hasUnnamedFiles) else {
             return issue
         }
-        var ids: [String: String] = [:]
-        await withTaskGroup(of: (String, String)?.self) { group in
-            for (n, a) in atts.enumerated() {
-                // Four at a time, as in `mentionNames`: a prefetch names the files of eight issues at once.
-                if n >= 4, let p = await group.next() ?? nil { ids[p.0] = p.1 }
-                group.addTask { await mediaID(of: a).map { (a.id, $0) } }
-            }
-            for await p in group { if let p { ids[p.0] = p.1 } }
-        }
+        let ids = await mediaIDs(of: atts)
         var names: [String: String] = [:]
         for (n, a) in atts.enumerated() {
             guard let id = ids[a.id] else { continue }
@@ -983,9 +980,56 @@ struct JiraClient: Sendable {
         return i
     }
 
-    /// An attachment's Media Services id, read off its content URL's redirect (…/file/<id>/binary); once per run.
+    /// The Media Services ids of `files`, by attachment id; one Jira does not give now is left out. Kept on disk: only
+    /// a file never asked about costs a request.
+    func mediaIDs(of files: [Attachment]) async -> [String: String] {
+        let cache = account.cacheAccess
+        let known = cache.mediaIDs.withLock { c in
+            if !c.loaded {
+                let disk: [String: String] = DiskCache.load(account: account, name: "media-ids") ?? [:]
+                c.ids.merge(disk) { run, _ in run }
+                c.loaded = true
+            }
+            return c.ids
+        }
+        var ids: [String: String] = [:]
+        await withTaskGroup(of: (String, String)?.self) { group in
+            for (n, a) in files.enumerated() {
+                // Four at a time, as in `mentionNames`: a prefetch names the files of eight issues at once.
+                if n >= 4, let p = await group.next() ?? nil { ids[p.0] = p.1 }
+                group.addTask { await mediaID(of: a).map { (a.id, $0) } }
+            }
+            for await p in group { if let p { ids[p.0] = p.1 } }
+        }
+        if ids.keys.contains(where: { known[$0] == nil }) {
+            // Queued under the lock, so an older copy never lands after a newer one.
+            cache.mediaIDs.withLock { DiskCache.saveAsync($0.ids, account: account, name: "media-ids") }
+        }
+        return ids
+    }
+
+    /// One file's id, asked for once: the description and a comment that want it together wait for the same answer.
     private func mediaID(of a: Attachment) async -> String? {
-        if let hit = Self.mediaIDs.withLock({ $0[a.content] }) { return hit }
+        let cache = account.cacheAccess
+        let answer = cache.mediaIDs.withLock { c -> Task<String?, Never> in
+            if let id = c.ids[a.id] { return Task { id } }
+            if let asking = c.asking[a.id] { return asking }
+            let task = Task {
+                let id = await askMediaID(of: a)
+                cache.mediaIDs.withLock {
+                    $0.asking[a.id] = nil
+                    if let id { $0.ids[a.id] = id }
+                }
+                return id
+            }
+            c.asking[a.id] = task
+            return task
+        }
+        return await answer.value
+    }
+
+    /// Read off the redirect of the file's content URL: …/file/<id>/binary.
+    private func askMediaID(of a: Attachment) async -> String? {
         var req = URLRequest(url: a.content)
         req.httpShouldHandleCookies = false
         req.httpMethod = "HEAD"
@@ -993,11 +1037,8 @@ struct JiraClient: Sendable {
             let to = (got.1 as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"),
             let m = to.firstMatch(of: /\/file\/([0-9a-fA-F-]+)\//)
         else { return nil }
-        let id = String(m.1)
-        Self.mediaIDs.withLock { $0[a.content] = id }
-        return id
+        return String(m.1)
     }
-    private static let mediaIDs = Mutex<[URL: String]>([:])
 
     /// Every work log, in Jira's order. A search result and an issue of its own both carry the oldest 20; the
     /// work-log endpoint gives up to 5,000 a page. Nil when the copy has them all already.
