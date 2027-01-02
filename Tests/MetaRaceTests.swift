@@ -220,6 +220,40 @@ private final class NewIssueStub: StubProtocol {
         XCTAssertEqual(kept(m), [nil, "", nil])
     }
 
+    /// A clone has all of the description it is made from, with what was typed in the form, as long as it stays in the
+    /// account. Anywhere else it is the text, and the window says so (CON-527).
+    func testACloneHasTheWholeDescription() async throws {
+        let st = state(account, projects: "QA")
+        let elsewhere = state(
+            Account(site: URL(string: "https://newissue.atlassian.net")!, email: "other", token: "t"), projects: "QA")
+        let session = Session(accounts: [])
+        session.attach(st)
+        session.attach(elsewhere)
+        let m = CreateIssueModel(request: CreateRequest(accountID: st.id, projectKey: "QA"), session: session)
+        m.summary = "s"
+        await m.loadTypes(st)
+        func panel(_ text: String) -> ADFNode {
+            ADFNode(
+                type: "doc", version: 1,
+                content: [
+                    ADFNode(
+                        type: "panel", attrs: ["panelType": .string("note")],
+                        content: [ADFNode(type: "paragraph", content: [ADFNode(type: "text", text: text)])])
+                ])
+        }
+        m.cloned = ClonedText(document: panel("some words"), accountID: st.id, isWhole: true)
+        m.lossyClone = account.site
+        m.text = panel("some words").editorMarkdown(mentions: &m.mentions)
+        XCTAssertEqual(try m.payload()["description"], try JSONValue(panel("some words")))
+        m.text = m.text.replacing("words", with: "more")
+        XCTAssertEqual(try m.payload()["description"], try JSONValue(panel("some more")))
+        XCTAssertFalse(m.warnsOfClone)
+        XCTAssertFalse(m.holdsBack())
+        m.choice = ProjectChoice(project: elsewhere.projects[0], accountID: elsewhere.id)
+        m.state = elsewhere
+        XCTAssertTrue(m.warnsOfClone)
+    }
+
     /// CON-503: a project whose types fail to load says so, rather than offer the last one's. A draft of such a project
     /// keeps its own.
     func testAProjectWhoseTypesFailToLoadDropsTheLastOnes() async {

@@ -114,6 +114,15 @@ struct IssueDraft: Codable, Equatable {
     }
 }
 
+/// The description of a cloned issue. In the account it is from, the new issue gets all of it, with the edits made to it
+/// in the form.
+struct ClonedText: Codable, Equatable {
+    let document: ADFNode
+    let accountID: UUID
+    /// False where `document` is without the files, which Cloud takes in no other issue.
+    let isWhole: Bool
+}
+
 /// A New Issue window's form, kept while the window is open and after it closes, in Drafts.
 struct CreateDraft: Codable, Equatable, Identifiable {
     var request: CreateRequest
@@ -131,6 +140,7 @@ struct CreateDraft: Codable, Equatable, Identifiable {
     /// The cloned issue on the web, when its description held what the editor can't keep: a reopened draft still
     /// warns. Missing from drafts saved before it, which decode with none.
     var lossyClone: URL?
+    var cloned: ClonedText?
     var updated: Date?
     var pendingFields: [String: JSONValue]?
 }
@@ -386,10 +396,11 @@ final class Drafts {
         creates = creates.compactMap { draft in
             guard (draft.accountID ?? draft.request.accountID) != id else { return nil }
             // The project picker may have moved this draft to another account.
-            guard draft.request.accountID == id else { return draft }
             var kept = draft
+            if draft.cloned?.accountID == id { (kept.lossyClone, kept.cloned) = (nil, nil) }
+            guard draft.request.accountID == id else { return kept }
             kept.request = CreateRequest(id: draft.id, accountID: draft.accountID, projectKey: draft.projectKey)
-            kept.lossyClone = nil
+            (kept.lossyClone, kept.cloned) = (nil, nil)
             return kept
         }
         // A keystroke or an earlier save may still be on the writer's queue.

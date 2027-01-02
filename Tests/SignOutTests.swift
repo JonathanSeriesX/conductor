@@ -332,7 +332,8 @@ import XCTest
         let mine = CreateDraft(request: CreateRequest(accountID: user.id), summary: "Private")
         let moved = CreateDraft(
             request: CreateRequest(accountID: user.id, cloneKey: target.key), accountID: other.id,
-            projectKey: "QA", summary: "Keep", lossyClone: user.site)
+            projectKey: "QA", summary: "Keep", lossyClone: user.site,
+            cloned: ClonedText(document: .document(markdown: "Private"), accountID: user.id, isWhole: true))
         defer {
             drafts.keep(target) { $0 = IssueDraft() }
             drafts.removeCreate(mine.id)
@@ -363,6 +364,7 @@ import XCTest
         XCTAssertEqual(kept.request.accountID, other.id)
         XCTAssertNil(kept.request.cloneKey)
         XCTAssertNil(kept.lossyClone)
+        XCTAssertNil(kept.cloned)
     }
 
     func testBinForgetsFilesAndQueuedRestoresEvenAfterSigningBackIn() async throws {

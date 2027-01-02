@@ -53,6 +53,12 @@ final class CreateIssueModel {
     var parentKey = ""
     /// The issue cloned last, on the web, when its description held what the editor can't keep.
     var lossyClone: URL?
+    var cloned: ClonedText?
+    /// The text whose issue would lack something of the cloned one, once the window has said so.
+    var lossyText: String?
+    var warnsOfClone: Bool {
+        lossyClone != nil && (cloned?.isWhole != true || cloned?.accountID != state?.id || lossyText != nil)
+    }
     /// See `CreateRequest.parentLevel`; nil when the window was not opened under a parent.
     let parentLevel: Int?
     var error: String?
@@ -105,6 +111,7 @@ final class CreateIssueModel {
             labels = saved.labels
             parentKey = saved.parentKey
             lossyClone = saved.lossyClone
+            cloned = saved.cloned
         }
         owner = saved?.accountID ?? choice?.accountID
     }
@@ -234,6 +241,21 @@ final class CreateIssueModel {
         if let pr = priority, !priorities.contains(pr) { priority = nil }
     }
 
+    /// The description typed, in the cloned one where that is from the same account.
+    private var document: (ADFNode, lost: Bool) {
+        guard let cloned, cloned.accountID == state?.id else {
+            return (.document(markdown: text, mentions: mentions), false)
+        }
+        return cloned.document.editing(markdown: text, mentions: mentions)
+    }
+
+    /// Holds the first Create back where the edits cost the cloned description something: the window says so.
+    func holdsBack() -> Bool {
+        guard lossyClone != nil, lossyText != text, document.lost else { return false }
+        lossyText = text
+        return true
+    }
+
     func payload() throws -> [String: JSONValue] {
         var f: [String: JSONValue] = [
             "project": .object(["key": .string(project!.key)]),
@@ -241,7 +263,7 @@ final class CreateIssueModel {
             "summary": .string(summary.trimmingCharacters(in: .whitespacesAndNewlines)),
         ]
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, has("description") {
-            f["description"] = try JSONValue(ADFNode.document(markdown: text, mentions: mentions))
+            f["description"] = try JSONValue(document.0.asSent)
         }
         if let a = assignee, has("assignee") {
             f["assignee"] = .object([state?.account.isServer == true ? "name" : "accountId": .string(a.accountId)])
@@ -290,7 +312,7 @@ struct CreateIssueView: View {
         CreateDraft(
             request: request, accountID: m.choice?.accountID, projectKey: m.project?.key, type: m.type,
             summary: m.summary, text: m.text, mentions: m.mentions, assignee: m.assignee, priority: m.priority,
-            labels: m.labels, parentKey: m.parentKey, lossyClone: m.lossyClone)
+            labels: m.labels, parentKey: m.parentKey, lossyClone: m.lossyClone, cloned: m.cloned)
     }
     private var labelMatches: [String] {
         labelDraft.isEmpty
@@ -394,7 +416,9 @@ struct CreateIssueView: View {
                     text: $m.text, mentions: $m.mentions, placeholder: "Description", minHeight: 120,
                     keep: { Drafts.shared.keep(request.id, text: $0) }
                 )
-                if let web = m.lossyClone, !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if m.warnsOfClone, let web = m.lossyClone,
+                    !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
                     let key = web.lastPathComponent
                     LossyNote(
                         text:
@@ -628,8 +652,12 @@ struct CreateIssueView: View {
             if let t = m.offeredTypes.first(where: { $0.id == i.fields.issuetype.id }) { m.type = t }
             m.summary = i.fields.summary
             var mentions: [String: String] = [:]
-            m.text = i.fields.description?.markdown(mentions: &mentions) ?? ""
-            m.lossyClone = i.fields.description?.hasLossyNodes == true ? c.browseURL(key) : nil
+            let source = i.fields.description ?? .empty
+            let document = c.account.isServer ? source : source.withoutFiles
+            m.text = document.editorMarkdown(mentions: &mentions)
+            m.cloned = ClonedText(document: document, accountID: c.account.id, isWhole: document == source)
+            m.lossyClone = source.hasLossyNodes ? c.browseURL(key) : nil
+            m.lossyText = nil
             m.mentions = mentions
             m.assignee = i.fields.assignee
             (m.priority, m.clonedPriority) = (nil, i.fields.priority)
@@ -654,7 +682,7 @@ struct CreateIssueView: View {
 
     private func create() {
         Composer.handOverTyping()
-        guard let st = m.state, m.canSubmit else { return }
+        guard let st = m.state, m.canSubmit, !m.holdsBack() else { return }
         let c = st.client
         addLabel()
         let fields: [String: JSONValue]
@@ -666,7 +694,7 @@ struct CreateIssueView: View {
         snapshot.updated = .now
         if let source = snapshot.request.accountID, source != st.id {
             snapshot.request = CreateRequest(id: request.id, accountID: st.id, projectKey: snapshot.projectKey)
-            snapshot.lossyClone = nil
+            (snapshot.lossyClone, snapshot.cloned) = (nil, nil)
         }
         let attempt = OutboxItem(id: request.id, accountID: st.id, content: .create(snapshot, fields: fields))
         snapshot.pendingFields = fields
