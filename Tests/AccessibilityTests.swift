@@ -18,6 +18,19 @@ private final class PickerStub: StubProtocol {
     }
 }
 
+/// watchers.atlassian.net: who watches each issue, or why Jira does not say.
+private final class WatchersStub: StubProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "watchers.atlassian.net" }
+    override func startLoading() {
+        switch request.url!.deletingLastPathComponent().lastPathComponent {
+        case "QA-1": answer(#"{"watchers":[{"accountId":"1","displayName":"Ann"}]}"#)
+        case "QA-2": answer(#"{"watchers":[]}"#)
+        case "QA-3": answer(#"{"errorMessages":["You may not view watchers."]}"#, status: 403)
+        default: client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        }
+    }
+}
+
 /// SwiftUI tells what its views are to VoiceOver only while an assistive app is about, which sets this attribute. Its
 /// selector, declared here because AppKit's own is deprecated.
 @objc private protocol Assisted {
@@ -47,10 +60,28 @@ private final class PickerStub: StubProtocol {
         return all(window.contentView!)
     }
 
-    func element(_ name: String) -> AnyObject? {
-        views.flatMap { $0.accessibilityChildren() ?? [] }.map { $0 as AnyObject }
-            .first { $0.accessibilityLabel?() == name }
+    /// What VoiceOver walks through, toolbar and all.
+    private var elements: [AnyObject] {
+        func all(_ e: AnyObject) -> [AnyObject] {
+            [e] + (e.accessibilityChildren?() ?? []).flatMap { all($0 as AnyObject) }
+        }
+        return all(window)
     }
+
+    func element(_ name: String) -> AnyObject? { elements.first { $0.accessibilityLabel?() == name } }
+
+    /// Every text the window reads out.
+    var texts: [String] {
+        elements.filter { $0.accessibilityRole?() == .staticText }.compactMap(value)
+    }
+
+    func value(_ element: AnyObject) -> String? {
+        let value: (() -> Any?)? = element.accessibilityValue
+        return value?() as? String
+    }
+
+    /// A spinner turns in it.
+    var isBusy: Bool { views.contains { $0 is NSProgressIndicator } }
 
     /// What the window's last text field shows.
     var typed: String? { views.compactMap { $0 as? NSTextField }.last { $0.isEditable }?.stringValue }
@@ -194,6 +225,23 @@ private final class PickerStub: StubProtocol {
         for _ in 1...2 {
             try parent.type("https://picker.atlassian.net/browse/QA-1")
             await waitFor { parent.typed == "QA-1" && parent.element("Set")?.isAccessibilityEnabled?() == true }
+        }
+    }
+
+    /// Offline, or where Jira refuses, the popover said that nobody watches the issue (CON-549).
+    func testAWatchersListThatFailedSaysWhyAndAnEmptyOneNothing() async {
+        URLProtocol.registerClass(WatchersStub.self)
+        defer { URLProtocol.unregisterClass(WatchersStub.self) }
+        let state = AccountState(
+            account: Account(site: URL(string: "https://watchers.atlassian.net")!, email: "e@x.com", token: "t"))
+        let title = String(localized: "Watchers")
+        for (key, said) in [
+            ("QA-1", [title, "Ann"]), ("QA-2", [title]), ("QA-3", [title, "You may not view watchers."]),
+            ("QA-4", [title, URLError(.notConnectedToInternet).localizedDescription]),
+        ] {
+            let list = SpokenWindow(WatchersView(key: key) { Button("Watch") {} }.environment(\.jira, state))
+            defer { list.close() }
+            await waitFor("\(key): \(list.texts)") { list.texts == said && !list.isBusy }
         }
     }
 

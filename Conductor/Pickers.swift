@@ -264,6 +264,8 @@ struct WatchersView<Toggle: View>: View {
     @ViewBuilder var toggle: Toggle
     @Environment(\.jira) private var jira
     @State private var users: [JiraUser]?
+    /// Why they could not be had: a list Jira did not send is not an empty one.
+    @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -275,6 +277,9 @@ struct WatchersView<Toggle: View>: View {
                         Text(u.displayName)
                     }
                 }
+            } else if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .frame(width: 220, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -282,7 +287,11 @@ struct WatchersView<Toggle: View>: View {
         }
         .padding(12)
         .frame(minWidth: 220, alignment: .leading)
-        .task { users = (try? await jira?.client.watchers(key)) ?? [] }
+        .task {
+            do { users = try await jira?.client.watchers(key) ?? [] } catch {
+                if !error.isCancelled { self.error = error.localizedDescription }
+            }
+        }
     }
 }
 
