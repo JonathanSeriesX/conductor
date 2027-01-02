@@ -50,6 +50,26 @@ private struct Switched: View {
     }
 }
 
+/// Counts a window's size changes, and ends a fight over its size before AppKit does, with a crash.
+@MainActor private final class Resizes {
+    var count = 0
+    private nonisolated(unsafe) var token: (any NSObjectProtocol)?
+
+    init(_ window: NSWindow) {
+        window.setFrameAutosaveName("")  // the saved frames are the installed app's too
+        token = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: nil
+        ) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                self?.count += 1
+                if self?.count ?? 0 > 20 { window?.delegate = nil }
+            }
+        }
+    }
+
+    deinit { token.map(NotificationCenter.default.removeObserver) }
+}
+
 /// An issue window is kept once closed, its page and all: what happens in it out of sight.
 @MainActor final class KeptWindowTests: XCTestCase {
     private var session: Session!
@@ -337,6 +357,73 @@ private struct Switched: View {
         XCTAssertEqual(session.keyIssue?.actions?.watching, true)
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         XCTAssertNil(session.keyIssue)
+    }
+
+    /// CON-659: closed low on the screen, or saved shorter than its page's least height, a window was fitted lower than
+    /// layout allows, and every issue window after it crashed the app.
+    func testAWindowClosedTooLowOrTooShortIsCorrectedOnce() async throws {
+        let target = try await shown("QA-1")
+        IssueWindows.open(target)
+        await IssueWindows.opening?.value
+        let window = try XCTUnwrap(IssueWindows.window(for: target))
+        let (controller, resizes) = (window.delegate, Resizes(window))
+        let visible = try XCTUnwrap(window.screen).visibleFrame
+        for toolbar in [true, false] {
+            for (top, height) in [(300, 820), (-100, 820), (531, 531), (508, 508), (700, 200)] as [(CGFloat, CGFloat)] {
+                window.close()
+                window.toolbar?.isVisible = toolbar
+                window.setFrame(
+                    CGRect(x: visible.minX, y: visible.minY + top - height, width: 800, height: height), display: false)
+                resizes.count = 0
+                IssueWindows.open(target)
+                await IssueWindows.opening?.value
+                try await Task.sleep(for: .milliseconds(50))
+                let label = "\(height) tall, its top \(top) above the Dock, toolbar \(toolbar): \(window.frame)"
+                XCTAssertLessThanOrEqual(resizes.count, 2, label)
+                XCTAssertTrue(visible.contains(window.frame), label)
+                XCTAssertGreaterThanOrEqual(window.contentLayoutRect.height, 480, label)
+                window.delegate = controller
+            }
+        }
+    }
+
+    /// CON-659: the same frame, given back by AppKit at launch, and in tabs, whose bar asks for more height.
+    func testAWindowRestoredTooShortIsCorrectedOnceAlsoInTabs() async throws {
+        session = Session(accounts: [state.account])
+        session.attach(state)
+        let first = try await shown("QA-1")
+        let second = try await shown("QA-2")
+        let coder = NSKeyedArchiver(requiringSecureCoding: true)
+        coder.encode(try JSONEncoder().encode(first) as NSData, forKey: "issue")
+        var restored: NSWindow?
+        IssueWindowController.restoreWindow(
+            withIdentifier: NSUserInterfaceItemIdentifier("issue-AppWindow-1"),
+            state: try NSKeyedUnarchiver(forReadingFrom: coder.encodedData)
+        ) { window, _ in restored = window }
+        let window = try XCTUnwrap(restored)
+        let resizes = Resizes(window)
+        let visible = try XCTUnwrap(NSScreen.main).visibleFrame
+        let short = CGRect(x: visible.minX, y: visible.minY, width: 800, height: 490)
+        window.setFrame(short, display: false)
+        window.orderFront(nil)
+        await waitFor("still out of sight") { window.alphaValue == 1 }
+        XCTAssertLessThan(resizes.count, 10)
+        XCTAssertTrue(visible.contains(window.frame), "\(window.frame)")
+        XCTAssertGreaterThanOrEqual(window.contentLayoutRect.height, 480)
+
+        IssueWindows.open(second)
+        await IssueWindows.opening?.value
+        let tab = try XCTUnwrap(IssueWindows.window(for: second))
+        let tabResizes = Resizes(tab)
+        window.addTabbedWindow(tab, ordered: .above)
+        try await Task.sleep(for: .milliseconds(200))
+        (resizes.count, tabResizes.count) = (0, 0)
+        tab.setFrame(short, display: true)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertLessThanOrEqual(resizes.count, 2)
+        XCTAssertLessThanOrEqual(tabResizes.count, 2)
+        XCTAssertTrue(visible.contains(tab.frame), "\(tab.frame)")
+        XCTAssertGreaterThanOrEqual(tab.contentLayoutRect.height, 480)
     }
 
     func testOnlyTheLastClosedWindowIsKept() async throws {

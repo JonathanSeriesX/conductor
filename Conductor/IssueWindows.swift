@@ -280,7 +280,7 @@ import SwiftUI
             host.sizingOptions = []
             NSLayoutConstraint.activate([
                 host.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 640),
-                host.view.safeAreaLayoutGuide.heightAnchor.constraint(greaterThanOrEqualToConstant: 480),
+                host.view.safeAreaLayoutGuide.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.leastHeight),
             ])
             let frame = window.frame
             window.contentViewController = host  // takes the size of an empty page
@@ -374,13 +374,17 @@ import SwiftUI
         fit()
     }
 
+    /// The page's, below the toolbar and the tabs.
+    private static let leastHeight: CGFloat = 480
+
     /// Clear of the Dock, also after a cascade step (CON-306), other than where the user puts it.
     private func fit() {
         guard !window.inLiveResize, !window.styleMask.contains(.fullScreen),
             let visible = (window.screen ?? NSScreen.main)?.visibleFrame
         else { return }
-        let least = window.frameRect(forContentRect: CGRect(x: 0, y: 0, width: 0, height: 480))
-        let frame = WindowFit.fitted(window.frame, in: visible, minHeight: least.height)
+        // As layout has it (see `layOut`): fitted lower, the two undid each other until the app crashed (CON-659).
+        let bars = window.contentView.map { $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } ?? 0
+        let frame = WindowFit.fitted(window.frame, in: visible, minHeight: Self.leastHeight + bars)
         if frame != window.frame { window.setFrame(frame, display: true) }
     }
 
