@@ -629,7 +629,7 @@ final class DecodingTests: XCTestCase {
         // Block marks go too, and blocks sit a line apart, not two.
         let blocks = ChangeGroup.Item.fromWiki(
             "h1. Heading one\nh2. Heading two\n* item\n# first\n{code}\nlet a = 1\n{code}")
-        XCTAssertEqual(String(blocks.characters), "Heading one\nHeading two\n• item\n• first\nlet a = 1")
+        XCTAssertEqual(String(blocks.characters), "Heading one\nHeading two\n• item\n• first\n  let a = 1")
     }
 
     func testSiteNormalization() {
@@ -2240,6 +2240,246 @@ final class ServerTests: XCTestCase {
             ("- a\n  b\n- c", "* a \\\\ b\n* c"), ("- [ ] a\n  b\n- [ ] c", "* \\[ \\] a\nb\n* \\[ \\] c"),
             ("- [ ] a\n  - [x] b\n- [ ] c", "* \\[ \\] a\n** \\[x\\] b\n* \\[ \\] c"),
         ] { XCTAssertEqual(ADFNode.document(markdown: md).wiki, wiki, md) }
+    }
+
+    /// A document as short text: "⏎" for a break, <type …> for a mark, an image or a block, [cell][cell] for a table
+    /// row, with "¶" between the blocks of a cell, an item or the document.
+    private func outline(_ n: ADFNode) -> String {
+        let inner = (n.content ?? []).map(outline)
+        let marks = { (s: String) in
+            (n.marks ?? []).filter { $0.type != "wiki" }.reversed().reduce(s) { "<\($1.type) \($0)>" }
+        }
+        switch n.type {
+        case "text": return marks(n.text!)
+        case "hardBreak": return "⏎"
+        case "emoji": return n.attr("text")!
+        case "mention": return marks("@" + n.attr("id")!)
+        case "inlineExtension": return ""
+        case "media": return marks("<image \(n.attr("alt")!)>")
+        case "mediaSingle", "paragraph": return inner.joined()
+        case "tableRow": return "[" + inner.joined(separator: "][") + "]"
+        case "tableCell", "tableHeader", "listItem", "doc": return inner.joined(separator: "¶")
+        case "table": return inner.joined()
+        case "bulletList", "orderedList":
+            return "<" + (n.type == "bulletList" ? "ul" : "ol") + inner.map { " (\($0))" }.joined() + ">"
+        case "rule": return "<rule>"
+        default: return "<\(n.type) \(inner.joined(separator: "¶"))>"
+        }
+    }
+
+    /// Each as Jira Data Center renders it, measured there (CON-483).
+    func testWikiReadsAsJiraShowsIt() {
+        for (wiki, expected) in [
+            // A sign starts a word and ends one, or stands in braces.
+            ("foo*bar*baz *a*b c*", "foo*bar*baz *a*b c*"), ("a{*}b{*}c {_}d{_}e", "a<strong b>c <em d>e"),
+            ("*a _b* c_", "<strong a ><strong <em b>><em  c>"), ("**a**", "*<strong a>*"),
+            ("x^2^ H{~}2{~}O", "x^2^ H<subsup 2>O"),
+            ("{{*a*}} {{x}}y", "<code <strong a>> {{x}}y"), ("{{{}a{}}}b", "<code a>b"), ("*a\nb*", "*a⏎b*"),
+            ("*[a|https://x.y]*", "<strong <link a>>"), ("a ?? b ?? ??c??", "a ?? b ?? <em c>"),
+            // Dashes and emoticons stand apart from words.
+            ("a -- b --- c d--e --f", "a – b — c d--e --f"), ("(y) x:) (!)", "👍 x🙂 ⚠️"),
+            (#"(y)a :Da \:) \(y)"#, "(y)a :Da :) (y)"),
+            // Brackets hold an address, a key, a person or a file. Anything else is text, and so is what is in it.
+            ("[a] [*b*|c] [http://x.y]", "[a] [*b*|c] <link http://x.y>"), ("[a|QA-1] [QA-1]", "<link a> <link QA-1>"),
+            ("[a|http://x.y|tip] [mailto:a@b.c]", "<link a> <link a@b.c>"),
+            ("[^a.pdf] [b|^a.pdf] [b|~me]", "a.pdf b @me"),
+            ("[a|http://x.y/[1]]", "<link a>"), ("(http://x.y/a_b_).", "(<link http://x.y/a_b_>)."),
+            // An item runs on to a blank line or the next marker, and holds any block.
+            ("* a\nb\n* c\n\nd", "<ul (a⏎b) (c)>¶d"), ("* a\n{code}\nx\n{code}\n* b", "<ul (a¶<codeBlock x>) (b)>"),
+            ("- a\n-- b\n* c", "<ul (a¶<ul (b)>)>¶<ul (c)>"), ("* a\n*# b\n** c", "<ul (a¶<ol (b)>¶<ul (c)>)>"),
+            ("#* a\n# b", "<ol (<ul (a)>) (b)>"), ("-- a", "– a"), ("* h1. a", "<ul (<heading a>)>"),
+            // So does a cell, and a row may take several lines.
+            ("|a\nb|* c\n* d|", "[a⏎b][<ul (c) (d)>]"), ("|a|b|\nc", "[a][b]¶c"), ("||a|b||c||", "[a][b][c]"),
+            ("|{code}\nx|y\n{code}|b|", "[<codeBlock x|y>][b]"), ("|[a|http://x.y]|[a|b]|", "[<link a>][[a|b]]"),
+            ("|a\\||b|", "[a|b]"), ("|{{a|b}}|", "[{{a][b}}]"),
+            // Colour runs over lines and reads no blocks; quotes and panels do.
+            ("{color:red}a\n* *b*{color}", "<textColor a>⏎<textColor * ><textColor <strong b>>"),
+            ("a {quote}* b{quote} c", "a ¶<blockquote <ul (b)>>¶ c"), ("bq. a\nb", "<blockquote a>¶b"),
+            ("{panel:title=T}a{panel}", "<panel <strong T>¶a>"),
+            ("{code:title=T|x=y}a{code}", "<strong T>¶<codeBlock a>"),
+            ("{code}a", "<codeBlock >¶a"), ("{anchor:x}a", "a"), ("a {foo} b", "a ¶{foo}¶ b"),
+            ("${foo} {}", "${foo} {}"),
+            ("&#42;a&#42; &copy; &foo;", "*a* © &foo;"), ("-----\n------", "<rule>¶------"),
+            ("h1.a\nh7. b", "<heading a>¶h7. b"),
+        ] {
+            XCTAssertEqual(outline(.document(wiki: wiki)), expected, wiki)
+        }
+    }
+
+    /// Typed text goes out so that Jira shows it as typed, escaped only where it would read markup, and comes back as
+    /// itself: alone, in an item and in a cell (CON-483).
+    func testTypedTextGoesOutAsJiraShowsIt() {
+        for (typed, wiki) in [
+            ("C++ a_b_c 2*3 --amend 50%! a | b", "C++ a_b_c 2*3 --amend 50%! a | b"), ("~/a [b", #"~/a \[b"#),
+            ("*a* _b_ x^2^", #"\*a* \_b_ x^2^"#), ("__init__ a **b**", #"\_\_init__ a \*\*b**"#),
+            ("(y) :) :D (!) (*)", #"\(y) \:) \:D \(!) \(*)"#), ("(y)es a:Da", "(y)es a:Da"),
+            ("a -- b --- c", #"a \-- b \--- c"#), ("{code} {{x}}", #"\{code} \{&#123;x}}"#),
+            ("[a|b] [~me] [^f]", #"\[a|b] \[~me] \[^f]"#), ("!a.png! hi!", #"\!a.png! hi!"#),
+            ("h1. a", "h1&#46; a"), ("bq. a", "bq&#46; a"), ("# a", ##"\# a"##), ("* a", #"\* a"#), ("- a", #"\- a"#),
+            ("----", #"\----"#), ("|a|", #"\|a|"#), ("&copy; &#42; a&b;", "&#38;copy; &#38;#42; a&#38;b;"),
+            ("mailto:a@b.c", "mailto&#58;a@b.c"), ("??a??", #"\?\?a??"#),
+        ] {
+            let p = ADFNode(type: "paragraph", content: [ADFNode(type: "text", text: typed)])
+            XCTAssertEqual(ADFNode(type: "doc", content: [p]).wiki, wiki)
+            let item = ADFNode(type: "bulletList", content: [ADFNode(type: "listItem", content: [p])])
+            let cell = ADFNode(type: "tableRow", content: [ADFNode(type: "tableCell", content: [p])])
+            for block in [p, item, ADFNode(type: "blockquote", content: [p]), ADFNode(type: "table", content: [cell])] {
+                let sent = ADFNode(type: "doc", content: [block]).wiki
+                XCTAssertEqual(outline(.document(wiki: sent)), outline(block), "via \(sent)")
+            }
+        }
+    }
+
+    /// Marks beside letters take braces, and keep the signs typed in them (CON-483).
+    func testMarksGoOutAsJiraReadsThem() {
+        for (runs, wiki) in [
+            (["a", "strong:b", "c ", "strong:d", " e"], "a{*}b{*}c *d* e"),
+            (["strong:a ", "strong+em:b", " c"], "*a _b_* c"),
+            (["code:a", " ", "code:b", "c"], "{{a}} {{b{}}}c"), (["strike: a ", "b"], "-a- b"),
+            (["strong:*a*"], #"*\*a\**"#), (["code:*x*"], #"{{\*x*}}"#), (["code:{a}", "|"], "{{&#123;a&#125;}}|"),
+            (["strong:a ", "strong+link:b", "strong: c"], "*a [b|https://x.y] c*"),
+            (["link:a ", "link+strong:b"], "[a *b*|https://x.y]"),
+            (["link:a|b]"], #"[a&#124;b\]|https://x.y]"#), (["link+code:a"], "[{{a}}|https://x.y]"),
+            (["link: a"], "[a|https://x.y]"),
+            (["link:a", "strong:b"], "[a|https://x.y]*b*"), (["code:http://a.b/_c_"], "{{http://a.b/_c_}}"),
+            (["code:http://a.b/_c_", "strong:d"], "{{http://a.b/_c_}}*d*"), (["strong:½"], "*&#189;*"),
+            (["strong:-", "a"], "*-{*}a"),
+        ] {
+            let nodes = runs.map { run in
+                let parts = run.split(separator: ":", maxSplits: 1).map(String.init)
+                let marks = parts[0].split(separator: "+").map {
+                    ADFMark(type: String($0), attrs: $0 == "link" ? ["href": .string("https://x.y")] : nil)
+                }
+                return run.contains(":")
+                    ? ADFNode(type: "text", text: parts[1], marks: marks) : ADFNode(type: "text", text: run)
+            }
+            XCTAssertEqual(ADFNode(type: "doc", content: [ADFNode(type: "paragraph", content: nodes)]).wiki, wiki)
+        }
+        let links = ["https://x.y", "https://x.z"].map { ADFMark(type: "link", attrs: ["href": .string($0)]) }
+        let two = links.map { ADFNode(type: "text", text: "a", marks: [$0]) }
+        XCTAssertEqual(
+            ADFNode(type: "doc", content: [ADFNode(type: "paragraph", content: two)]).wiki,
+            "[a|https://x.y]{color}[a|https://x.z]{color}", "Jira reads no second link in a word")
+    }
+
+    /// What the document model has no place for goes back as it came (CON-483).
+    func testWikiComesBackFromTheReaderAsItWas() {
+        for wiki in [
+            "!a.png|thumbnail! !b.png|width=300,height=200! !c d.png!", "|!a.png|align=right,vspace=4!|b|",
+            "[^a b.pdf] [the log|^a.log]", "{color:red}a{color} {color:#ff0000}b{color} {color:pink}*c*{color}",
+            "{panel:title=My title|borderStyle=dashed|bgColor=#FFFFCE}\na\n\n* b\n{panel}",
+            "{code:java|title=Foo.java|borderStyle=solid}\nint x;\n{code}", "{noformat:title=T}\n*a*\n{noformat}",
+            "{quote}\na\n\nb\n{quote}", "bq. a *b*", "{anchor:top}a [b|#top]", "[~me] a [~you]",
+            "+a+ ^b^ ~c~ ??d?? -e- {{f}} *_g_*", "||a||b||\n|c|d|\n||e|f|",
+            "* a\n** b\n*# c\n*## d\n* e\n\n- f\n-- g\n\n# h",
+            "{{a&#123;b&#125;}} {{&#123;x&#125;}}", "(y) a :) (*r) (flagoff)",
+            "[a|http://x.y|smart-link] [QA-1] [b|QA-1]",
+            "|* a\n* b|{code}\nx|y\n{code}|", "* a\n{code}\nx\n{code}\n* b", "{toc:maxLevel=2}",
+            "{expand:More}\n\n* a\n\n{expand}",
+            "!http://x.y/a.png|width=10!", "[!a.png|thumbnail!|http://x.y]",
+            "[!http://x.y/a.png!|http://x.y]", "{color:red}[^a.pdf]{color}", "h2. a *b* {color:red}c{color}",
+            "a{*}b{*}c x{^}2^",
+        ] {
+            XCTAssertEqual(ADFNode.document(wiki: wiki).wiki, wiki)
+        }
+    }
+
+    /// Each as Jira Data Center renders it: a backslash escapes markup punctuation only, two break the line unless
+    /// another follows in the same word, and three or more stand for themselves (CON-483).
+    func testBackslashesReadAsJiraShowsThem() {
+        for (wiki, expected) in [
+            (#"C:\Users"#, #"C:\Users"#), (#"C:\\Users"#, "C:⏎Users"), (#"a\\b"#, "a⏎b"), (#"a \\ b"#, "a ⏎ b"),
+            (#"\*not bold\*"#, "*not bold*"), (#"a\1 b\ c \.txt \"d \é"#, #"a\1 b\ c \.txt \"d \é"#),
+            (##"\!\#\%\(\)\*\+\-\?\@\[\]\^\_\{\|\}\~"##, "!#%()*+-?@[]^_{|}~"),
+            (#"\,\.\;\:\/\'\"\$\&\=\<\>\`"#, #"\,\.\;\:\/\'\"\$\&\=\<\>\`"#),
+            (#"\\server\share"#, #"\\server\share"#), (#"\\server"#, "⏎server"), (#"\\server \x"#, #"⏎server \x"#),
+            (#"C:\\Users\\me"#, #"C:\\Users⏎me"#), (#"a\\b\*c"#, "a⏎b*c"), (#"a\\\b"#, #"a\\\b"#),
+            (#"x\\\*b*"#, #"x\\\*b*"#), (#"C:\"#, #"C:\"#), (#"C:&#92;*.log"#, #"C:\*.log"#), (##"&\#92;"##, "&#92;"),
+            (#"{{a\b}}"#, #"<code a\b>"#), (#"{{a\*b}} \d"#, #"<code a*b> \d"#),
+            (#"{{C:\Users\}} x"#, #"<code C:\Users> x"#),
+            (#"{{a\\b}}"#, "<code a>⏎<code b>"), (#"{{a\\}} b"#, "{{a⏎}} b"),
+            (#"{{a\b}} and {{c\d}}"#, #"<code a\b> and <code c\d>"#),
+            (#"*C:\Users* _a\_b_"#, #"<strong C:\Users> <em a_b>"#), (#"*a\\* b"#, "*a⏎* b"),
+            (#"[C:\Users|https://x.y]"#, #"<link C:\Users>"#), (#"[\\server|https://x.y]"#, #"<link \\server>"#),
+            (#"\[a] [a\]b|https://x.y]"#, "[a] <link a]b>"),
+        ] {
+            XCTAssertEqual(outline(.document(wiki: wiki)), expected, wiki)
+        }
+    }
+
+    /// Text goes out as markup Jira shows as that text, and comes back as itself, alone, marked and in a table cell.
+    func testBackslashesGoOutAsJiraShowsThem() {
+        func text(_ s: String, _ mark: String? = nil) -> ADFNode {
+            let marks = mark.map { [ADFMark(type: $0, attrs: nil)] }
+            return ADFNode(type: "paragraph", content: [ADFNode(type: "text", text: s, marks: marks)])
+        }
+        for (typed, wiki, monospace) in [
+            (#"C:\Users"#, #"C:\Users"#, #"{{C:\Users}}"#),
+            (#"C:\Users\"#, #"C:\Users\"#, "{{C:\\Users&#92;}}"),
+            (#"\\server\share"#, #"\\server\share"#, #"{{\\server\share}}"#),
+            (#"\\server"#, "&#92;&#92;server", "{{&#92;&#92;server}}"),
+            (#"C:\\Users\\me"#, "C:&#92;&#92;Users&#92;&#92;me", "{{C:&#92;&#92;Users&#92;&#92;me}}"),
+            (#"C:\*.log"#, #"C:&#92;*.log"#, #"{{C:&#92;*.log}}"#),
+            (#"^\[.*\]$"#, #"^&#92;\[.*&#92;]$"#, #"{{^&#92;\[.*&#92;]$}}"#),
+            (#"\d+\.\w"#, #"\d+\.\w"#, #"{{\d+\.\w}}"#),
+            (#"%A%\%B%"#, #"%A%&#92;%B%"#, #"{{%A%&#92;%B%}}"#),
+            (#"a\\\b"#, #"a\\\b"#, #"{{a\\\b}}"#),
+            ("&#92;", "&#38;#92;", "{{&#38;#92;}}"),
+        ] {
+            for (mark, expected) in [(nil, wiki), ("code", monospace)] {
+                let doc = ADFNode(type: "doc", version: 1, content: [text(typed, mark)])
+                XCTAssertEqual(doc.wiki, expected)
+                XCTAssertEqual(ADFNode.document(wiki: doc.wiki), doc, "via \(doc.wiki)")
+            }
+            let bold = ADFNode(type: "doc", version: 1, content: [text(typed, "strong")])
+            XCTAssertEqual(ADFNode.document(wiki: bold.wiki), bold, "via \(bold.wiki)")
+            let cells = [text(typed), text(typed, "code"), text("end")].map {
+                ADFNode(type: "tableCell", content: [$0])
+            }
+            let table = ADFNode(
+                type: "doc", content: [ADFNode(type: "table", content: [ADFNode(type: "tableRow", content: cells)])])
+            XCTAssertEqual(outline(.document(wiki: table.wiki)), outline(table), "via \(table.wiki)")
+        }
+    }
+
+    /// A link keeps the backslashes of its label and its target, and an address shown as itself stays in one piece.
+    func testLinksKeepTheirBackslashes() {
+        for (label, href, wiki) in [
+            (#"C:\Users"#, "https://x.y", #"[C:\Users|https://x.y]"#),
+            (#"\\server"#, "https://x.y", "[&#92;&#92;server|https://x.y]"),
+            ("share", #"file:\\server\a\_b"#, "[share|file:&#92;&#92;server&#92;a&#92;_b]"),
+            ("share", #"\\server\a b"#, #"[share|\\server\a b]"#),
+            ("https://x.y/a_[1]", "https://x.y/a_[1]", #"[https://x.y/a_\[1\]|https://x.y/a_&#91;1&#93;]"#),
+            ("https://x.y/?a=1&#top", "https://x.y/?a=1&#top", "[https://x.y/?a=1&#top]"),
+        ] {
+            let link = ADFMark(type: "link", attrs: ["href": .string(href)])
+            let text = ADFNode(type: "text", text: label, marks: [link])
+            let doc = ADFNode(type: "doc", version: 1, content: [ADFNode(type: "paragraph", content: [text])])
+            XCTAssertEqual(doc.wiki, wiki)
+            XCTAssertEqual(ADFNode.document(wiki: doc.wiki), doc, "via \(doc.wiki)")
+        }
+    }
+
+    /// The pipe before an image's properties is the image's, by Jira's word boundaries, and they go back with it. Two
+    /// "!" in different cells keep them apart, and an edit warns that it cannot keep the image (CON-483).
+    func testAnImageWithPropertiesStaysInItsTableCell() {
+        for (row, expected) in [
+            ("|!a.png|thumbnail!|", "[<image a.png>]"), ("|!a.png!|b|", "[<image a.png>][b]"),
+            ("|!my shot.png|width=10,height=5!|!b.png|thumbnail!|c|", "[<image my shot.png>][<image b.png>][c]"),
+            ("||!a.png|thumbnail!||b||", "[<image a.png>][b]"),
+            ("|see !a.png|thumbnail! here|c|", "[see ¶<image a.png>¶ here][c]"),
+            ("|1!a.png|thumbnail!|c|", "[1!a.png][thumbnail!][c]"),
+            ("|!a.png|thumbnail!d|c|", "[!a.png][thumbnail!d][c]"),
+            (#"|\!a.png|thumbnail!|c|"#, "[!a.png][thumbnail!][c]"),
+            (#"|x\\!a.png|thumbnail!|"#, "[x⏎!a.png][thumbnail!]"), ("|!a.png|thumbnail|c|", "[!a.png][thumbnail][c]"),
+            ("|wow!|great!|", "[wow!][great!]"), ("|a !b|c! d|", "[a !b][c! d]"), ("|!x|y!|", "[!x][y!]"),
+            ("|a !=b|c !=d|", "[a !=b][c !=d]"), (#"|a\|b|c\d|"#, #"[a|b][c\d]"#), (#"|a\\b|c\d|"#, #"[a⏎b][c\d]"#),
+        ] {
+            XCTAssertEqual(outline(.document(wiki: row)), expected, row)
+        }
+        let doc = ADFNode.document(wiki: "|!a.png|thumbnail!|b|")
+        XCTAssertEqual(doc.wiki, "|!a.png|thumbnail!|b|")
+        XCTAssertTrue(doc.hasLossyNodes)
     }
 
     func testMentionsGoOutAsUsernames() {
